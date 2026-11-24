@@ -252,7 +252,7 @@ namespace ZhihuPet
             EndListening();
             var text = composer.Text.Trim(); if (text.Length == 0) return;
             var active = service.ActiveProfile;
-            if (!active.HasKey && !IsLoopback(active.BaseUrl) && ZhihuChatRequest.Parse(text) == null)
+            if (!active.HasKey && !IsLoopback(active.BaseUrl) && ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected) == null)
             { chatError = "请先在「连接设置」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); sending = cts;
             pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;

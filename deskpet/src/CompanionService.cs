@@ -97,7 +97,7 @@ namespace ZhihuPet
         private const int MaxLocalCharacters = 100000;
         internal const int MaxContextRounds = 12;
         internal const int MaxContextCharacters = 12000;
-        private const string CapabilityNote = "\n\n【应用提供的上下文】这是桌宠的文字聊天窗口。用户可以在应用里使用待办、专注计时和三子棋。本次只提供以下聊天记录，未提供桌面或棋局状态、外部社区检索结果或收藏夹内容。仅在有依据时提及过往对话，不声称已经查看或操作未提供的内容。";
+        private const string CapabilityNote = "\n\n【当前桌宠】用户可以使用待办、专注计时、三子棋，以及知乎公开收藏和站内搜索。说到具体的帖子时以应用提供的标题、摘要和原帖为依据。聊天记录中先前对能力的判断可能已过时，以本条连接状态为准。仅在有依据时提及过往对话或桌面状态。";
         private static readonly HttpClient Client = CreateClient();
         private readonly SemaphoreSlim sendGate = new SemaphoreSlim(1, 1);
         private readonly string primaryPath;
@@ -253,7 +253,7 @@ namespace ZhihuPet
                 CompanionState atStart = Access(s => s);
                 StoredApi api = atStart.Api(atStart.ApiId);
                 StoredPersona persona = atStart.Character(atStart.PersonaId);
-                var lookup = ZhihuChatRequest.Parse(userText);
+                var lookup = ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected);
                 int accountRevision = lookup == null ? 0 : Zhihu.Revision;
                 ChatEntry answer;
                 if (lookup != null)
@@ -263,7 +263,7 @@ namespace ZhihuPet
                     Uri endpoint = CompletionEndpoint(api.BaseUrl);
                     CheckProviderModel(endpoint, api.Model);
                     string reply = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey),
-                        Context(persona, userText), cancellation).ConfigureAwait(false);
+                        Context(persona, userText, Zhihu.IsConnected), cancellation).ConfigureAwait(false);
                     answer = new ChatEntry { Role = "assistant", Content = reply };
                 }
                 cancellation.ThrowIfCancellationRequested();
@@ -307,10 +307,12 @@ namespace ZhihuPet
                 new List<Dictionary<string,string>> { Message("user", "请只回复一个字：好。") }, cancellation);
         }
 
-        private static List<Dictionary<string, string>> Context(StoredPersona persona, string input)
+        private static List<Dictionary<string, string>> Context(StoredPersona persona, string input, bool zhihuConnected)
         {
             var messages = new List<Dictionary<string, string>>();
-            messages.Add(Message("system", persona.Prompt + CapabilityNote));
+            messages.Add(Message("system", persona.Prompt + CapabilityNote +
+                (zhihuConnected ? "\n知乎账号已配置，可以帮用户查看公开收藏、搜索知乎。说「看看我的收藏」即可列出帖子。"
+                    : "\n知乎账号尚未连接，可以在「设置 → 知乎」连接后使用。")));
             List<ChatEntry> history = persona.Turns;
             var pairs = new Stack<KeyValuePair<string,string>>();
             int remaining = MaxContextCharacters;

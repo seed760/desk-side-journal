@@ -11,6 +11,21 @@ using System.Web.Script.Serialization;
 
 namespace ZhihuPet
 {
+    internal sealed class ZhihuAuthorizationException : InvalidOperationException
+    {
+        internal ZhihuAuthorizationException() : base("知乎认证失败，请检查 Access Secret 和账号的开放平台权限。") { }
+    }
+
+    internal sealed class ZhihuQuotaException : InvalidOperationException
+    {
+        internal ZhihuQuotaException(string message) : base(message) { }
+    }
+
+    internal sealed class ZhihuSourceUnavailableException : InvalidOperationException
+    {
+        internal ZhihuSourceUnavailableException(string message) : base(message) { }
+    }
+
     internal sealed class ZhihuFolder
     {
         public string Id { get; set; }
@@ -238,10 +253,11 @@ namespace ZhihuPet
         {
             switch (code)
             {
-                case 401: case 403: case 20001: return new InvalidOperationException("知乎认证失败，请检查 Access Secret 和账号的开放平台权限。");
-                case 429: case 30001: return new InvalidOperationException("知乎请求过于频繁或今日额度已用完，请稍后再试。");
-                case 30002: return new InvalidOperationException("知乎接口额度已用完，请到开放平台查看用量。");
-                case 10001: case 400: return new InvalidOperationException("知乎暂时无法处理这次查询，请检查关键词或收藏夹后再试。");
+                case 401: case 403: case 20001: return new ZhihuAuthorizationException();
+                case 429: case 30001: return new ZhihuQuotaException("知乎请求过于频繁或今日额度已用完，请稍后再试。");
+                case 30002: return new ZhihuQuotaException("知乎接口额度已用完，请到开放平台查看用量。");
+                case 10001: case 400: return new ZhihuSourceUnavailableException("知乎暂时无法处理这次查询，请检查关键词或收藏夹后再试。");
+                case 404: case 410: return new ZhihuSourceUnavailableException("知乎未找到这一项，请刷新列表并检查所选收藏夹。");
                 default: return new InvalidOperationException("知乎开放平台暂时无法提供结果（" + code.ToString(CultureInfo.InvariantCulture) + "）。");
             }
         }

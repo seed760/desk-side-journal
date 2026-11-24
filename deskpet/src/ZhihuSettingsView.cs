@@ -121,7 +121,8 @@ namespace ZhihuPet
             refresh.Margin = new Thickness(7, 0, 0, 0);
             DockPanel.SetDock(refresh, Dock.Right); choose.Children.Add(refresh); choose.Children.Add(picker);
             Paper.Labelled(form, "桌宠读取的收藏夹", choose);
-            var usage = Paper.Text("在聊天里说“看看我的收藏”或“搜知乎 英语阅读”。推荐时，当前聊天模型会收到少量候选帖的标题和摘要。", 12, Paper.Soft);
+            AddFavoritesSyncControls(form, account);
+            var usage = Paper.Text("桌宠运行时约每 5 分钟检查一次。你可以问“现在能看到我收藏夹内容吗？”或说“搜知乎 英语阅读”。选帖时，聊天模型只收到关键词和少量候选帖的标题、摘要。", 12, Paper.Soft);
             usage.Margin = new Thickness(0, 7, 0, 6); form.Children.Add(usage);
             var browse = Paper.Button("看收藏", delegate { BuildZhihuReader(form); }, true);
             var chat = Paper.Button("去聊天", delegate { Navigate("chat"); });
@@ -135,6 +136,47 @@ namespace ZhihuPet
             form.Children.Add(Paper.Buttons(browse, chat));
             var connections = Paper.Buttons(change, leave);
             connections.Margin = new Thickness(0, 8, 0, 0); form.Children.Add(connections);
+        }
+
+        private static void AddFavoritesSyncControls(StackPanel form, ZhihuAccountService account)
+        {
+            var label = Paper.Text("", 12, Paper.Soft);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var button = Paper.Button("立即同步", null);
+            Action showStatus = delegate {
+                var state = account.FavoritesSyncStatus;
+                string scope = String.IsNullOrEmpty(account.SelectedFolderId) ? "近期公开收藏" :
+                    (state.IsPartial ? "所选夹已读取" : "所选公开收藏夹");
+                string last = state.HasSnapshot ? String.Format("{0} {1} 条 · {2:HH:mm} 更新",
+                    scope, state.Count, state.UpdatedUtc.Value.ToLocalTime()) : "";
+                if (state.IsSyncing)
+                    label.Text = state.HasSnapshot ? last + " · 正在同步…" : "正在同步收藏…";
+                else if (!String.IsNullOrEmpty(state.Error))
+                    label.Text = (state.HasSnapshot ? last + " · " : "") + state.Error;
+                else label.Text = state.HasSnapshot ? last : "等待首次同步";
+                label.Foreground = String.IsNullOrEmpty(state.Error) ? Paper.Soft : Paper.Coral;
+                button.IsEnabled = account.IsConnected && !state.IsSyncing;
+            };
+            Action changed = delegate {
+                var dispatcher = label.Dispatcher;
+                if (!dispatcher.HasShutdownStarted)
+                    dispatcher.BeginInvoke(new Action(delegate { if (label.IsLoaded) showStatus(); }));
+            };
+            label.Loaded += delegate { account.FavoritesSyncChanged += changed; showStatus(); };
+            label.Unloaded += delegate { account.FavoritesSyncChanged -= changed; };
+            button.Click += async delegate {
+                button.IsEnabled = false;
+                try { await account.SyncFavoritesNowAsync(CancellationToken.None); }
+                catch (OperationCanceledException) { }
+                catch (InvalidOperationException) { /* The service retains the error in its sync status. */ }
+                finally { showStatus(); }
+            };
+            showStatus();
+            AutomationProperties.SetName(label, "收藏同步状态");
+            button.Margin = new Thickness(7, 0, 0, 0);
+            DockPanel.SetDock(button, Dock.Right); row.Children.Add(button); row.Children.Add(label);
+            form.Children.Add(row);
         }
 
         private void BuildZhihuReader(StackPanel form)

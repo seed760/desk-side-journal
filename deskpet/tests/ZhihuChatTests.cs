@@ -26,10 +26,11 @@ namespace ZhihuPet
         {
             Check(key == TestKey, "Official request uses its own test credential");
             token.ThrowIfCancellationRequested();
+            bool saved = endpoint.AbsolutePath.EndsWith("/collections");
             object rows = endpoint.AbsolutePath.EndsWith("/favlists") ? (object)new object[0] :
                 Enumerable.Range(1, 4).Select(i => new {
-                    Url = "https://www.zhihu.com/question/5/answer/" + i, Title = "阅读方法 " + i,
-                    Summary = "收藏摘要", ContentText = "搜索摘要", AuthorName = "搜索作者",
+                    Url = "https://www.zhihu.com/question/5/answer/" + (saved ? i + 20 : i), Title = "阅读方法 " + i,
+                    Summary = "收藏摘要" + i, ContentText = "搜索摘要", AuthorName = "搜索作者",
                     Author = new { Name = "收藏作者" }
                 });
             return new JavaScriptSerializer().Serialize(new { Code = 0, Data = new { Items = rows } });
@@ -47,6 +48,14 @@ namespace ZhihuPet
             Check(topic.Action == ZhihuChatAction.Recommend && topic.Query == "天文学", "Topic recommendation");
             Check(ZhihuChatRequest.Parse("我最近看了一篇谈论收藏的知乎帖子") == null &&
                 ZhihuChatRequest.Parse("你知道推荐算法的原理吗") == null, "Ordinary chat remains ordinary");
+            Check(ZhihuChatRequest.Parse("你先别看我的知乎收藏夹好吗") == null &&
+                ZhihuChatRequest.Parse("不要访问知乎的内容") == null &&
+                ZhihuChatRequest.Parse("别人能看到我的知乎收藏夹吗") == null &&
+                ZhihuChatRequest.Parse("帮我给孩子推荐一本书") == null, "Opt-outs and unrelated questions avoid account reads");
+            Check(ZhihuChatRequest.Parse("我的知乎收藏你能看见吗").Action == ZhihuChatAction.Favorites &&
+                ZhihuChatRequest.Parse("知乎收藏夹里都有哪些文章？").Query == "", "Word order and category variations");
+            Check(ZhihuChatRequest.Parse("我刚收藏了一篇新文章，你现在能看到了吗").Refresh &&
+                ZhihuChatRequest.Parse("麻烦帮我同步一下我的知乎收藏夹").Refresh, "New favorite or explicit refresh");
         }
 
         // This fixture is intentionally limited to a single local Chat Completions request.
@@ -134,12 +143,48 @@ namespace ZhihuPet
             var server = new TcpListener(IPAddress.Loopback, 0);
             try
             {
-                var account = new ZhihuAccountService(data, new ZhihuOfficialClient((uri, key, cancel) =>
-                    Task.FromResult(Feed(uri, key, cancel))));
+                bool empty = false, failSync = false;
+                int recentReads = 0, searches = 0;
+                var account = new ZhihuAccountService(data, new ZhihuOfficialClient((uri, key, cancel) => {
+                    if (uri.AbsolutePath.EndsWith("/collections"))
+                    {
+                        recentReads++;
+                        if (failSync) return Task.FromResult("{\"Code\":90001}");
+                        if (empty) return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
+                    }
+                    if (uri.AbsolutePath.EndsWith("/zhihu_search")) searches++;
+                    return Task.FromResult(Feed(uri, key, cancel));
+                }));
                 var pet = new CompanionService("PRIVATE-PERSONA", data, account);
                 var none = CancellationToken.None;
                 try { pet.SendAsync("看看我的收藏", none).GetAwaiter().GetResult(); throw new Exception("Expected connect hint"); }
                 catch (InvalidOperationException ex) { Check(ex.Message.Contains("Access Secret"), "Clear setup hint"); }
+                string capability = pet.SendAsync("你能访问知乎的内容吗", none).GetAwaiter().GetResult();
+                Check(capability.Contains("设置") && capability.Contains("连接后") && recentReads == 0 && searches == 0,
+                    "Disconnected access question gets actionable setup without any model or account request");
+                account.ConnectAsync(TestKey, none).GetAwaiter().GetResult();
+                foreach (var question in new[] { "你能看到我知乎收藏夹里的东西吗", "那你能主动查看我知乎的收藏夹吗", "现在能看到我收藏夹内容吗" })
+                {
+                    string actual = pet.SendAsync(question, none).GetAwaiter().GetResult();
+                    Check(actual.Contains("4 条") && actual.Contains("阅读方法 1") && pet.History.Last().Sources.Count == 3,
+                        "Screenshot routes to actual public favorites with clickable evidence: " + question);
+                }
+                Check(recentReads == 1, "Repeated access questions share the synchronized snapshot");
+                capability = pet.SendAsync("你能访问知乎的内容吗", none).GetAwaiter().GetResult();
+                Check(capability.Contains("已经配置了知乎") && capability.Contains("摘要") && searches == 0,
+                    "Connected capabilities are correctly explained without pretending to have searched");
+                string suggested = pet.SendAsync("你会给我推荐什么", none).GetAwaiter().GetResult();
+                Check(searches == 1 && suggested.Contains("推荐") && pet.History.Last().Sources.Single().Url.EndsWith("/1"),
+                    "Contextual recommendation uses real search results even without a model key");
+                failSync = true;
+                string fallback = pet.SendAsync("刷新我的收藏夹", none).GetAwaiter().GetResult();
+                Check(fallback.Contains("上次同步") && fallback.Contains("阅读方法 1"), "Stale fallback is explicitly labeled");
+                failSync = false;
+                empty = true;
+                account.ConnectAsync(TestKey, none).GetAwaiter().GetResult();
+                string noPosts = pet.SendAsync("你能看到我的收藏夹吗", none).GetAwaiter().GetResult();
+                Check(noPosts.Contains("0 条") && pet.History.Last().Sources == null, "Connected, empty collection has a distinct answer");
+                empty = false;
                 account.ConnectAsync(TestKey, none).GetAwaiter().GetResult();
                 pet.SendAsync("看看我的收藏", none).GetAwaiter().GetResult();
                 Check(pet.History.Last().Sources.Count == 3 && pet.History.Last().Content.Contains("收藏作者"), "Read list without a model key");
@@ -147,7 +192,25 @@ namespace ZhihuPet
                 Check(pet.History.Last().Sources.Single().Url.EndsWith("/1"), "Ranked list fallback without model account");
                 server.Start();
                 pet.SaveProfile(null, "local choice", "http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port, "local", "", true);
-                var reply = Answer(server, "2");
+                pet.ClearHistory();
+                int previousSearches = searches;
+                pet.SendAsync("看看我的知乎收藏", none).GetAwaiter().GetResult();
+                var reply = Answer(server, "我们一起看第二条的摘要吧。");
+                pet.SendAsync("第二篇讲了什么？", none).GetAwaiter().GetResult();
+                string followUp = reply.GetAwaiter().GetResult();
+                Check(followUp.Contains("阅读方法 2") && followUp.Contains("收藏摘要2") && !followUp.Contains("收藏摘要4"),
+                    "Follow-up can discuss displayed summaries without sending undisplayed favorites");
+                pet.ClearHistory();
+                reply = Answer(server, "咱们聊聊散步吧。");
+                pet.SendAsync("我们聊聊散步吧", none).GetAwaiter().GetResult();
+                string ordinary = reply.GetAwaiter().GetResult();
+                Check(ordinary.Contains("知乎账号已配置") && !ordinary.Contains("阅读方法") && !ordinary.Contains(TestKey),
+                    "Ordinary chat has accurate live capabilities without injecting collection data");
+                reply = Answer(server, "可以去附近的公园。");
+                pet.SendAsync("那你会给我推荐什么？", none).GetAwaiter().GetResult();
+                reply.GetAwaiter().GetResult();
+                Check(searches == previousSearches && pet.History.Last().Sources == null, "Follow-up on another topic stays in ordinary chat");
+                reply = Answer(server, "2");
                 string result = pet.SendAsync("搜知乎 阅读", none).GetAwaiter().GetResult();
                 string request = reply.GetAwaiter().GetResult();
                 Check(!request.Contains(TestKey) && !request.Contains("PRIVATE-PERSONA") && !request.Contains("/answer/") &&

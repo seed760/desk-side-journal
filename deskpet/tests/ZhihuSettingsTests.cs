@@ -126,6 +126,8 @@ namespace ZhihuPet
                 panel.Navigate("settings"); root.UpdateLayout();
                 Check(((ComboBoxItem)Picker(root).SelectedItem).Content.Equals("学习手记") && requests.Count == 1,
                     "Reopening settings restores the selection without spending another call");
+                Click(root, "立即同步");
+                Wait(root, () => Message(root, "所选公开收藏夹 6 条"), "Manual sync shows distinct count for the selected folder");
                 Click(root, "刷新列表");
                 Wait(root, () => requests.Count == 2 && Message(root, "已从知乎读取"), "The saved credential refreshes the list");
                 Check(requests[1] == secret, "Refresh uses the saved secret");

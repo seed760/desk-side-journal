@@ -11,7 +11,7 @@ using System.Web.Script.Serialization;
 namespace ZhihuPet
 {
     // One instance is shared by settings, both chat surfaces and the idle card.
-    internal sealed class ZhihuAccountService
+    internal sealed partial class ZhihuAccountService
     {
         private sealed class Account
         {
@@ -25,14 +25,17 @@ namespace ZhihuPet
         private readonly ZhihuOfficialClient client;
         private Account account = new Account();
         private List<ZhihuFolder> knownFolders = new List<ZhihuFolder>();
-        private List<ZhihuPost> favorites;
-        private DateTime favoritesUntil;
         private int revision, connectionAttempt, topicIndex;
         private readonly List<string> displayed = new List<string>();
         private CancellationTokenSource lifetime = new CancellationTokenSource();
 
         internal ZhihuAccountService(string directory, ZhihuOfficialClient client)
+            : this(directory, client, TimeSpan.FromMinutes(5)) { }
+
+        internal ZhihuAccountService(string directory, ZhihuOfficialClient client, TimeSpan favoritesInterval)
         {
+            if (favoritesInterval <= TimeSpan.Zero) throw new ArgumentOutOfRangeException("favoritesInterval");
+            syncInterval = favoritesInterval;
             file = Path.Combine(directory, "zhihu-account.json");
             this.client = client;
             if (!File.Exists(file)) return;
@@ -56,7 +59,7 @@ namespace ZhihuPet
         internal async Task<List<ZhihuFolder>> ConnectAsync(string secret, CancellationToken token)
         {
             int attempt;
-            lock (gate) attempt = ++connectionAttempt;
+            lock (gate) { CheckRunning(); attempt = ++connectionAttempt; }
             var folders = await client.ListFoldersAsync(secret, token).ConfigureAwait(false);
             var replacement = new Account { EncryptedSecret = CompanionService.ProtectKey(secret) };
             lock (gate)
@@ -118,7 +121,7 @@ namespace ZhihuPet
         {
             account = updated;
             revision++;
-            favorites = null;
+            ResetFavoritesSync();
             topicIndex = 0;
             displayed.Clear();
             lifetime.Cancel();
@@ -126,64 +129,58 @@ namespace ZhihuPet
             lifetime = new CancellationTokenSource();
         }
 
-        private void NotifyChange() { var changed = Changed; if (changed != null) changed(); }
+        private void NotifyChange()
+        {
+            ScheduleFirstSync();
+            var changed = Changed;
+            if (changed != null) changed();
+            NotifyFavoritesSync();
+        }
 
         private async Task<T> Read<T>(Func<Account, string, CancellationToken, Task<T>> fetch, CancellationToken token)
         {
             Account current;
+            int binding;
             CancellationTokenSource request;
             lock (gate)
             {
+                CheckRunning();
                 if (!IsConnected) throw new InvalidOperationException("请先到「设置 → 知乎」连接你的账号。");
                 current = account;
+                binding = revision;
                 request = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
             }
             using (request)
             {
                 request.Token.ThrowIfCancellationRequested();
-                var result = await fetch(current, CompanionService.UnprotectKey(current.EncryptedSecret), request.Token).ConfigureAwait(false);
-                request.Token.ThrowIfCancellationRequested();
-                return result;
-            }
-        }
-
-        private async Task<List<ZhihuPost>> FetchFavorites(Account current, string secret, CancellationToken token)
-        {
-            lock (gate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (favorites != null && DateTime.UtcNow < favoritesUntil) return favorites;
-            }
-            List<ZhihuPost> posts;
-            if (String.IsNullOrEmpty(current.FolderId))
-                posts = await client.RecentAsync(secret, token).ConfigureAwait(false);
-            else
-            {
-                posts = new List<ZhihuPost>();
-                string offset = "0";
-                for (int i = 0; i < 3; i++)
+                try
                 {
-                    var page = await client.GetFolderPageAsync(secret, current.FolderId, offset, token).ConfigureAwait(false);
-                    posts.AddRange(page.Items);
-                    if (page.IsEnd || page.NextOffset == null) break;
-                    offset = page.NextOffset;
+                    var result = await fetch(current, CompanionService.UnprotectKey(current.EncryptedSecret), request.Token).ConfigureAwait(false);
+                    request.Token.ThrowIfCancellationRequested();
+                    lock (gate)
+                    {
+                        if (binding != revision)
+                        {
+                            if (Object.ReferenceEquals(current, account) && syncError is ZhihuAuthorizationException)
+                                throw new InvalidOperationException(syncError.Message);
+                            throw new OperationCanceledException();
+                        }
+                    }
+                    return result;
+                }
+                catch (ZhihuAuthorizationException error)
+                {
+                    InvalidateCredentials(binding, error);
+                    throw;
                 }
             }
-            posts = posts.GroupBy(p => ZhihuOfficialClient.PostKey(p.Url)).Select(g => g.First()).ToList();
-            lock (gate)
-            {
-                token.ThrowIfCancellationRequested();
-                favorites = posts;
-                favoritesUntil = DateTime.UtcNow.AddMinutes(5);
-            }
-            return posts;
         }
 
         internal Task<List<ZhihuPost>> FavoritesAsync(string query, CancellationToken token)
         {
             var terms = Regex.Split((query ?? "").Trim(), @"[\s，、,]+").Where(s => s.Length > 0).ToArray();
             return Read(async (current, secret, cancel) => {
-                var posts = await FetchFavorites(current, secret, cancel).ConfigureAwait(false);
+                var posts = await GetSyncedFavorites(current, false, cancel).ConfigureAwait(false);
                 return posts.Where(p => terms.All(term => (p.Title + " " + p.Summary + " " + p.Author)
                     .IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
             }, token);
@@ -207,7 +204,7 @@ namespace ZhihuPet
         {
             if (!String.IsNullOrWhiteSpace(query)) return SearchAsync(query, token);
             return Read(async (current, secret, cancel) => {
-                var saved = await FetchFavorites(current, secret, cancel).ConfigureAwait(false);
+                var saved = await GetSyncedFavorites(current, false, cancel).ConfigureAwait(false);
                 string topic;
                 lock (gate)
                 {

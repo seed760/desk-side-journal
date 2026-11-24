@@ -71,6 +71,7 @@ namespace ZhihuPet
                 {
                     RegisteredWaitHandle listener = null;
                     RegisteredWaitHandle legacyListener = null;
+                    ZhihuAccountService zhihu = null;
                     try
                     {
                         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -82,6 +83,7 @@ namespace ZhihuPet
                                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
                         if (data == null) return;
                         var service = new CompanionService(Art.ReadPersona(), data);
+                        zhihu = service.Zhihu;
                         var panel = new DeskPanel(service);
                         var pet = new PetWindow(panel, service.DataDirectory);
                         app.MainWindow = pet;
@@ -95,6 +97,7 @@ namespace ZhihuPet
                         app.SessionEnding += delegate { pet.ExitApp(); };
                         app.Exit += delegate { pet.Cleanup(); };
                         pet.Show();
+                        zhihu.StartFavoritesSync();
                         app.Run();
                     }
                     catch (Exception ex)
@@ -104,6 +107,7 @@ namespace ZhihuPet
                     }
                     finally
                     {
+                        if (zhihu != null) zhihu.StopFavoritesSync();
                         if (listener != null) listener.Unregister(null);
                         if (legacyListener != null) legacyListener.Unregister(null);
                         mutex.ReleaseMutex();
