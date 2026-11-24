@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -81,7 +82,7 @@ namespace ZhihuPet
                 var item = select.SelectedItem as ComboBoxItem;
                 if (item == null || item.Tag == null) return; selectedApi = (string)item.Tag; newApi = false; settingsMessage = ""; RefreshStage();
             };
-            PickerRow(form, "接口配置", select, delegate { newApi = true; newApiTemplate = 0; settingsMessage = ""; RefreshStage(); });
+            PickerRow(form, "接口配置", select, delegate { newApi = true; newApiTemplate = 1; settingsMessage = ""; RefreshStage(); });
             ComboBox templates = null;
             if (newApi)
             {
@@ -116,20 +117,48 @@ namespace ZhihuPet
                 Visibility = hasKey ? Visibility.Visible : Visibility.Collapsed };
             forget.Checked += delegate { key.Clear(); key.IsEnabled = false; }; forget.Unchecked += delegate { key.IsEnabled = true; };
             form.Children.Add(forget);
+            Func<string> inputKey = () => forget.IsChecked == true ? "" : key.Password.Length == 0 ? null : key.Password;
             var save = Paper.Button("保存并使用", delegate {
                 SettingAction(delegate {
-                    var pass = forget.IsChecked == true ? "" : key.Password.Length == 0 ? null : key.Password;
-                    selectedApi = service.SaveProfile(pick == null ? null : pick.Id, name.Text, endpoint.Text, model.Text, pass);
-                    service.SelectProfile(selectedApi); newApi = false;
+                    selectedApi = service.SaveProfile(pick == null ? null : pick.Id, name.Text, endpoint.Text, model.Text, inputKey(), true);
+                    newApi = false;
                 }, "接口配置已保存，下一条消息将使用它。");
             }, true);
-            var row = Paper.Buttons(save);
+            var probeStatus = Paper.Text("", 12, Paper.Soft);
+            probeStatus.Visibility = Visibility.Collapsed;
+            Button probe = null;
+            probe = Paper.Button("试聊一句", async delegate {
+                probe.IsEnabled = false;
+                string testedModel = model.Text.Trim();
+                probeStatus.Text = "正在等待 " + testedModel + " 回复…";
+                probeStatus.Foreground = Paper.Soft;
+                probeStatus.Visibility = Visibility.Visible;
+                try
+                {
+                    string reply = await service.TestConnectionAsync(pick == null ? null : pick.Id, endpoint.Text,
+                        testedModel, inputKey(), CancellationToken.None);
+                    probeStatus.Text = testedModel + " 已回复：" + (reply.Length > 80 ? reply.Substring(0, 80) + "…" : reply);
+                    probeStatus.Foreground = Paper.Green;
+                }
+                catch (Exception ex)
+                {
+                    probeStatus.Text = ex.Message;
+                    probeStatus.Foreground = Paper.Coral;
+                }
+                finally { probe.IsEnabled = true; }
+            });
+            probe.ToolTip = "用表单中的配置发一条固定短消息，按服务商标准计费。";
+            var row = Paper.Buttons(save, probe);
             if (pick != null && entries.Count > 1)
                 row.Children.Add(DeleteButton(delegate {
                     if (Confirm("删除接口「" + pick.Name + "」及其密钥？"))
                         SettingAction(delegate { service.DeleteProfile(pick.Id); selectedApi = null; }, "接口配置已删除。");
                 }));
             row.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(row);
+            probeStatus.Margin = new Thickness(0, 7, 0, 0); form.Children.Add(probeStatus);
+            var location = Paper.Text((service.UsingRecoveryDirectory ? "原目录拒绝写入，接口与聊天记录已保存在备用目录：" :
+                "接口与聊天记录保存在：") + service.ChatDataDirectory, 11, Paper.Soft);
+            location.Margin = new Thickness(0, 9, 0, 0); form.Children.Add(location);
         }
         private void BuildPersonaSettings(StackPanel form)
         {

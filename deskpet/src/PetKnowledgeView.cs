@@ -1,0 +1,138 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Threading;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace ZhihuPet
+{
+    internal sealed partial class PetWindow
+    {
+        readonly Border knowledgeCard = new Border();
+        readonly TextBlock knowledgeCopy = Paper.Text("", 13);
+        readonly TextBlock knowledgeByline = Paper.Text("", 11, Paper.Soft);
+        readonly DispatcherTimer knowledgeClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        readonly DispatcherTimer knowledgeHide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(22) };
+        readonly Stopwatch knowledgeTime = Stopwatch.StartNew();
+        readonly CancellationTokenSource knowledgeLifetime = new CancellationTokenSource();
+        TimeSpan nextIdleCard = TimeSpan.FromMinutes(1), nextAllowedCard;
+        ZhihuKnowledgeService knowledgeService;
+        Button originalLink;
+        bool fetchingKnowledge;
+
+        void InitializeKnowledge()
+        {
+            knowledgeService = new ZhihuKnowledgeService(panel.ChatStoreDirectory);
+            var grid = new Grid();
+            grid.RowDefinitions.Add(Paper.Row());
+            grid.RowDefinitions.Add(Paper.Row());
+            grid.ColumnDefinitions.Add(Paper.Col(true));
+            grid.ColumnDefinitions.Add(Paper.Col());
+            var stamp = Paper.Text("看山的小知识", 11, Paper.Blue, true);
+            stamp.Margin = new Thickness(0, 0, 5, 0);
+            knowledgeByline.TextWrapping = TextWrapping.NoWrap;
+            knowledgeByline.TextTrimming = TextTrimming.CharacterEllipsis;
+            var heading = new DockPanel();
+            heading.Children.Add(stamp); heading.Children.Add(knowledgeByline);
+            Paper.Put(grid, heading);
+            knowledgeCopy.LineHeight = 18;
+            knowledgeCopy.Margin = new Thickness(0, 4, 4, 0);
+            Paper.Put(grid, knowledgeCopy, 1);
+            originalLink = Paper.Button("↗", OpenKnowledgeOriginal);
+            originalLink.Width = 27; originalLink.Height = 27; originalLink.MinHeight = 0;
+            originalLink.FontFamily = new FontFamily("Segoe UI Symbol");
+            originalLink.FontSize = 18; originalLink.Padding = new Thickness(0);
+            originalLink.Background = Paper.BlueTint; originalLink.Foreground = Paper.ColorOf("#185BC3");
+            originalLink.BorderThickness = new Thickness(0);
+            originalLink.VerticalAlignment = VerticalAlignment.Bottom;
+            Paper.Put(grid, originalLink, 1, 1);
+            var close = Paper.Button("×", HideKnowledge);
+            close.Width = 19; close.Height = 18; close.MinHeight = 0; close.Padding = new Thickness(0);
+            close.BorderThickness = new Thickness(0); close.Foreground = Paper.Soft; close.Background = Brushes.Transparent;
+            close.ToolTip = "收起小知识";
+            AutomationProperties.SetName(close, "收起小知识");
+            Paper.Put(grid, close, 0, 1);
+            knowledgeCard.Child = grid; knowledgeCard.Width = 258;
+            knowledgeCard.HorizontalAlignment = HorizontalAlignment.Center; knowledgeCard.VerticalAlignment = VerticalAlignment.Top;
+            knowledgeCard.Background = Paper.White; knowledgeCard.BorderBrush = Paper.Line;
+            knowledgeCard.BorderThickness = new Thickness(1); knowledgeCard.Padding = new Thickness(10, 6, 8, 7);
+            knowledgeCard.CornerRadius = new CornerRadius(14, 14, 14, 4); knowledgeCard.Visibility = Visibility.Hidden;
+            knowledgeCard.MouseEnter += delegate { knowledgeHide.Stop(); };
+            knowledgeCard.MouseLeave += delegate { if (knowledgeCard.IsVisible) knowledgeHide.Start(); };
+            scene.Children.Add(knowledgeCard);
+            knowledgeHide.Tick += delegate { HideKnowledge(); };
+            knowledgeClock.Tick += delegate {
+                if (!CanShareIdleKnowledge()) { DelayKnowledge(); return; }
+                if (knowledgeTime.Elapsed >= nextIdleCard && knowledgeTime.Elapsed >= nextAllowedCard)
+                    RequestKnowledge(false);
+            };
+            Loaded += delegate { DelayKnowledge(); knowledgeClock.Start(); };
+            IsVisibleChanged += delegate { DelayKnowledge(); if (!IsVisible) HideKnowledge(); };
+        }
+
+        void DelayKnowledge() { nextIdleCard = knowledgeTime.Elapsed.Add(TimeSpan.FromMinutes(1)); }
+
+        bool CanShareIdleKnowledge()
+        {
+            return IsVisible && !prefs.MuteKnowledge && !prefs.Sleeping && !pressing && !IsMouseOver &&
+                !menuOpen && !panel.IsVisible && !panel.IsMiniChatVisible && !panel.FocusSessionRunning &&
+                (weather == null || !weather.IsVisible) && bubble.Visibility != Visibility.Visible;
+        }
+
+        async void RequestKnowledge(bool manual)
+        {
+            if (cleaned || fetchingKnowledge) return;
+            DelayKnowledge();
+            fetchingKnowledge = true;
+            try
+            {
+                var card = await knowledgeService.NextAsync(knowledgeLifetime.Token);
+                if (cleaned || !IsVisible || (!manual && !CanShareIdleKnowledge())) return;
+                DisplayKnowledge(card);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception) { if (!cleaned && manual) ShowBubble("这条小知识暂时打不开，稍后再点看山试试。", 5); }
+            finally { fetchingKnowledge = false; }
+        }
+
+        internal void DisplayKnowledge(ZhihuKnowledgeCard card)
+        {
+            if (card == null || !ZhihuKnowledgeService.IsOriginalUrl(card.Url)) return;
+            bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden;
+            knowledgeCopy.Text = card.Text;
+            knowledgeByline.Text = card.Author;
+            knowledgeByline.ToolTip = card.SourceLabel + " · " + card.Author;
+            originalLink.Tag = card.Url;
+            originalLink.ToolTip = "打开知乎原帖 · " + card.Title;
+            AutomationProperties.SetName(originalLink, "打开知乎原帖：" + card.Title);
+            knowledgeCard.Visibility = Visibility.Visible;
+            knowledgeHide.Stop();
+            if (!knowledgeCard.IsMouseOver) knowledgeHide.Start();
+            nextAllowedCard = knowledgeTime.Elapsed.Add(TimeSpan.FromMinutes(12));
+        }
+
+        void OpenKnowledgeOriginal()
+        {
+            string target = originalLink.Tag as string;
+            if (!ZhihuKnowledgeService.IsOriginalUrl(target)) return;
+            try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+            catch (Win32Exception) { ShowBubble("请先设置默认浏览器，再打开知乎原帖。", 6); }
+        }
+
+        void HideKnowledge()
+        {
+            knowledgeHide.Stop();
+            knowledgeCard.Visibility = Visibility.Hidden;
+        }
+
+        void StopKnowledge()
+        {
+            knowledgeClock.Stop(); knowledgeHide.Stop(); knowledgeLifetime.Cancel(); knowledgeLifetime.Dispose();
+        }
+    }
+}

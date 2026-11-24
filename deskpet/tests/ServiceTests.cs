@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -95,6 +97,81 @@ internal static class ServiceTests
         finally { Check(server.Wait(5000), "loopback server completed"); }
     }
 
+    private static string Probe(LocalApi api, CompanionService service, string id, string key)
+    {
+        Task server = api.AcceptOne();
+        try { return service.TestConnectionAsync(id, api.Url, "draft-model", key, CancellationToken.None).GetAwaiter().GetResult(); }
+        finally { Check(server.Wait(5000), "probe replied"); }
+    }
+
+    private static void WithCreateDenied(string directory, Action exercise)
+    {
+        Directory.CreateDirectory(directory);
+        DirectorySecurity original = Directory.GetAccessControl(directory);
+        DirectorySecurity denied = Directory.GetAccessControl(directory);
+        denied.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User,
+            FileSystemRights.CreateFiles, AccessControlType.Deny));
+        Directory.SetAccessControl(directory, denied);
+        try { exercise(); }
+        finally { Directory.SetAccessControl(directory, original); }
+    }
+
+    private static void StorageRecovery(string root)
+    {
+        string original = Path.Combine(root, "original");
+        string alternate = Path.Combine(root, "recovery");
+        string originalFile = Path.Combine(original, "companion.json");
+        var first = new CompanionService("原始性格", original, alternate);
+        var parallel = new CompanionService("另一人设", original, alternate);
+        using (var api = new LocalApi())
+        {
+            var local = first.SaveProfile(null, "测试接口", api.Url, "local", "dummy-recovery-key", true);
+            Send(api, first, "昨天的学习计划");
+            byte[] before = File.ReadAllBytes(originalFile);
+            WithCreateDenied(original, delegate {
+                var newId = first.SaveProfile(null, "DeepSeek", "https://api.deepseek.com", "deepseek-flash", "dummy-deepseek", true);
+                Check(first.UsingRecoveryDirectory && first.ChatDataDirectory == alternate && parallel.ActiveProfile.Id == newId,
+                    "existing and concurrent instances adopt the recovery commit");
+            });
+            Check(File.ReadAllBytes(originalFile).SequenceEqual(before), "readable source database preserved byte for byte");
+            var restarted = new CompanionService("新默认，不得覆盖", original, alternate);
+            Check(restarted.UsingRecoveryDirectory && restarted.ActiveProfile.Name == "DeepSeek" && restarted.ActiveProfile.HasKey
+                && restarted.ActivePersona.Prompt == "原始性格" && restarted.History[0].Content == "昨天的学习计划",
+                "activated profile, secret, persona and history survive a restart with the primary writable again");
+            Probe(api, restarted, local, null);
+            Check(api.RequestHeaders.Contains("Bearer dummy-recovery-key") && !api.LastRequest.Contains("学习计划"),
+                "migrated DPAPI key can authenticate without transmitting history");
+            string current = Path.Combine(alternate, "companion.json");
+            byte[] committed = File.ReadAllBytes(current);
+            WithCreateDenied(alternate, delegate {
+                Expect<IOException>(() => restarted.SaveProfile(null, "不能保存", api.Url, "local", "", true));
+            });
+            Check(File.ReadAllBytes(current).SequenceEqual(committed) && restarted.Profiles.Count == 3 &&
+                restarted.ActiveProfile.Name == "DeepSeek", "failed save cannot partially create or activate a profile");
+        }
+
+        string firstRun = Path.Combine(root, "first-run");
+        string firstRecovery = Path.Combine(root, "first-run-recovery");
+        WithCreateDenied(firstRun, delegate {
+            var clean = new CompanionService("新人物", firstRun, firstRecovery);
+            Check(clean.UsingRecoveryDirectory && clean.ActivePersona.Prompt == "新人物", "initial write denied, first run recovers");
+        });
+        var reopened = new CompanionService("changed", firstRun, firstRecovery);
+        Check(reopened.UsingRecoveryDirectory && reopened.ActivePersona.Prompt == "新人物", "first-run choice persists");
+
+        string readOnly = Path.Combine(root, "read-only-file");
+        var ro = new CompanionService("文件只读", readOnly, Path.Combine(root, "read-only-file-recovery"));
+        string file = Path.Combine(readOnly, "companion.json");
+        File.SetAttributes(file, FileAttributes.ReadOnly);
+        try
+        {
+            ro.SavePersona(null, "新人物", "新性格");
+            Check(ro.Personas.Count == 2 && ro.UsingRecoveryDirectory && Directory.GetFiles(readOnly, "*.tmp").Length == 0,
+                "read-only destination recovers and cleans a successfully created temporary");
+        }
+        finally { File.SetAttributes(file, FileAttributes.Normal); }
+    }
+
     private static void Run(string dir)
     {
         var service = new CompanionService("角色甲的提示词", dir);
@@ -106,13 +183,29 @@ internal static class ServiceTests
         string second = service.SavePersona(null, "角色乙", "角色乙的提示词");
         using (var api = new LocalApi())
         {
-            string profile = service.SaveProfile(null, "本地测试", api.Url, "local-model", "test-local-key");
-            service.SelectProfile(profile);
+            string profile = service.SaveProfile(null, "本地测试", api.Url, "local-model", "test-local-key", true);
             Check(service.ActiveProfile.HasKey, "encrypted key saved");
             string file = Path.Combine(dir, "companion.json");
             Check(!File.ReadAllText(file).Contains("test-local-key"), "no plaintext key on disk");
             Expect<ArgumentException>(() => service.SaveProfile(profile, "changed", "https://example.org/v1", "m", null));
             Check(service.ActiveProfile.BaseUrl == api.Url, "rejected edit not persisted");
+            Check(Probe(api, service, profile, null) == "我记得你的练习。" && service.History.Count == 0 &&
+                api.LastRequest.Contains("draft-model") && !api.LastRequest.Contains("角色甲") &&
+                api.RequestHeaders.Contains("Bearer test-local-key") && service.ActiveProfile.Model == "local-model",
+                "unsaved model probe uses the correct key without altering profile or memory");
+            Expect<ArgumentException>(() => service.TestConnectionAsync(profile, "https://example.net", "m", null,
+                CancellationToken.None).GetAwaiter().GetResult());
+            foreach (var code in new[] { "401 Unauthorized", "402 Payment Required" })
+            {
+                api.Status = code;
+                try { Probe(api, service, null, "dummy-draft-key"); throw new Exception("Expected probe failure"); }
+                catch (InvalidOperationException ex)
+                {
+                    Check(ex.Message.Contains(code.Substring(0, 3)) && ex.Message.Contains(code.StartsWith("401") ? "密钥" : "余额"),
+                        "actionable authentication or billing response");
+                }
+            }
+            api.Status = "200 OK";
             Check(Send(api, service, "第一次练习") == "我记得你的练习。", "answer text without reasoning");
             Check(api.RequestHeaders.Contains("POST /v1/chat/completions ") &&
                 api.RequestHeaders.Contains("Bearer test-local-key"), "path and authentication");
@@ -166,7 +259,7 @@ internal static class ServiceTests
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); Console.WriteLine("ServiceTests passed (storage, profiles, DPAPI, loopback chat, memory, limits, errors)."); }
+        try { Run(dir); StorageRecovery(dir); Console.WriteLine("ServiceTests passed (storage ACL recovery, profiles, DPAPI, loopback chat/probe, memory, limits, errors)."); }
         catch (Exception ex)
         {
             for (Exception current = ex; current != null; current = current.InnerException)

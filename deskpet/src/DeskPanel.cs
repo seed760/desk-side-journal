@@ -14,6 +14,8 @@ namespace ZhihuPet
     public partial class DeskPanel : Window
     {
         private readonly CompanionService service;
+        internal string ChatStoreDirectory { get { return service.ChatDataDirectory; } }
+        internal bool FocusSessionRunning { get { return IsFocusRunning; } }
         private readonly AgendaView agenda;
         private readonly VoiceInput voiceInput = new VoiceInput();
         private readonly Grid stage = new Grid();
@@ -33,7 +35,7 @@ namespace ZhihuPet
         public DeskPanel(CompanionService service)
         {
             this.service = service;
-            Title = "知乎娘 · 桌边手记";
+            Title = "知乎娘 · 桌边手记  v" + ReleaseInfo.Version;
             FontFamily = Paper.Face;
             Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN");
             Background = Paper.Canvas;

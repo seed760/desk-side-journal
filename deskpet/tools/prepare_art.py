@@ -1,14 +1,20 @@
 """Prepare display-sized copies from the project's original transparent artwork."""
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageChops
 
 project = Path(__file__).resolve().parents[1]
-source = project.parent / "meishu" / "daiji.png"
+source = project.parent / "ba31e730-3450-4278-a674-76870f33390b.png"
 out = project / "art"
 out.mkdir(exist_ok=True)
 original = Image.open(source).convert("RGBA")
-alpha = original.getchannel("A")
-# Nearly transparent background noise otherwise captures desktop clicks.
+# This new rendering is registered to the previous pose. Its alpha includes
+# a dark backdrop to the right and below the figure. Keep the new colours
+# inside the clean silhouette from the previous transparent export.
+with Image.open(project.parent / "meishu" / "daiji.png") as silhouette:
+    if silhouette.size != original.size:
+        raise ValueError("The silhouette and new artwork must share the same canvas")
+    alpha = silhouette.getchannel("A")
+alpha = ImageChops.darker(alpha, original.getchannel("A"))
 original.putalpha(alpha.point(lambda x: 0 if x <= 12 else x))
 bounds = alpha.point(lambda x: 255 if x > 32 else 0).getbbox()
 if not bounds:

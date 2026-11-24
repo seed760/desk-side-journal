@@ -45,6 +45,19 @@ namespace ZhihuPet
                 buttons.Last().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(dock.Visibility != Visibility.Visible, "Escape command dismisses tools");
 
+                var card = ZhihuKnowledgeSeeds.Create().First();
+                pet.DisplayKnowledge(card);
+                var tip = scene.Children.OfType<Border>().Single(b => b.Child is Grid);
+                var widgets = ((Grid)tip.Child).Children;
+                Check(tip.Visibility == Visibility.Visible && widgets.OfType<TextBlock>().Any(t => t.Text == card.Text),
+                    "Knowledge card renders its complete fact");
+                var arrow = widgets.OfType<Button>().Single(b => Object.Equals(b.Content, "↗"));
+                Check(Object.Equals(arrow.Tag, card.Url) && AutomationProperties.GetName(arrow).Contains(card.Title),
+                    "Source arrow opens the displayed fact's own original answer");
+                widgets.OfType<Button>().Single(b => Object.Equals(b.Content, "×"))
+                    .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(tip.Visibility == Visibility.Hidden, "Dismiss knowledge card");
+
                 // Exercise Win32 hook creation/teardown on an invisible test HWND. The guard always reports
                 // an editing target, so this test never binds a real user's bare-letter shortcuts.
                 using (var source = new HwndSource(new HwndSourceParameters("ZhihuPet-HoverTest") { WindowStyle = 0 }))

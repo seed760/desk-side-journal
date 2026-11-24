@@ -49,36 +49,58 @@ namespace ZhihuPet
         {
             bool first;
             using (var mutex = new Mutex(true, @"Local\ZhihuDeskPet.2026", out first))
-            using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ZhihuDeskPet.Show"))
             {
-                if (!first) { wake.Set(); return; }
-                RegisteredWaitHandle listener = null;
-                try
+                string signal = @"Local\ZhihuDeskPet.Show." + ReleaseInfo.Version;
+                if (!first)
                 {
-                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                    var service = new CompanionService(Art.ReadPersona());
-                    var panel = new DeskPanel(service);
-                    var pet = new PetWindow(panel, service.DataDirectory);
-                    app.MainWindow = pet;
-                    listener = ThreadPool.RegisterWaitForSingleObject(wake, delegate
+                    EventWaitHandle running;
+                    if (EventWaitHandle.TryOpenExisting(signal, out running))
                     {
-                        if (!app.Dispatcher.HasShutdownStarted)
-                            app.Dispatcher.BeginInvoke(new Action(pet.Recall));
-                    }, null, Timeout.Infinite, false);
-                    app.SessionEnding += delegate { pet.ExitApp(); };
-                    app.Exit += delegate { pet.Cleanup(); };
-                    pet.Show();
-                    app.Run();
+                        using (running) running.Set();
+                    }
+                    else
+                    {
+                        MessageBox.Show("另一个版本正在运行。请在它的托盘菜单点「退出桌宠」，再打开 v" +
+                            ReleaseInfo.Version + "。", "知乎娘 · 版本切换", MessageBoxButton.OK, MessageBoxImage.Information);
+                    }
+                    return;
                 }
-                catch (Exception ex)
+                // Earlier builds also signal the legacy name when the user starts them twice.
+                using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, signal))
+                using (var legacy = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ZhihuDeskPet.Show"))
                 {
-                    MessageBox.Show("桌宠启动遇到问题。\n" + ex.GetBaseException().Message,
-                        "知乎娘", MessageBoxButton.OK, MessageBoxImage.Error);
-                }
-                finally
-                {
-                    if (listener != null) listener.Unregister(null);
-                    mutex.ReleaseMutex();
+                    RegisteredWaitHandle listener = null;
+                    RegisteredWaitHandle legacyListener = null;
+                    try
+                    {
+                        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                        var service = new CompanionService(Art.ReadPersona());
+                        var panel = new DeskPanel(service);
+                        var pet = new PetWindow(panel, service.DataDirectory);
+                        app.MainWindow = pet;
+                        WaitOrTimerCallback recall = delegate
+                        {
+                            if (!app.Dispatcher.HasShutdownStarted)
+                                app.Dispatcher.BeginInvoke(new Action(pet.Recall));
+                        };
+                        listener = ThreadPool.RegisterWaitForSingleObject(wake, recall, null, Timeout.Infinite, false);
+                        legacyListener = ThreadPool.RegisterWaitForSingleObject(legacy, recall, null, Timeout.Infinite, false);
+                        app.SessionEnding += delegate { pet.ExitApp(); };
+                        app.Exit += delegate { pet.Cleanup(); };
+                        pet.Show();
+                        app.Run();
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show("桌宠启动遇到问题。\n" + ex.GetBaseException().Message,
+                            "知乎娘", MessageBoxButton.OK, MessageBoxImage.Error);
+                    }
+                    finally
+                    {
+                        if (listener != null) listener.Unregister(null);
+                        if (legacyListener != null) legacyListener.Unregister(null);
+                        mutex.ReleaseMutex();
+                    }
                 }
             }
         }

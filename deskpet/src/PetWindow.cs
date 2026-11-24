@@ -16,7 +16,7 @@ using Forms = System.Windows.Forms;
 
 namespace ZhihuPet
 {
-    internal sealed class PetWindow : Window
+    internal sealed partial class PetWindow : Window
     {
         readonly DeskPanel panel;
         readonly string dataDir;
@@ -66,6 +66,7 @@ namespace ZhihuPet
             scene.Width = 268;
             scene.Height = 358;
             BuildScene();
+            InitializeKnowledge();
             RestorePosition();
             BuildTray();
             SourceInitialized += delegate
@@ -77,13 +78,14 @@ namespace ZhihuPet
             LocationChanged += delegate { ReanchorChat(); };
             SizeChanged += delegate { ReanchorChat(); };
             panel.CompanionNotice += OnNotice;
-            panel.ActivityChanged += delegate(string value) { activity = value; ScheduleRoam(); };
+            panel.ActivityChanged += delegate(string value) { activity = value; ScheduleRoam(); DelayKnowledge(); };
             panel.ReplyReceived += OnReply;
             bubbleTimer.Tick += delegate { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; };
             hideDock.Interval = TimeSpan.FromMilliseconds(350);
             hideDock.Tick += delegate { hideDock.Stop(); if (!IsMouseOver) dock.Visibility = Visibility.Hidden; };
             MouseEnter += delegate
             {
+                DelayKnowledge();
                 hideDock.Stop();
                 if (dismissUntilLeave || menuOpen) return;
                 dock.Visibility = Visibility.Visible;
@@ -150,7 +152,7 @@ namespace ZhihuPet
                 case 'G': OpenPage("game"); break;
                 case 'W': OpenWeather(); break;
                 case 'Z': ToggleSleep(); break;
-                case 0x1B: DismissTools(); bubble.Visibility = Visibility.Hidden; break;
+                case 0x1B: DismissTools(); bubble.Visibility = Visibility.Hidden; HideKnowledge(); break;
             }
         }
 
@@ -241,7 +243,7 @@ namespace ZhihuPet
             using (var icon = new System.Drawing.Icon(stream))
                 trayIcon = (System.Drawing.Icon)icon.Clone();
             tray.Icon = trayIcon;
-            tray.Text = "知乎娘 · 桌面伙伴";
+            tray.Text = "知乎娘 · 桌面伙伴  v" + ReleaseInfo.Version;
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("叫她回来", null, delegate { Recall(); });
             menu.Items.Add("聊聊", null, delegate { OpenPage("chat"); });
@@ -271,6 +273,8 @@ namespace ZhihuPet
         void ShowBubble(string text, double seconds, bool reply = false)
         {
             if (String.IsNullOrWhiteSpace(text)) return;
+            HideKnowledge();
+            DelayKnowledge();
             string compact = String.Join(" ", text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
             int clip = compact.Length > 35 ? 34 : compact.Length;
             if (clip > 0 && char.IsHighSurrogate(compact[clip - 1]) && clip < compact.Length) clip--;
@@ -320,6 +324,12 @@ namespace ZhihuPet
             Add(menu, "专注计时", delegate { OpenPage("focus"); }, null, "F");
             Add(menu, "一起下三子棋", delegate { OpenPage("game"); }, null, "G");
             Add(menu, "查天气", OpenWeather, null, "W");
+            Add(menu, "看山的小知识", delegate { RequestKnowledge(true); });
+            Add(menu, "待机时分享小知识", delegate
+            {
+                prefs.MuteKnowledge = !prefs.MuteKnowledge;
+                HideKnowledge(); DelayKnowledge(); Persist();
+            }, !prefs.MuteKnowledge);
             Add(menu, "模型、人格与记忆", delegate { OpenPage("settings"); });
             menu.Items.Add(new Separator());
             var size = new MenuItem { Header = "桌宠大小" };
@@ -366,6 +376,7 @@ namespace ZhihuPet
 
         void OnDown(object sender, MouseButtonEventArgs e)
         {
+            DelayKnowledge();
             pressing = true; dragged = false; velocity = new Point();
             if (shortcuts != null) shortcuts.SetActive(false);
             downScreen = PointToScreen(e.GetPosition(this));
@@ -415,7 +426,7 @@ namespace ZhihuPet
                 // The toy on the supplied full-body drawing is near the center of the torso.
                 double x = onFigure.X / figure.ActualWidth, y = onFigure.Y / figure.ActualHeight;
                 if (x > .20 && x < .62 && y > .25 && y < .55)
-                    ShowBubble("看山被你捏到了。要不要陪我下一盘棋？", 5);
+                    RequestKnowledge(true);
                 else OpenPage("chat");
             }
             if (!dismissUntilLeave && CanUseShortcuts() && shortcuts != null) shortcuts.SetActive(true);
@@ -489,6 +500,7 @@ namespace ZhihuPet
 
         internal void OpenPage(string route)
         {
+            HideKnowledge(); DelayKnowledge();
             DismissTools();
             if (prefs.Sleeping) ToggleSleep();
             if (route == "chat")
@@ -533,6 +545,7 @@ namespace ZhihuPet
 
         void OpenWeather()
         {
+            HideKnowledge(); DelayKnowledge();
             DismissTools();
             if (weather == null)
             {
@@ -580,6 +593,7 @@ namespace ZhihuPet
         {
             if (cleaned) return;
             cleaned = true;
+            StopKnowledge();
             if (shortcuts != null) shortcuts.Dispose();
             Persist();
             roamTimer.Stop(); bubbleTimer.Stop(); hideDock.Stop();

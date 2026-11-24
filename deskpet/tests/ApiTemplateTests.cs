@@ -53,6 +53,9 @@ internal static class ApiTemplateTests
             Check(fields.Any(t => t.Text == "https://api.deepseek.com") && fields.Any(t => t.Text == "deepseek-flash"), "official template values");
             var key = Controls<PasswordBox>(root).Single();
             Check(key.Password.Length == 0, "new provider must not inherit the original secret");
+            Press(root, "试聊一句");
+            Check(Controls<TextBlock>(root).Any(t => t.Text.Contains("请填写当前接口的 API Key")) &&
+                service.ActiveProfile.Id == original && service.History.Count == 0, "probe reports missing credential in place");
             key.Password = "dummy-local-test";
             preset.SelectedItem = "自定义兼容接口";
             Check(key.Password.Length == 0, "changing destination should clear the drafted secret");

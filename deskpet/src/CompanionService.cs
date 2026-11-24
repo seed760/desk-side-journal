@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -94,22 +95,31 @@ namespace ZhihuPet
         private const string CapabilityNote = "\n\n【应用提供的上下文】这是桌宠的文字聊天窗口。用户可以在应用里使用待办、专注计时和三子棋。本次只提供以下聊天记录，未提供桌面或棋局状态、外部社区检索结果或收藏夹内容。仅在有依据时提及过往对话，不声称已经查看或操作未提供的内容。";
         private static readonly HttpClient Client = CreateClient();
         private readonly SemaphoreSlim sendGate = new SemaphoreSlim(1, 1);
-        private readonly string statePath;
+        private readonly string primaryPath;
+        private readonly string recoveryPath;
         private readonly string mutexName;
         private readonly string defaultPersona;
 
         public string DataDirectory { get; private set; }
+        public string ChatDataDirectory { get; private set; }
+        public bool UsingRecoveryDirectory { get { return !String.Equals(DataDirectory, ChatDataDirectory, StringComparison.OrdinalIgnoreCase); } }
 
         public CompanionService(string defaultPersonaMarkdown, string dataDirectory = null)
+            : this(defaultPersonaMarkdown, dataDirectory ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZhihuDeskPet"),
+                dataDirectory == null ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ZhihuDeskPet-Recovery") : null) { }
+
+        internal CompanionService(string defaultPersonaMarkdown, string dataDirectory, string recoveryDirectory)
         {
             defaultPersona = Required(defaultPersonaMarkdown, "默认人设", 16000);
-            DataDirectory = Path.GetFullPath(dataDirectory ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZhihuDeskPet"));
-            Directory.CreateDirectory(DataDirectory);
-            statePath = Path.Combine(DataDirectory, "companion.json");
+            DataDirectory = Path.GetFullPath(dataDirectory);
+            ChatDataDirectory = DataDirectory;
+            primaryPath = Path.Combine(DataDirectory, "companion.json");
+            recoveryPath = recoveryDirectory == null ? null : Path.Combine(Path.GetFullPath(recoveryDirectory), "companion.json");
             using (SHA256 sha = SHA256.Create())
                 mutexName = "Local\\ZhihuDeskPet.Config." + BitConverter.ToString(
-                    sha.ComputeHash(Encoding.UTF8.GetBytes(statePath.ToUpperInvariant()))).Replace("-", "");
+                    sha.ComputeHash(Encoding.UTF8.GetBytes(primaryPath.ToUpperInvariant()))).Replace("-", "");
             Access(state => state.Version);
         }
 
@@ -119,7 +129,7 @@ namespace ZhihuPet
         public PersonaProfile ActivePersona { get { return Access(s => s.Character(s.PersonaId).Snapshot()); } }
         public List<ChatEntry> History { get { return Access(s => s.Character(s.PersonaId).Turns); } }
 
-        public string SaveProfile(string id, string name, string baseUrl, string model, string apiKey)
+        public string SaveProfile(string id, string name, string baseUrl, string model, string apiKey, bool activate = false)
         {
             name = Required(name, "接口名称", 64);
             model = Required(model, "模型名", 160);
@@ -135,18 +145,24 @@ namespace ZhihuPet
                 else
                 {
                     api = s.Api(id);
-                    if (apiKey == null && !String.IsNullOrEmpty(api.ProtectedKey)
-                        && Uri.Compare(endpoint, ParseEndpoint(api.BaseUrl), UriComponents.SchemeAndServer,
-                            UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) != 0)
-                        throw new ArgumentException("服务地址已更换，请重新填写新服务的密钥，或明确清除原密钥。");
+                    CheckKeyDestination(api, endpoint, apiKey);
                 }
                 if (apiKey != null) api.ProtectedKey = ProtectKey(apiKey);
                 api.Name = name;
                 api.Model = model;
                 api.BaseUrl = endpoint.AbsoluteUri.TrimEnd('/');
+                if (activate) s.ApiId = api.Id;
                 if (api.Id == s.ApiId) s.ConversationRevision++;
                 return api.Id;
             }, true);
+        }
+
+        private static void CheckKeyDestination(StoredApi api, Uri endpoint, string newKey)
+        {
+            if (newKey == null && !String.IsNullOrEmpty(api.ProtectedKey)
+                && Uri.Compare(endpoint, ParseEndpoint(api.BaseUrl), UriComponents.SchemeAndServer,
+                    UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) != 0)
+                throw new ArgumentException("服务地址已更换，请重新填写新服务的密钥，或明确清除原密钥。");
         }
 
         public string SavePersona(string id, string name, string prompt)
@@ -228,8 +244,6 @@ namespace ZhihuPet
                 StoredPersona persona = atStart.Character(atStart.PersonaId);
                 Uri endpoint = CompletionEndpoint(api.BaseUrl);
                 string key = UnprotectKey(api.ProtectedKey);
-                if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
-                    throw new InvalidOperationException("请先在设置中填写当前接口的 API Key。使用知乎直答时请填写 Access Secret。");
                 string answer = await RequestReply(endpoint, api.Model, key,
                     Context(persona, userText), cancellation).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
@@ -252,6 +266,23 @@ namespace ZhihuPet
                 return answer;
             }
             finally { sendGate.Release(); }
+        }
+
+        public Task<string> TestConnectionAsync(string id, string baseUrl, string model, string inputKey, CancellationToken cancellation)
+        {
+            Uri endpoint = CompletionEndpoint(baseUrl);
+            model = Required(model, "模型名", 160);
+            string key = inputKey == null ? null : NormalizeKey(inputKey);
+            if (id != null && inputKey == null)
+            {
+                key = Access(s => {
+                    StoredApi api = s.Api(id);
+                    CheckKeyDestination(api, endpoint, null);
+                    return UnprotectKey(api.ProtectedKey);
+                });
+            }
+            return RequestReply(endpoint, model, key,
+                new List<Dictionary<string,string>> { Message("user", "请只回复一个字：好。") }, cancellation);
         }
 
         private static List<Dictionary<string, string>> Context(StoredPersona persona, string input)
@@ -315,6 +346,8 @@ namespace ZhihuPet
         private static async Task<string> RequestReply(Uri endpoint, string model, string key,
             List<Dictionary<string,string>> messages, CancellationToken cancellation)
         {
+            if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
+                throw new InvalidOperationException("请填写当前接口的 API Key。知乎直答使用 Access Secret。");
             string json = Serializer().Serialize(new { model = model, messages = messages, stream = false });
             using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))
             {
@@ -339,7 +372,7 @@ namespace ZhihuPet
                 }
                 catch (HttpRequestException)
                 {
-                    throw new InvalidOperationException("未能连接模型服务或响应过大，请检查网络和接口地址。");
+                    throw new InvalidOperationException("连接 " + endpoint.Host + " 失败或响应过大，请检查网络、代理及接口地址。");
                 }
             }
         }
@@ -376,8 +409,10 @@ namespace ZhihuPet
             string advice;
             switch (status)
             {
-                case 401: case 403: advice = "请检查密钥、接口权限和系统时间。"; break;
-                case 400: case 404: advice = "请检查接口地址与模型名称。"; break;
+                case 401: advice = "密钥认证失败，请核对所选服务并重新填写对应的密钥。"; break;
+                case 402: advice = "账户余额不足，请在该服务的账户页面查看余额。"; break;
+                case 403: advice = "当前账户没有接口权限，请检查授权及系统时间。"; break;
+                case 400: case 404: case 422: advice = "请检查接口地址与模型名称。"; break;
                 case 429: advice = "请求频率或额度已达上限，请稍后重试或切换接口。"; break;
                 default: advice = "请稍后重试，或到设置中检查接口。"; break;
             }
@@ -417,12 +452,19 @@ namespace ZhihuPet
             return value;
         }
 
-        private static string ProtectKey(string key)
+        private static string NormalizeKey(string key)
         {
             key = key.Trim();
             if (key.Length == 0) return null;
             if (key.Length > 8192 || key.Any(c => c < 33 || c > 126))
                 throw new ArgumentException("密钥格式无效，请检查是否包含空格、换行或非英文字符。");
+            return key;
+        }
+
+        private static string ProtectKey(string key)
+        {
+            key = NormalizeKey(key);
+            if (key == null) return null;
             byte[] plain = Encoding.UTF8.GetBytes(key);
             try { return Convert.ToBase64String(ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser)); }
             finally { Array.Clear(plain, 0, plain.Length); }
@@ -457,10 +499,20 @@ namespace ZhihuPet
                 if (!locked) throw new IOException("桌宠数据正在被另一个窗口使用，请再试一次。");
                 try
                 {
-                    bool exists = File.Exists(statePath);
-                    CompanionState state = exists ? ReadState() : InitialState();
+                    // A complete recovery file is the switch. Recheck under the original mutex
+                    // on every access, including in processes opened before the switch.
+                    string statePath = recoveryPath;
+                    CompanionState state = recoveryPath == null ? null : ReadState(recoveryPath);
+                    if (state == null)
+                    {
+                        statePath = primaryPath;
+                        state = ReadState(primaryPath);
+                    }
+                    bool exists = state != null;
+                    if (!exists) state = InitialState();
+                    ChatDataDirectory = Path.GetDirectoryName(statePath);
                     T result = action(state);
-                    if (persist || !exists) Persist(state);
+                    if (persist || !exists) SaveState(statePath, state);
                     return result;
                 }
                 finally { mutex.ReleaseMutex(); }
@@ -478,9 +530,16 @@ namespace ZhihuPet
             };
         }
 
-        private CompanionState ReadState()
+        private CompanionState ReadState(string statePath)
         {
-            string json = File.ReadAllText(statePath, Encoding.UTF8);
+            string json;
+            try { json = File.ReadAllText(statePath, Encoding.UTF8); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new IOException("无法读取桌宠配置，请在文件属性的「安全」页恢复当前用户的读取权限：" + statePath, ex);
+            }
             CompanionState state;
             try { state = Serializer().Deserialize<CompanionState>(json); }
             catch (ArgumentException) { state = null; }
@@ -496,21 +555,76 @@ namespace ZhihuPet
             return state;
         }
 
-        private void Persist(CompanionState state)
+        private void SaveState(string statePath, CompanionState state)
         {
+            byte[] json = Encoding.UTF8.GetBytes(Serializer().Serialize(state));
+            try { Persist(statePath, json); return; }
+            catch (IOException ex) { if (!WriteDenied(ex.HResult & 0xffff)) throw; }
+            catch (UnauthorizedAccessException) { }
+            if (statePath == primaryPath && recoveryPath != null)
+            {
+                try
+                {
+                    Persist(recoveryPath, json);
+                    ChatDataDirectory = Path.GetDirectoryName(recoveryPath);
+                    return;
+                }
+                catch (IOException ex) { throw DirectoryError(statePath, recoveryPath, ex); }
+                catch (UnauthorizedAccessException ex) { throw DirectoryError(statePath, recoveryPath, ex); }
+            }
+            throw DirectoryError(statePath, null, null);
+        }
+
+        private static IOException DirectoryError(string path, string alternate, Exception cause)
+        {
+            string dirs = Path.GetDirectoryName(path);
+            if (alternate != null) dirs += "、" + Path.GetDirectoryName(alternate);
+            return new IOException("接口与聊天记录未能保存。请检查可用空间，并在以下文件夹的「属性 → 安全」中允许当前用户修改文件：" + dirs, cause);
+        }
+
+        // File.Replace also merges metadata and ACLs, which some locations do not support.
+        // The alternate same-volume rename still commits the complete flushed payload atomically.
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string existing, string destination, int flags);
+
+        private static bool WriteDenied(int error)
+        {
+            return error == 1 || error == 5 || error == 19 || error == 50 || error == 1314;
+        }
+
+        private static void RenameIntoPlace(string temporary, string statePath)
+        {
+            try { File.Replace(temporary, statePath, null); return; }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException ex) { if (!WriteDenied(ex.HResult & 0xffff)) throw; }
+            if (!MoveFileEx(temporary, statePath, 1 | 8))
+            {
+                int code = Marshal.GetLastWin32Error();
+                throw new IOException("无法替换聊天配置（Windows 错误 " + code + "）：" + statePath,
+                    unchecked((int)0x80070000) | code);
+            }
+        }
+
+        private static void Persist(string statePath, byte[] json)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(statePath));
             string temporary = statePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                byte[] json = Encoding.UTF8.GetBytes(Serializer().Serialize(state));
                 using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     output.Write(json, 0, json.Length);
                     output.Flush(true);
                 }
-                if (File.Exists(statePath)) File.Replace(temporary, statePath, null);
+                if (File.Exists(statePath)) RenameIntoPlace(temporary, statePath);
                 else File.Move(temporary, statePath);
             }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            finally
+            {
+                try { File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
     }
 }
