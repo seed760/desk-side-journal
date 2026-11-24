@@ -1,0 +1,594 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Speech.Synthesis;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
+
+namespace ZhihuPet
+{
+    internal sealed class PetWindow : Window
+    {
+        readonly DeskPanel panel;
+        readonly string dataDir;
+        readonly DesktopPreferences prefs;
+        readonly Grid scene = new Grid();
+        readonly Image figure = new Image();
+        readonly ScaleTransform stretch = new ScaleTransform(1, 1);
+        readonly RotateTransform tilt = new RotateTransform();
+        readonly Border bubble = new Border();
+        readonly TextBlock bubbleText = new TextBlock();
+        readonly Border dock = new Border();
+        readonly Dictionary<int, TextBlock> keyLabels = new Dictionary<int, TextBlock>();
+        TextBlock sleepLabel;
+        HoverShortcuts shortcuts;
+        bool dismissUntilLeave, menuOpen, bubbleOpensHistory;
+        readonly DispatcherTimer bubbleTimer = new DispatcherTimer();
+        readonly DispatcherTimer hideDock = new DispatcherTimer();
+        readonly DispatcherTimer roamTimer = new DispatcherTimer();
+        readonly Random random = new Random();
+        readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
+        WeatherWindow weather;
+        System.Drawing.Icon trayIcon;
+        SpeechSynthesizer voice;
+        Point downScreen, downWindow, lastPoint, velocity;
+        DateTime lastMove, nextRoam, lastAttempt;
+        bool pressing, dragged, cleaned, exiting;
+        string activity = "idle";
+        static readonly string[] ShortNames = { "聊天", "待办", "专注", "下棋", "天气", "休息", "收起" };
+
+        internal PetWindow(DeskPanel toolPanel, string dataDirectory)
+        {
+            panel = toolPanel;
+            dataDir = dataDirectory;
+            prefs = DesktopPreferences.Load(dataDir);
+            Title = "知乎娘 · 桌面伙伴";
+            Icon = Art.Portrait;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            AllowsTransparency = true;
+            Background = null;
+            Topmost = prefs.Topmost;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            SizePet();
+            Content = new Viewbox { Child = scene, Stretch = Stretch.Uniform };
+            scene.Width = 268;
+            scene.Height = 358;
+            BuildScene();
+            RestorePosition();
+            BuildTray();
+            SourceInitialized += delegate
+            {
+                var source = (HwndSource)PresentationSource.FromVisual(this);
+                shortcuts = new HoverShortcuts(source, CanUseShortcuts, RunShortcut, PaintKeyHints);
+            };
+            IsVisibleChanged += delegate { if (!IsVisible) EndHover(); };
+            LocationChanged += delegate { ReanchorChat(); };
+            SizeChanged += delegate { ReanchorChat(); };
+            panel.CompanionNotice += OnNotice;
+            panel.ActivityChanged += delegate(string value) { activity = value; ScheduleRoam(); };
+            panel.ReplyReceived += OnReply;
+            bubbleTimer.Tick += delegate { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; };
+            hideDock.Interval = TimeSpan.FromMilliseconds(350);
+            hideDock.Tick += delegate { hideDock.Stop(); if (!IsMouseOver) dock.Visibility = Visibility.Hidden; };
+            MouseEnter += delegate
+            {
+                hideDock.Stop();
+                if (dismissUntilLeave || menuOpen) return;
+                dock.Visibility = Visibility.Visible;
+                if (shortcuts != null) shortcuts.SetActive(true);
+            };
+            MouseLeave += delegate { EndHover(); hideDock.Start(); };
+            PreviewMouseRightButtonUp += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; OpenMenu(); };
+            Deactivated += delegate { if (!IsMouseOver) dock.Visibility = Visibility.Hidden; };
+            ScheduleRoam();
+            roamTimer.Interval = TimeSpan.FromMilliseconds(75);
+            roamTimer.Tick += TickMovement;
+            roamTimer.Start();
+            Loaded += delegate
+            {
+                SetBreath();
+                ShowBubble(prefs.Sleeping ? "我再眯一会儿。点我就醒。" : "我在这儿。点我聊天，右键还有别的玩法。", 7);
+            };
+            Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
+            {
+                if (!exiting) { e.Cancel = true; Hide(); }
+            };
+        }
+
+        bool CanUseShortcuts()
+        {
+            var focus = Keyboard.FocusedElement as UIElement;
+            return IsVisible && IsMouseOver && !pressing && !menuOpen && !dismissUntilLeave &&
+                !cleaned && !exiting && !(focus != null && focus.IsKeyboardFocused &&
+                (focus is TextBoxBase || focus is PasswordBox));
+        }
+
+        void EndHover()
+        {
+            dismissUntilLeave = false;
+            if (shortcuts != null) shortcuts.SetActive(false);
+        }
+
+        void DismissTools()
+        {
+            dock.Visibility = Visibility.Hidden;
+            dismissUntilLeave = IsMouseOver;
+            if (shortcuts != null) shortcuts.SetActive(false);
+        }
+
+        void PaintKeyHints()
+        {
+            foreach (var pair in keyLabels)
+            {
+                bool available = shortcuts != null && shortcuts.Available(pair.Key);
+                pair.Value.Foreground = available ? Paper.Blue : Paper.Soft;
+                pair.Value.Opacity = available ? 1 : .66;
+                var button = (Button)pair.Value.Tag;
+                button.ToolTip = button.Tag + (available ? " · 悬停时按 " + pair.Value.Text : " · 点击打开（当前快捷键未启用）");
+            }
+        }
+
+        void RunShortcut(int key)
+        {
+            switch (key)
+            {
+                case 'L': OpenPage("chat"); break;
+                case 'D': OpenPage("agenda"); break;
+                case 'F': OpenPage("focus"); break;
+                case 'G': OpenPage("game"); break;
+                case 'W': OpenWeather(); break;
+                case 'Z': ToggleSleep(); break;
+                case 0x1B: DismissTools(); bubble.Visibility = Visibility.Hidden; break;
+            }
+        }
+
+        void BuildScene()
+        {
+            figure.Source = Art.Figure;
+            figure.Height = 256;
+            figure.Width = 256.0 * Art.Figure.PixelWidth / Art.Figure.PixelHeight;
+            figure.Margin = new Thickness(0, 0, 0, 36);
+            figure.VerticalAlignment = VerticalAlignment.Bottom;
+            figure.HorizontalAlignment = HorizontalAlignment.Center;
+            figure.RenderTransformOrigin = new Point(.5, .97);
+            var group = new TransformGroup();
+            group.Children.Add(stretch);
+            group.Children.Add(tilt);
+            figure.RenderTransform = group;
+            RenderOptions.SetBitmapScalingMode(figure, BitmapScalingMode.HighQuality);
+            figure.Cursor = Cursors.Hand;
+            AutomationProperties.SetName(figure, "知乎娘，点击聊天，拖动换位置");
+            figure.MouseLeftButtonDown += OnDown;
+            figure.MouseMove += OnMove;
+            figure.MouseLeftButtonUp += OnUp;
+            figure.LostMouseCapture += delegate { pressing = false; };
+            scene.Children.Add(figure);
+
+            bubble.HorizontalAlignment = HorizontalAlignment.Center;
+            bubble.VerticalAlignment = VerticalAlignment.Bottom;
+            bubble.Margin = new Thickness(6, 0, 6, 296);
+            bubble.MaxWidth = 250;
+            bubble.Padding = new Thickness(13, 8, 13, 8);
+            bubble.Background = Paper.White;
+            bubble.BorderBrush = Paper.Line;
+            bubble.BorderThickness = new Thickness(1);
+            bubble.CornerRadius = new CornerRadius(17, 17, 17, 4);
+            bubbleText.FontFamily = Paper.Face;
+            bubbleText.FontSize = 13;
+            bubbleText.Foreground = Paper.Ink;
+            bubbleText.TextWrapping = TextWrapping.Wrap;
+            bubbleText.LineHeight = 18;
+            bubble.Child = bubbleText;
+            bubble.Visibility = Visibility.Hidden;
+            bubble.Cursor = Cursors.Hand;
+            bubble.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                bubble.Visibility = Visibility.Hidden;
+                if (bubbleOpensHistory) OpenPage("history");
+                e.Handled = true;
+            };
+            scene.Children.Add(bubble);
+
+            dock.VerticalAlignment = VerticalAlignment.Bottom;
+            dock.HorizontalAlignment = HorizontalAlignment.Center;
+            dock.Margin = new Thickness(0, 0, 0, 1);
+            dock.Background = Paper.White;
+            dock.BorderBrush = Paper.Line;
+            dock.BorderThickness = new Thickness(1);
+            dock.CornerRadius = new CornerRadius(15);
+            var tools = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 1, 5, 1) };
+            for (int i = 0; i < HoverShortcuts.Keys.Length; i++)
+            {
+                int key = HoverShortcuts.Keys[i];
+                string label = ShortNames[i];
+                var b = Paper.Button(label, delegate { RunShortcut(key); });
+                b.Tag = label;
+                b.Focusable = false;
+                b.Width = 35; b.Height = 33; b.MinHeight = 0; b.Padding = new Thickness(0);
+                b.Background = Brushes.Transparent; b.BorderThickness = new Thickness(0);
+                var stack = new StackPanel();
+                var name = Paper.Text(key == 'Z' && prefs.Sleeping ? "叫醒" : label, 11.5, Paper.Ink, true);
+                name.HorizontalAlignment = HorizontalAlignment.Center;
+                if (key == 'Z') sleepLabel = name;
+                var hint = Paper.Text(key == 0x1B ? "Esc" : ((char)key).ToString(), 10, Paper.Soft, true);
+                hint.HorizontalAlignment = HorizontalAlignment.Center;
+                hint.Tag = b; keyLabels.Add(key, hint);
+                stack.Children.Add(name); stack.Children.Add(hint); b.Content = stack;
+                AutomationProperties.SetName(b, label + "，快捷键 " + hint.Text);
+                tools.Children.Add(b);
+            }
+            PaintKeyHints();
+            dock.Child = tools;
+            dock.Visibility = Visibility.Hidden;
+            scene.Children.Add(dock);
+        }
+
+        void BuildTray()
+        {
+            using (var stream = Art.Open("pet.ico"))
+            using (var icon = new System.Drawing.Icon(stream))
+                trayIcon = (System.Drawing.Icon)icon.Clone();
+            tray.Icon = trayIcon;
+            tray.Text = "知乎娘 · 桌面伙伴";
+            var menu = new Forms.ContextMenuStrip();
+            menu.Items.Add("叫她回来", null, delegate { Recall(); });
+            menu.Items.Add("聊聊", null, delegate { OpenPage("chat"); });
+            menu.Items.Add("学习待办", null, delegate { OpenPage("agenda"); });
+            menu.Items.Add("专注计时", null, delegate { OpenPage("focus"); });
+            menu.Items.Add("三子棋", null, delegate { OpenPage("game"); });
+            menu.Items.Add("查天气", null, delegate { OpenWeather(); });
+            menu.Items.Add("设置", null, delegate { OpenPage("settings"); });
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add("退出桌宠", null, delegate { ExitApp(); });
+            tray.ContextMenuStrip = menu;
+            tray.DoubleClick += delegate { Recall(); };
+            tray.Visible = true;
+        }
+
+        void SetBreath()
+        {
+            var animation = new DoubleAnimation(1, prefs.Sleeping ? .978 : .986,
+                TimeSpan.FromSeconds(prefs.Sleeping ? 2.3 : 1.65));
+            animation.AutoReverse = true;
+            animation.RepeatBehavior = RepeatBehavior.Forever;
+            animation.EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut };
+            stretch.BeginAnimation(ScaleTransform.ScaleYProperty, animation);
+            figure.Opacity = prefs.Sleeping ? .83 : 1;
+        }
+
+        void ShowBubble(string text, double seconds, bool reply = false)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return;
+            string compact = String.Join(" ", text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+            int clip = compact.Length > 35 ? 34 : compact.Length;
+            if (clip > 0 && char.IsHighSurrogate(compact[clip - 1]) && clip < compact.Length) clip--;
+            bubbleOpensHistory = reply && clip < compact.Length;
+            bubbleText.Text = clip < compact.Length ? compact.Substring(0, clip) + "…" : compact;
+            if (bubbleOpensHistory) bubbleText.Text += "  ↗";
+            bubble.ToolTip = bubbleOpensHistory ? "点击阅读完整回复" : (reply ? "点击收起" : text);
+            AutomationProperties.SetName(bubble, bubbleOpensHistory ? "阅读完整回复" : "收起气泡");
+            bubble.Visibility = Visibility.Visible;
+            bubbleTimer.Stop();
+            bubbleTimer.Interval = TimeSpan.FromSeconds(seconds);
+            bubbleTimer.Start();
+        }
+
+        void OnNotice(string text)
+        {
+            ShowBubble(text, 9);
+            if (!panel.IsActive) tray.ShowBalloonTip(4500, "知乎娘", text, Forms.ToolTipIcon.Info);
+        }
+
+        void OnReply(string text)
+        {
+            if (prefs.Sleeping) return;
+            ShowBubble(text, 8, true);
+            if (!prefs.Speak) return;
+            try
+            {
+                if (voice == null) voice = new SpeechSynthesizer();
+                var chosen = voice.GetInstalledVoices().FirstOrDefault(v => v.Enabled && v.VoiceInfo.Culture.TwoLetterISOLanguageName == "zh");
+                if (chosen == null) { prefs.Speak = false; Persist(); ShowBubble("这台电脑还没有安装中文朗读语音。", 6); return; }
+                voice.SelectVoice(chosen.VoiceInfo.Name);
+                voice.SpeakAsyncCancelAll();
+                voice.SpeakAsync(text.Length > 1200 ? text.Substring(0, 1200) : text);
+            }
+            catch (Exception) { ShowBubble("语音暂时不可用，可以在聊天里读到回复。", 6); }
+        }
+
+        void OpenMenu()
+        {
+            menuOpen = true;
+            DismissTools();
+            var menu = new ContextMenu { PlacementTarget = this, Placement = PlacementMode.MousePoint, FontSize = 14,
+                FontFamily = Paper.Face, Background = Paper.White, Foreground = Paper.Ink, BorderBrush = Paper.Line };
+            menu.Closed += delegate { menuOpen = false; };
+            Add(menu, "聊聊", delegate { OpenPage("chat"); }, null, "L");
+            Add(menu, "学习待办", delegate { OpenPage("agenda"); }, null, "D");
+            Add(menu, "专注计时", delegate { OpenPage("focus"); }, null, "F");
+            Add(menu, "一起下三子棋", delegate { OpenPage("game"); }, null, "G");
+            Add(menu, "查天气", OpenWeather, null, "W");
+            Add(menu, "模型、人格与记忆", delegate { OpenPage("settings"); });
+            menu.Items.Add(new Separator());
+            var size = new MenuItem { Header = "桌宠大小" };
+            foreach (double factor in new[] { .80, 1.0, 1.25 })
+            {
+                double target = factor;
+                Add(size, factor == 1 ? "标准" : factor < 1 ? "小巧" : "放大", delegate
+                {
+                    prefs.Size = target; SizePet(); ClampTo(CurrentWorkArea()); Persist();
+                }, prefs.Size == factor);
+            }
+            menu.Items.Add(size);
+            Add(menu, "始终置顶", delegate { Topmost = prefs.Topmost = !prefs.Topmost; Persist(); }, prefs.Topmost);
+            Add(menu, "空闲时散步", delegate { prefs.Roam = !prefs.Roam; ScheduleRoam(); Persist(); }, prefs.Roam);
+            Add(menu, "朗读聊天回复", delegate { prefs.Speak = !prefs.Speak; if (!prefs.Speak && voice != null) voice.SpeakAsyncCancelAll(); Persist(); }, prefs.Speak);
+            Add(menu, prefs.Sleeping ? "叫醒她" : "让她休息", ToggleSleep, null, "Z");
+            Add(menu, "暂时收起到托盘", delegate { Hide(); });
+            Add(menu, "退出桌宠", ExitApp);
+            menu.IsOpen = true;
+        }
+
+        static void Add(ItemsControl menu, string title, Action action, bool? check = null, string keyHint = "")
+        {
+            var item = new MenuItem { Header = title, InputGestureText = keyHint, FontFamily = Paper.Face };
+            if (check.HasValue) { item.IsCheckable = true; item.IsChecked = check.Value; }
+            item.Click += delegate { action(); };
+            menu.Items.Add(item);
+        }
+
+        void ToggleSleep()
+        {
+            prefs.Sleeping = !prefs.Sleeping;
+            velocity = new Point();
+            if (prefs.Sleeping && voice != null) voice.SpeakAsyncCancelAll();
+            sleepLabel.Text = prefs.Sleeping ? "叫醒" : "休息";
+            var sleepButton = (Button)keyLabels['Z'].Tag;
+            sleepButton.Tag = sleepLabel.Text;
+            AutomationProperties.SetName(sleepButton, sleepLabel.Text + "，快捷键 Z");
+            PaintKeyHints();
+            SetBreath();
+            ShowBubble(prefs.Sleeping ? "好，我抱着看山眯一会儿。" : "我醒啦。刚才聊到哪了？", 5);
+            Persist();
+        }
+
+        void OnDown(object sender, MouseButtonEventArgs e)
+        {
+            pressing = true; dragged = false; velocity = new Point();
+            if (shortcuts != null) shortcuts.SetActive(false);
+            downScreen = PointToScreen(e.GetPosition(this));
+            downWindow = new Point(Left, Top);
+            lastPoint = downWindow;
+            lastMove = DateTime.UtcNow;
+            figure.CaptureMouse();
+            e.Handled = true;
+        }
+
+        void OnMove(object sender, MouseEventArgs e)
+        {
+            if (!pressing || e.LeftButton != MouseButtonState.Pressed) return;
+            Point screen = PointToScreen(e.GetPosition(this));
+            Vector delta = ToLogical(screen - downScreen);
+            if (!dragged && Math.Abs(delta.X) < 5 && Math.Abs(delta.Y) < 5) return;
+            dragged = true;
+            Point current = downWindow + delta;
+            DateTime now = DateTime.UtcNow;
+            double ms = Math.Max((now - lastMove).TotalMilliseconds, 8);
+            velocity = new Point(Math.Max(-26, Math.Min(26, (current.X-lastPoint.X)*40/ms)),
+                Math.Max(-26, Math.Min(26, (current.Y-lastPoint.Y)*40/ms)));
+            lastPoint = current; lastMove = now;
+            Left = current.X; Top = current.Y;
+            tilt.Angle = Math.Max(-7, Math.Min(7, velocity.X / 4));
+            e.Handled = true;
+        }
+
+        void OnUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!pressing) return;
+            Point onFigure = e.GetPosition(figure);
+            figure.ReleaseMouseCapture();
+            pressing = false;
+            tilt.BeginAnimation(RotateTransform.AngleProperty,
+                new DoubleAnimation(tilt.Angle, 0, TimeSpan.FromMilliseconds(160)) { FillBehavior = FillBehavior.Stop });
+            tilt.Angle = 0;
+            if (dragged)
+            {
+                ClampTo(CurrentWorkArea());
+                if ((DateTime.UtcNow - lastMove).TotalMilliseconds > 100) velocity = new Point();
+                Persist();
+            }
+            else if (prefs.Sleeping) ToggleSleep();
+            else
+            {
+                // The toy on the supplied full-body drawing is near the center of the torso.
+                double x = onFigure.X / figure.ActualWidth, y = onFigure.Y / figure.ActualHeight;
+                if (x > .20 && x < .62 && y > .25 && y < .55)
+                    ShowBubble("看山被你捏到了。要不要陪我下一盘棋？", 5);
+                else OpenPage("chat");
+            }
+            if (!dismissUntilLeave && CanUseShortcuts() && shortcuts != null) shortcuts.SetActive(true);
+            e.Handled = true;
+        }
+
+        Vector ToLogical(Vector physical)
+        {
+            var source = PresentationSource.FromVisual(this);
+            return source == null ? physical : source.CompositionTarget.TransformFromDevice.Transform(physical);
+        }
+
+        Rect CurrentWorkArea()
+        {
+            var source = PresentationSource.FromVisual(this);
+            if (source == null) return SystemParameters.WorkArea;
+            var screen = Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle).WorkingArea;
+            var m = source.CompositionTarget.TransformFromDevice;
+            return new Rect(m.Transform(new Point(screen.Left, screen.Top)), m.Transform(new Point(screen.Right, screen.Bottom)));
+        }
+
+        void SizePet() { Width = 268 * prefs.Size; Height = 358 * prefs.Size; }
+
+        void RestorePosition()
+        {
+            var area = SystemParameters.WorkArea;
+            Left = area.Right - Width - 14; Top = area.Bottom - Height - 8;
+            if (!prefs.Left.HasValue || !prefs.Top.HasValue) return;
+            var point = new Point(prefs.Left.Value, prefs.Top.Value);
+            if (Double.IsNaN(point.X) || Double.IsNaN(point.Y) || Double.IsInfinity(point.X) || Double.IsInfinity(point.Y)) return;
+            // Exact monitor work area is available after the native window is created.
+            SourceInitialized += delegate
+            {
+                var src = PresentationSource.FromVisual(this);
+                Point center = src.CompositionTarget.TransformToDevice.Transform(new Point(point.X + Width / 2, point.Y + Height * .65));
+                if (!Forms.Screen.AllScreens.Any(s => s.WorkingArea.Contains((int)center.X, (int)center.Y))) return;
+                Left = point.X; Top = point.Y;
+                ClampTo(CurrentWorkArea());
+            };
+        }
+
+        void ClampTo(Rect area)
+        {
+            Left = Math.Max(area.Left, Math.Min(Left, area.Right - Width));
+            Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - Height));
+        }
+
+        void ScheduleRoam() { nextRoam = DateTime.UtcNow.AddSeconds(random.Next(25, 55)); }
+
+        void TickMovement(object sender, EventArgs e)
+        {
+            if (shortcuts != null) shortcuts.Refresh();
+            if (pressing || !IsVisible) return;
+            if (Math.Abs(velocity.X) + Math.Abs(velocity.Y) > 1)
+            {
+                var area = CurrentWorkArea();
+                Left += velocity.X; Top += velocity.Y;
+                if (Left < area.Left || Left + Width > area.Right) velocity.X *= -.46;
+                if (Top < area.Top || Top + Height > area.Bottom) velocity.Y *= -.46;
+                ClampTo(area);
+                velocity.X *= .77; velocity.Y *= .77;
+                if (Math.Abs(velocity.X) + Math.Abs(velocity.Y) <= 1) Persist();
+            }
+            else if (prefs.Roam && !prefs.Sleeping && !IsMouseOver && !panel.IsVisible && !panel.IsMiniChatVisible &&
+                activity != "focus" && DateTime.UtcNow >= nextRoam)
+            {
+                ScheduleRoam();
+                velocity = new Point(random.Next(2) == 0 ? -15 : 15, 0);
+            }
+        }
+
+        internal void OpenPage(string route)
+        {
+            DismissTools();
+            if (prefs.Sleeping) ToggleSleep();
+            if (route == "chat")
+            {
+                if (!IsVisible) Show();
+                panel.OpenMiniChat(CurrentWorkArea(), FigureBounds());
+                return;
+            }
+            bool wasVisible = panel.IsVisible;
+            panel.Navigate(route == "history" ? "chat" : route);
+            if (!wasVisible)
+            {
+                var area = CurrentWorkArea();
+                panel.WindowStartupLocation = WindowStartupLocation.Manual;
+                double w = panel.Width, h = panel.Height;
+                if (Double.IsNaN(w)) w = 600;
+                if (Double.IsNaN(h)) h = 580;
+                double x = Left + Width * .26 - w - 8;
+                if (x < area.Left) x = Left + Width * .75 + 8;
+                panel.Left = Math.Max(area.Left, Math.Min(x, area.Right - w));
+                panel.Top = Math.Max(area.Top, Math.Min(Top + Height - h, area.Bottom - h));
+                panel.Show();
+            }
+            if (panel.WindowState == WindowState.Minimized) panel.WindowState = WindowState.Normal;
+            panel.Activate();
+        }
+
+        Rect FigureBounds()
+        {
+            // Child coordinates are in the unscaled scene. Transform into window DIPs first.
+            Rect bounds = figure.TransformToAncestor(this).TransformBounds(
+                new Rect(0, 0, figure.ActualWidth, figure.ActualHeight));
+            bounds.Offset(Left, Top);
+            return bounds;
+        }
+
+        void ReanchorChat()
+        {
+            if (IsLoaded && !cleaned && panel.IsMiniChatVisible)
+                panel.ReanchorMiniChat(CurrentWorkArea(), FigureBounds());
+        }
+
+        void OpenWeather()
+        {
+            DismissTools();
+            if (weather == null)
+            {
+                weather = new WeatherWindow(dataDir);
+                weather.Closed += delegate { weather = null; };
+            }
+            if (weather.WindowState == WindowState.Minimized) weather.WindowState = WindowState.Normal;
+            weather.Show();
+            weather.Activate();
+        }
+
+        internal void Recall()
+        {
+            if (!IsVisible) Show();
+            ClampTo(CurrentWorkArea());
+            Activate();
+            ShowBubble(prefs.Sleeping ? "我在这儿。点一下就醒。" : "在呢。", 4);
+        }
+
+        void Persist()
+        {
+            prefs.Left = Left; prefs.Top = Top;
+            try { prefs.Save(dataDir); }
+            catch (IOException) { ReportSaveFailure(); }
+            catch (UnauthorizedAccessException) { ReportSaveFailure(); }
+        }
+
+        void ReportSaveFailure()
+        {
+            if ((DateTime.UtcNow - lastAttempt).TotalSeconds > 15)
+                ShowBubble("桌宠位置和偏好暂时无法保存。", 5);
+            lastAttempt = DateTime.UtcNow;
+        }
+
+        internal void ExitApp()
+        {
+            if (exiting) return;
+            exiting = true;
+            Cleanup();
+            panel.ShutdownPanel();
+            Application.Current.Shutdown();
+        }
+
+        internal void Cleanup()
+        {
+            if (cleaned) return;
+            cleaned = true;
+            if (shortcuts != null) shortcuts.Dispose();
+            Persist();
+            roamTimer.Stop(); bubbleTimer.Stop(); hideDock.Stop();
+            if (weather != null) { weather.Close(); weather = null; }
+            if (voice != null) { voice.SpeakAsyncCancelAll(); voice.Dispose(); }
+            tray.Visible = false;
+            if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose();
+            tray.Dispose();
+            if (trayIcon != null) trayIcon.Dispose();
+        }
+    }
+}

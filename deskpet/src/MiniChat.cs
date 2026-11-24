@@ -1,0 +1,244 @@
+using System;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
+
+namespace ZhihuPet
+{
+    public partial class DeskPanel
+    {
+        private Window miniWindow;
+        private bool miniMode;
+        private Rect miniArea, miniAnchor;
+        private TextBlock miniStatus;
+        private static readonly FontFamily GlyphFont = new FontFamily("Segoe MDL2 Assets");
+        private const double MiniWidth = 248;
+
+        public bool IsMiniChatVisible { get { return miniWindow != null && miniWindow.IsVisible; } }
+
+        public void OpenMiniChat(Rect workArea, Rect anchor)
+        {
+            if (quitting) return;
+            miniArea = workArea; miniAnchor = anchor;
+            if (miniWindow == null) InitializeMiniWindow();
+            if (!miniMode)
+            {
+                EndListening();
+                RememberDraft();
+                if (IsVisible) Hide();
+                miniMode = true;
+                currentPage = "chat";
+                RefreshStage();
+            }
+            miniWindow.Width = Math.Min(MiniWidth, workArea.Width);
+            miniWindow.MaxHeight = workArea.Height;
+            if (!miniWindow.IsVisible) miniWindow.Show();
+            PlaceMiniWindow();
+            miniWindow.Activate();
+            FocusMiniEditor();
+            SignalActivity();
+        }
+
+        public void ReanchorMiniChat(Rect workArea, Rect anchor)
+        {
+            if (!IsMiniChatVisible) return;
+            miniArea = workArea; miniAnchor = anchor;
+            miniWindow.Width = Math.Min(MiniWidth, workArea.Width);
+            miniWindow.MaxHeight = workArea.Height;
+            PlaceMiniWindow();
+        }
+
+        private void InitializeMiniWindow()
+        {
+            miniWindow = new Window {
+                Title = "知乎娘 · 说点什么", FontFamily = Paper.Face, Language = Language,
+                WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent,
+                ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, Topmost = true,
+                SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.Manual,
+                UseLayoutRounding = true
+            };
+            TextOptions.SetTextFormattingMode(miniWindow, TextFormattingMode.Display);
+            miniWindow.SizeChanged += delegate { if (miniMode) PlaceMiniWindow(); };
+            miniWindow.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) {
+                if (!quitting) { e.Cancel = true; miniWindow.Hide(); }
+            };
+            miniWindow.IsVisibleChanged += delegate {
+                if (!miniWindow.IsVisible && miniMode && !quitting) { EndListening(); RememberDraft(); }
+                SignalActivity();
+            };
+            miniWindow.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.Key == Key.Escape && e.ImeProcessedKey == Key.None && !editorComposing)
+                { e.Handled = true; miniWindow.Hide(); }
+            };
+        }
+
+        private void LeaveMiniChat()
+        {
+            EndListening();
+            RememberDraft();
+            miniMode = false;
+            miniWindow.Hide();
+            miniWindow.Content = null;
+            miniStatus = null;
+            composer = null;
+            currentPage = "";
+        }
+
+        private void ExpandMiniChat(string page)
+        {
+            Rect area = miniArea;
+            Point origin = new Point(miniWindow.Left, miniWindow.Top);
+            if (page == "settings") { settingsPart = "api"; settingsMessage = ""; }
+            Navigate(page);
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Width = Math.Min(Width, area.Width); Height = Math.Min(Height, area.Height);
+            Left = Math.Max(area.Left, Math.Min(origin.X, area.Right - Width));
+            Top = Math.Max(area.Top, Math.Min(origin.Y, area.Bottom - Height));
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Show(); Activate();
+            if (page == "chat" && composer != null) composer.Focus();
+        }
+
+        internal static Point MiniPosition(Rect area, Rect anchor, double width, double height)
+        {
+            double x = anchor.Right + 1;
+            if (x + width > area.Right) x = anchor.Left - width - 1;
+            double y = anchor.Top + anchor.Height * .14 - 6;
+            return new Point(Math.Max(area.Left, Math.Min(x, area.Right - width)),
+                Math.Max(area.Top, Math.Min(y, area.Bottom - height)));
+        }
+
+        private void PlaceMiniWindow()
+        {
+            if (miniArea.IsEmpty || miniArea.Width <= 0) return;
+            double height = miniWindow.ActualHeight > 0 ? miniWindow.ActualHeight : 80;
+            var point = MiniPosition(miniArea, miniAnchor, miniWindow.Width, height);
+            miniWindow.Left = point.X; miniWindow.Top = point.Y;
+        }
+
+        private bool editorComposing;
+        private TextBox MakeChatEditor()
+        {
+            var input = Paper.Input(true);
+            string personaId = service.ActivePersona.Id;
+            input.Tag = personaId;
+            input.MaxLength = 4000; input.MinLines = 1;
+            input.ToolTip = "Enter 发送，Shift + Enter 换行";
+            input.IsEnabled = sending == null;
+            string value; if (drafts.TryGetValue(personaId, out value)) input.Text = value;
+            input.CaretIndex = input.Text.Length;
+            AutomationProperties.SetName(input, "聊天输入框");
+            editorComposing = false;
+            TextCompositionManager.AddPreviewTextInputStartHandler(input, delegate { editorComposing = true; });
+            TextCompositionManager.AddPreviewTextInputUpdateHandler(input, delegate { editorComposing = true; });
+            TextCompositionManager.AddPreviewTextInputHandler(input, delegate { editorComposing = false; });
+            input.LostKeyboardFocus += delegate { editorComposing = false; };
+            input.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.Key == Key.Enter && e.ImeProcessedKey == Key.None && !editorComposing &&
+                    Keyboard.Modifiers == ModifierKeys.None) { e.Handled = true; SendMessage(); }
+            };
+            return input;
+        }
+
+        private void FocusMiniEditor()
+        {
+            var input = composer;
+            if (input == null || !input.IsEnabled) return;
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate {
+                if (input == composer && miniMode && miniWindow.IsActive) Keyboard.Focus(input);
+            }));
+        }
+
+        private static Button MiniTool(string glyph, string name, Action action, bool primary = false)
+        {
+            var button = Paper.Button(glyph, action, primary);
+            button.FontFamily = GlyphFont; button.FontSize = 14;
+            button.FontWeight = FontWeights.Normal; button.Template = Paper.ButtonSkin(9);
+            button.Padding = new Thickness(0); button.MinHeight = 0;
+            button.Width = primary ? 34 : 26; button.Height = 24;
+            button.Margin = new Thickness(0, 0, 3, 0);
+            button.BorderThickness = new Thickness(0);
+            if (!primary) { button.Background = Brushes.Transparent; button.Foreground = Paper.Soft; }
+            button.ToolTip = name; AutomationProperties.SetName(button, name);
+            return button;
+        }
+
+        private void BuildMiniContent()
+        {
+            var stack = new StackPanel();
+            var entry = new Grid();
+            var hint = Paper.Text("说点什么…", 15, Paper.Soft);
+            hint.Margin = new Thickness(2, 2, 0, 0); hint.Opacity = .85; hint.IsHitTestVisible = false;
+            hint.VerticalAlignment = VerticalAlignment.Top;
+            composer = MakeChatEditor();
+            composer.VerticalContentAlignment = VerticalAlignment.Top;
+            composer.FontSize = 15; composer.BorderThickness = new Thickness(0);
+            composer.Background = Brushes.Transparent; composer.Padding = new Thickness(0, 1, 0, 1);
+            composer.MinHeight = 22; composer.MaxLines = 5;
+            // Explicit minimums let the WPF TextBox ignore MaxLines when measuring a size-to-content window.
+            composer.MaxHeight = Math.Ceiling(composer.FontFamily.LineSpacing * composer.FontSize) * 5 + 4;
+            entry.Children.Add(composer); entry.Children.Add(hint);
+            stack.Children.Add(entry);
+
+            miniStatus = Paper.Text("", 11, Paper.Soft);
+            miniStatus.Margin = new Thickness(2, 3, 0, 1);
+            stack.Children.Add(miniStatus);
+            var rail = new DockPanel { Margin = new Thickness(0, 5, 0, 0), LastChildFill = false };
+            var send = MiniTool(sending == null ? "\uE724" : "\uE71A", sending == null ? "发送" : "取消发送", delegate {
+                if (sending == null) SendMessage(); else sending.Cancel();
+            }, true);
+            send.Margin = new Thickness(0);
+            DockPanel.SetDock(send, Dock.Right); rail.Children.Add(send);
+            voiceButton = MiniTool("\uE720", "语音输入", ToggleListening);
+            voiceButton.IsEnabled = sending == null; rail.Children.Add(voiceButton);
+            ShowVoiceButtonState();
+            var history = MiniTool("", "查看完整对话", delegate { ExpandMiniChat("chat"); });
+            history.Content = new System.Windows.Shapes.Path {
+                Data = Geometry.Parse("M11.5,2.5 H3 Q1.5,2.5 1.5,4 V8 Q1.5,9.5 3,9.5 H4 V12 L7.1,9.5 H11.5 Q13,9.5 13,8 V4 Q13,2.5 11.5,2.5 Z M7,11.5 H11 L14,14 V11.5 Q15,11.5 15,10.5 V6"),
+                Width = 15, Height = 14, Stretch = Stretch.Uniform, Stroke = Paper.Soft, StrokeThickness = 1.3,
+                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
+            };
+            rail.Children.Add(history);
+            rail.Children.Add(MiniTool("\uE713", "连接与人设设置", delegate { ExpandMiniChat("settings"); }));
+            rail.Children.Add(MiniTool("\uE711", "收起（Esc）", delegate { miniWindow.Hide(); }));
+            stack.Children.Add(rail);
+            var input = composer;
+            Action syncText = delegate {
+                hint.Visibility = String.IsNullOrEmpty(input.Text) ? Visibility.Visible : Visibility.Hidden;
+                send.IsEnabled = sending != null || !String.IsNullOrWhiteSpace(input.Text);
+            };
+            input.TextChanged += delegate { syncText(); };
+            syncText();
+            var card = Paper.Card(stack, new Thickness(12, 8, 10, 8), Paper.White, Paper.Line, 15);
+            card.Margin = new Thickness(6, 5, 6, 7);
+            card.Effect = new DropShadowEffect { BlurRadius = 9, ShadowDepth = 2,
+                Color = Color.FromRgb(53, 64, 93), Opacity = .19 };
+            miniWindow.Content = card;
+            UpdateMiniStatus();
+            if (IsMiniChatVisible) FocusMiniEditor();
+        }
+
+        private void ShowVoiceButtonState()
+        {
+            if (voiceButton == null) return;
+            voiceButton.Content = miniMode ? (listening ? "\uE71A" : "\uE720") : (listening ? "停止" : "语音");
+            if (miniMode)
+            {
+                voiceButton.ToolTip = listening ? "停止听写" : "语音输入";
+                AutomationProperties.SetName(voiceButton, (string)voiceButton.ToolTip);
+            }
+        }
+
+        private void UpdateMiniStatus()
+        {
+            if (miniStatus == null) return;
+            miniStatus.Text = listening ? "正在听…" : sending != null ? "正在等回复…" : chatError;
+            miniStatus.Visibility = String.IsNullOrEmpty(miniStatus.Text) ? Visibility.Collapsed : Visibility.Visible;
+            miniStatus.Foreground = String.IsNullOrEmpty(chatError) ? Paper.Soft : Paper.Coral;
+        }
+    }
+}

@@ -1,0 +1,96 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace ZhihuPet
+{
+    internal static class AgendaTests
+    {
+        private static void Verify(bool condition, string failure)
+        {
+            if (!condition) throw new Exception(failure);
+        }
+
+        private static IEnumerable<T> ChildrenOf<T>(DependencyObject element) where T : DependencyObject
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
+            {
+                var child = VisualTreeHelper.GetChild(element, i);
+                if (child is T) yield return (T)child;
+                foreach (T item in ChildrenOf<T>(child)) yield return item;
+            }
+        }
+
+        [STAThread]
+        public static int Main()
+        {
+            string temp = Path.Combine(Path.GetTempPath(), "ZhihuPet-agenda-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var store = new AgendaStore(temp);
+                var now = DateTimeOffset.UtcNow;
+                Verify(store.Read().Count == 0, "New agenda");
+                string first = store.Add("  第一章  ", now.AddMinutes(1), now)[0].Id;
+                string second = store.Add("第二章", null, now).Single(i => i.Id != first).Id;
+                Verify(new AgendaStore(temp).Read()[0].Title == "第一章", "Trim and restart");
+                var due = new List<string>();
+                store.TakeDue(now, due);
+                Verify(due.Count == 0, "Early notification");
+                store.SetDone(first, true);
+                store.TakeDue(now.AddMinutes(2), due);
+                Verify(due.Count == 0, "Completed task notification");
+                store.SetDone(first, false);
+                store.TakeDue(now.AddMinutes(2), due);
+                Verify(due.SequenceEqual(new[] { "第一章" }), "Due notification");
+                store.SetDone(first, true);
+                store.SetDone(first, false);
+                due.Clear();
+                new AgendaStore(temp).TakeDue(now.AddMinutes(3), due);
+                Verify(due.Count == 0, "Duplicate alert after restart");
+                Verify(store.Delete(first).Count == 1 && store.Delete(second).Count == 0, "Delete");
+                string underLock = Path.Combine(temp, "agenda.json.lock");
+                using (new FileStream(underLock, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    bool failed = false;
+                    try { store.Add("冲突", null, now); }
+                    catch (IOException) { failed = true; }
+                    Verify(failed, "Concurrent writer");
+                }
+                Verify(store.Read().Count == 0, "Conflict recovery");
+                store.Add("离开时到期", now.AddMinutes(-1), now.AddHours(-1));
+
+                var view = new AgendaView(temp);
+                var notifications = new List<string>();
+                view.ReminderDue += notifications.Add;
+                view.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate { }));
+                Verify(notifications.Count == 1 && notifications[0].Contains("离开时到期"), "Startup alert");
+                view.Measure(new Size(620, 460));
+                view.Arrange(new Rect(0, 0, 620, 460));
+                view.UpdateLayout();
+                var input = ChildrenOf<TextBox>(view).First(x => x.MaxLength == 120);
+                input.Text = "复习几何";
+                var add = ChildrenOf<Button>(view).First(b => (string)b.Content == "添加");
+                add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Verify(store.Read().Any(x => x.Title == "复习几何"), "UI add");
+                view.Stop();
+                Verify(!Directory.GetFiles(temp, "*.tmp").Any(), "Temporary writes");
+                Console.WriteLine("Agenda tests passed: persistence, complete/reopen/delete, due timing, deduplication, lock conflict, startup catch-up, WPF input.");
+                return 0;
+            }
+            finally
+            {
+                if (Directory.Exists(temp))
+                {
+                    foreach (string file in Directory.GetFiles(temp)) File.Delete(file);
+                    Directory.Delete(temp);
+                }
+            }
+        }
+    }
+}

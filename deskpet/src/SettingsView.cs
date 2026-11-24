@@ -1,0 +1,180 @@
+using System;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace ZhihuPet
+{
+    public partial class DeskPanel
+    {
+        private string settingsPart = "api", selectedApi, selectedPersona, settingsMessage = "";
+        private int newApiTemplate;
+        private bool newApi, newPersona, settingsError;
+        private TextBlock settingsFeedback;
+        private void SettingAction(Action operation, string message)
+        {
+            try { operation(); settingsError = false; settingsMessage = message; chatError = ""; RefreshStage(); }
+            catch (Exception ex)
+            {
+                settingsError = true; settingsMessage = ex.Message;
+                if (settingsFeedback != null)
+                { settingsFeedback.Text = settingsMessage; settingsFeedback.Foreground = Paper.Coral; settingsFeedback.Visibility = Visibility.Visible; }
+            }
+        }
+        private bool Confirm(string message)
+        { return MessageBox.Show(this, message, "桌边手记", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes; }
+        private UIElement SettingsView()
+        {
+            var page = new Grid();
+            page.RowDefinitions.Add(Paper.Row()); page.RowDefinitions.Add(Paper.Row()); page.RowDefinitions.Add(Paper.Row(true));
+            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var tabs = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            DockPanel.SetDock(tabs, Dock.Right); head.Children.Add(tabs);
+            foreach (var id in new[] { "api", "persona", "memory" })
+            {
+                var tab = id;
+                var b = Paper.Button(tab == "api" ? "接口" : tab == "persona" ? "人设" : "记忆",
+                    delegate { settingsPart = tab; settingsMessage = ""; RefreshStage(); });
+                if (id == settingsPart) { b.Foreground = Paper.Blue; b.Background = Paper.BlueTint; }
+                b.Margin = new Thickness(4, 0, 0, 0); tabs.Children.Add(b);
+            }
+            head.Children.Add(Paper.Text("设置", 26, Paper.Ink, true)); Paper.Put(page, head);
+            settingsFeedback = Paper.Text(settingsMessage, 12, settingsError ? Paper.Coral : Paper.Green);
+            settingsFeedback.Margin = new Thickness(0, 0, 0, 7);
+            if (settingsMessage.Length == 0) settingsFeedback.Visibility = Visibility.Collapsed;
+            Paper.Put(page, settingsFeedback, 1);
+            var form = new StackPanel();
+            if (settingsPart == "api") BuildApiSettings(form);
+            else if (settingsPart == "persona") BuildPersonaSettings(form);
+            else BuildMemory(form);
+            var scroll = Paper.Scroll(form); scroll.Padding = new Thickness(0, 0, 4, 0);
+            Paper.Put(page, Paper.Card(scroll, new Thickness(16, 14, 12, 14)), 2); return page;
+        }
+        private static void PickerRow(Panel form, string heading, ComboBox select, Action add)
+        {
+            var top = new DockPanel();
+            var right = Paper.Button("＋ 新建", add); right.Margin = new Thickness(8, 0, 0, 0);
+            DockPanel.SetDock(right, Dock.Right); top.Children.Add(right); top.Children.Add(select);
+            Paper.Labelled(form, heading, top);
+            System.Windows.Automation.AutomationProperties.SetName(select, heading);
+        }
+        private static TextBox SettingField(Panel form, string name, string value, int limit)
+        {
+            var input = Paper.Input(); input.MaxLength = limit; input.Text = value ?? "";
+            Paper.Labelled(form, name, input); return input;
+        }
+        private static Button DeleteButton(Action delete)
+        {
+            var b = Paper.Button("删除", delete); b.Foreground = Paper.Coral; return b;
+        }
+        private void BuildApiSettings(StackPanel form)
+        {
+            var entries = service.Profiles; var active = service.ActiveProfile;
+            var pick = newApi ? null : (entries.Find(p => p.Id == selectedApi) ?? active);
+            var select = Paper.Choice();
+            foreach (var p in entries)
+                select.Items.Add(new ComboBoxItem { Content = p.Name + (p.Id == active.Id ? "  ·  使用中" : ""), Tag = p.Id });
+            if (pick != null) select.SelectedIndex = entries.FindIndex(p => p.Id == pick.Id);
+            else { select.Items.Add(new ComboBoxItem { Content = "新接口配置", Tag = null }); select.SelectedIndex = entries.Count; }
+            select.SelectionChanged += delegate {
+                var item = select.SelectedItem as ComboBoxItem;
+                if (item == null || item.Tag == null) return; selectedApi = (string)item.Tag; newApi = false; settingsMessage = ""; RefreshStage();
+            };
+            PickerRow(form, "接口配置", select, delegate { newApi = true; newApiTemplate = 0; settingsMessage = ""; RefreshStage(); });
+            ComboBox templates = null;
+            if (newApi)
+            {
+                templates = Paper.Choice();
+                templates.Items.Add("自定义兼容接口");
+                templates.Items.Add("DeepSeek 官方");
+                templates.Items.Add("知乎直答");
+                templates.SelectedIndex = newApiTemplate;
+                Paper.Labelled(form, "从模板填写", templates);
+            }
+            var name = SettingField(form, "配置名称", pick == null ? "" : pick.Name, 64);
+            var endpoint = SettingField(form, "服务地址（Base URL）", pick == null ? "" : pick.BaseUrl, 2048);
+            var model = SettingField(form, "模型名称", pick == null ? "" : pick.Model, 160);
+            bool hasKey = pick != null && pick.HasKey;
+            var key = new PasswordBox { PasswordChar = '●', FontSize = 14, FontFamily = Paper.Face, MaxLength = 4096,
+                Padding = new Thickness(8, 6, 8, 6), Background = Paper.White, Foreground = Paper.Ink, BorderBrush = Paper.Line, BorderThickness = new Thickness(1) };
+            Paper.Labelled(form, hasKey ? "API Key（已保存，留空保留）" : "API Key（知乎直答使用 Access Secret）", key);
+            if (templates != null)
+            {
+                Action fillTemplate = delegate {
+                    newApiTemplate = templates.SelectedIndex;
+                    name.Text = newApiTemplate == 1 ? "DeepSeek" : newApiTemplate == 2 ? "知乎直答" : "";
+                    endpoint.Text = newApiTemplate == 1 ? "https://api.deepseek.com" :
+                        newApiTemplate == 2 ? "https://developer.zhihu.com/v1" : "";
+                    model.Text = newApiTemplate == 1 ? "deepseek-flash" : newApiTemplate == 2 ? "zhida-fast-1p5" : "";
+                    key.Clear();
+                };
+                fillTemplate();
+                templates.SelectionChanged += delegate { fillTemplate(); };
+            }
+            var forget = new CheckBox { Content = "清除已保存的密钥", Foreground = Paper.Soft, FontSize = 12, Margin = new Thickness(0, 7, 0, 0),
+                Visibility = hasKey ? Visibility.Visible : Visibility.Collapsed };
+            forget.Checked += delegate { key.Clear(); key.IsEnabled = false; }; forget.Unchecked += delegate { key.IsEnabled = true; };
+            form.Children.Add(forget);
+            var save = Paper.Button("保存并使用", delegate {
+                SettingAction(delegate {
+                    var pass = forget.IsChecked == true ? "" : key.Password.Length == 0 ? null : key.Password;
+                    selectedApi = service.SaveProfile(pick == null ? null : pick.Id, name.Text, endpoint.Text, model.Text, pass);
+                    service.SelectProfile(selectedApi); newApi = false;
+                }, "接口配置已保存，下一条消息将使用它。");
+            }, true);
+            var row = Paper.Buttons(save);
+            if (pick != null && entries.Count > 1)
+                row.Children.Add(DeleteButton(delegate {
+                    if (Confirm("删除接口「" + pick.Name + "」及其密钥？"))
+                        SettingAction(delegate { service.DeleteProfile(pick.Id); selectedApi = null; }, "接口配置已删除。");
+                }));
+            row.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(row);
+        }
+        private void BuildPersonaSettings(StackPanel form)
+        {
+            var entries = service.Personas; var active = service.ActivePersona;
+            var pick = newPersona ? null : (entries.Find(p => p.Id == selectedPersona) ?? active);
+            var select = Paper.Choice();
+            foreach (var p in entries)
+                select.Items.Add(new ComboBoxItem { Content = p.Name + (p.Id == active.Id ? "  ·  使用中" : ""), Tag = p.Id });
+            if (pick != null) select.SelectedIndex = entries.FindIndex(p => p.Id == pick.Id);
+            else { select.Items.Add(new ComboBoxItem { Content = "新人设", Tag = null }); select.SelectedIndex = entries.Count; }
+            select.SelectionChanged += delegate {
+                var item = select.SelectedItem as ComboBoxItem;
+                if (item == null || item.Tag == null) return; selectedPersona = (string)item.Tag; newPersona = false; settingsMessage = ""; RefreshStage();
+            };
+            PickerRow(form, "人物设定", select, delegate { newPersona = true; settingsMessage = ""; RefreshStage(); });
+            var name = SettingField(form, "人设名称", pick == null ? "" : pick.Name, 64);
+            var prompt = Paper.Input(true); prompt.MaxLength = 16000; prompt.Height = 180; prompt.Text = pick == null ? "" : pick.Prompt;
+            Paper.Labelled(form, "人物设定与说话方式", prompt);
+            var row = Paper.Buttons(Paper.Button("保存并使用", delegate {
+                SettingAction(delegate {
+                    selectedPersona = service.SavePersona(pick == null ? null : pick.Id, name.Text, prompt.Text);
+                    service.SelectPersona(selectedPersona); newPersona = false;
+                }, "已启用这份人设，聊天记忆随人设切换。");
+            }, true));
+            if (pick != null && entries.Count > 1)
+                row.Children.Add(DeleteButton(delegate {
+                    if (Confirm("删除人设「" + pick.Name + "」和它的所有聊天记忆？"))
+                        SettingAction(delegate { service.DeletePersona(pick.Id); drafts.Remove(pick.Id); selectedPersona = null; }, "人设及其记忆已删除。");
+                }));
+            row.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(row);
+        }
+        private void BuildMemory(StackPanel form)
+        {
+            var who = service.ActivePersona; var history = service.History;
+            form.Children.Add(Paper.Text(who.Name + "的聊天记忆", 20, Paper.Ink, true));
+            var detail = Paper.Text("本机保存了 " + (history.Count / 2) + " 轮完整问答。下次聊天将随当前人设发送最近最多 " +
+                CompanionService.MaxContextRounds + " 轮问答，历史文字合计上限 " +
+                CompanionService.MaxContextCharacters.ToString("N0") + " 字符。切换人设会切换到各自的记录。", 13, Paper.Soft);
+            detail.Margin = new Thickness(0, 8, 0, 14); form.Children.Add(detail);
+            var actions = Paper.Buttons(Paper.Button("查看聊天", delegate { Navigate("chat"); }));
+            var clear = Paper.Button("清除这份记忆", delegate {
+                if (Confirm("清除「" + who.Name + "」在这台电脑上的全部聊天记录？清除后无法恢复。"))
+                    SettingAction(delegate { service.ClearHistory(); drafts.Remove(who.Id); }, "这份人设的聊天记忆已清除。");
+            });
+            clear.Foreground = Paper.Coral; clear.IsEnabled = history.Count > 0; actions.Children.Add(clear); form.Children.Add(actions);
+        }
+    }
+}
