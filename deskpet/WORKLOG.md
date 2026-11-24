@@ -11,6 +11,7 @@
 - 点击刘看山的抱紧动画继续使用上一版的 GIF 资源。天气小窗复用已有定位、缓存和查询结果，不重复联网。收藏夹读取和推荐功能仍按计划留到后续版本。
 - 本版没有调用生图 API，界面图形由 WPF 绘制，用户提供的立绘和 GIF 作为嵌入资源。
 - 实际导出的预览位于 `deskpet/dist/grid-ui-preview/` 的 `journal.png`、`agenda.png`、`focus.png`，天气预览位于 `deskpet/dist/weather-pocket-preview.png`。完整 `build.ps1 -Test` 已通过，包括发布回归测试。
+- 交付预览按相同逻辑像素比例拼在 `deskpet/design/blue-grid-live.png`，使用示例待办与模拟天气。导出轻窗时纳入整个客户区以保留圆角和阴影。从独立天气详情点 ↙ 会回到当前桌宠旁，收起已经打开的便笺或手记。离线测试覆盖详情切到聊天、待办、专注和手记再收回的四条路径。
 
 ## 美术提案 · A 方案已选定
 

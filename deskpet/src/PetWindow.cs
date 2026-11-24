@@ -578,17 +578,31 @@ namespace ZhihuPet
 
         void OpenWeather()
         {
+            if (weather == null)
+            {
+                AttachWeather(new WeatherWindow(dataDir));
+            }
+            ShowWeatherPocket();
+        }
+
+        internal void AttachWeather(WeatherWindow window)
+        {
+            weather = window;
+            window.CompactRequested += ShowWeatherPocket;
+            window.Closed += delegate {
+                window.CompactRequested -= ShowWeatherPocket;
+                if (weather == window) weather = null;
+            };
+        }
+
+        private void ShowWeatherPocket()
+        {
             HideKnowledge(); DelayKnowledge();
             DismissTools();
             panel.HideCompacts();
             if (panel.IsVisible) panel.Hide();
             if (!IsVisible) Show();
             UpdateLayout();
-            if (weather == null)
-            {
-                weather = new WeatherWindow(dataDir);
-                weather.Closed += delegate { weather = null; };
-            }
             if (weather.WindowState == WindowState.Minimized) weather.WindowState = WindowState.Normal;
             weather.ShowCompact(CurrentWorkArea(), FigureBounds());
         }

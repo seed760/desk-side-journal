@@ -42,8 +42,9 @@ namespace ZhihuPet
             string folder = Environment.GetEnvironmentVariable("ZHIHUDESKPET_POCKET_PREVIEW");
             if (String.IsNullOrEmpty(folder)) return;
             var body = (FrameworkElement)window.Content;
-            var png = new RenderTargetBitmap((int)Math.Ceiling(body.ActualWidth * 2),
-                (int)Math.Ceiling(body.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
+            // The content is offset by its outer margin. Capture the whole client area including the shadow.
+            var png = new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth * 2),
+                (int)Math.Ceiling(window.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
             png.Render(body);
             var file = new PngBitmapEncoder();
             file.Frames.Add(BitmapFrame.Create(png));

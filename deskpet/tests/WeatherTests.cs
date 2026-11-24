@@ -136,6 +136,42 @@ namespace ZhihuPet
             }
         }
 
+        private static void PocketExclusivity(string directory)
+        {
+            var panel = new DeskPanel(new CompanionService("test persona", directory));
+            var pet = new PetWindow(panel, directory) { Opacity = 0, ShowActivated = false };
+            var server = new WeatherServer();
+            using (var http = new HttpClient(server))
+            {
+                var window = new WeatherWindow(directory, http, token =>
+                    Task.FromResult(WeatherLocation.Approximate("杭州", "windows", 30.3, 120.2))) { Opacity = 0 };
+                pet.AttachWeather(window);
+                try
+                {
+                    pet.Show();
+                    var scene = (Grid)((Viewbox)pet.Content).Child;
+                    var weatherButton = Elements<Button>(scene).Single(b => AutomationProperties.GetName(b).EndsWith("W"));
+                    weatherButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Until(() => HasText(window, "杭州"));
+                    foreach (string route in new[] { "agenda", "chat", "focus", "journal" })
+                    {
+                        Click(window, "展开天气详情");
+                        pet.OpenPage(route);
+                        Check(window.IsVisible && !window.IsCompact, "Weather details remain independent of " + route);
+                        Check(route == "journal" ? panel.IsVisible : route == "chat" ?
+                            panel.IsMiniChatVisible : panel.IsPocketVisible, "Pet opens route " + route);
+                        Click(window, "收回天气小窗");
+                        Check(window.IsVisible && window.IsCompact && !panel.IsVisible &&
+                            !panel.IsPocketVisible && !panel.IsMiniChatVisible, "Weather is the only pocket after " + route);
+                    }
+                    pet.OpenPage("journal");
+                    Check(!window.IsVisible && panel.IsVisible && server.Requests.Count == 1,
+                        "Opening the full journal closes compact weather, without duplicate weather requests");
+                }
+                finally { pet.Hide(); pet.Cleanup(); panel.ShutdownPanel(); }
+            }
+        }
+
         private static void AutomaticForecast(string directory)
         {
             string file = Path.Combine(directory, "weather.json");
@@ -240,11 +276,11 @@ namespace ZhihuPet
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 AutomaticForecast(directory);
                 PocketForecast(directory);
+                PocketExclusivity(Path.Combine(directory, "pocket-routing"));
             }
             finally
             {
-                File.Delete(Path.Combine(directory, "weather.json"));
-                Directory.Delete(directory);
+                Directory.Delete(directory, true);
             }
             Console.WriteLine("Weather tests passed: auto lookup, pocket placement, cached readings, refresh, expand/return, location denial and manual override.");
             return 0;

@@ -22,6 +22,7 @@ namespace ZhihuPet
         private readonly System.Windows.Controls.Image pocketIcon = new System.Windows.Controls.Image { Width = 36, Height = 36 };
         private Button pocketRefresh, chooseCity;
         internal bool IsCompact { get; private set; }
+        internal event Action CompactRequested;
 
         internal void ShowCompact(Rect workArea, Rect petBounds)
         {
@@ -64,6 +65,8 @@ namespace ZhihuPet
 
         private void ReturnToCompact()
         {
+            var requested = CompactRequested;
+            if (requested != null) { requested(); return; }
             if (petWorkArea.IsEmpty) {
                 var area = SystemParameters.WorkArea;
                 ShowCompact(area, new Rect(Left, Top, 0, 0));
