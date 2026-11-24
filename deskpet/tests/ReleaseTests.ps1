@@ -27,6 +27,8 @@ try {
     $null = New-Item -ItemType Directory -Path (Join-Path $pet 'src'),(Join-Path $pet 'tests'),$ignoreHooks
     Copy-Item -LiteralPath (Join-Path $project 'build.ps1'),(Join-Path $project 'app.manifest') -Destination $pet
     Copy-Item -LiteralPath (Join-Path $project 'art') -Destination $pet -Recurse
+    $fixtureArt = New-Item -ItemType Directory -Path (Join-Path $repo 'meishu')
+    Copy-Item -LiteralPath (Join-Path (Split-Path $project) 'meishu\baojinwanou.gif') -Destination $fixtureArt.FullName
     $releaseInfo = Join-Path $project 'src\ReleaseInfo.cs'
     Copy-Item -LiteralPath $releaseInfo -Destination (Join-Path $pet 'src')
     $version = [regex]::Match([IO.File]::ReadAllText($releaseInfo), 'const string Version = "(\d+\.\d+\.\d+)"').Groups[1].Value

@@ -74,7 +74,7 @@ namespace ZhihuPet
                 var source = (HwndSource)PresentationSource.FromVisual(this);
                 shortcuts = new HoverShortcuts(source, CanUseShortcuts, RunShortcut, PaintKeyHints);
             };
-            IsVisibleChanged += delegate { if (!IsVisible) EndHover(); };
+            IsVisibleChanged += delegate { if (!IsVisible) { EndHover(); StopHug(); } };
             LocationChanged += delegate { ReanchorChat(); };
             SizeChanged += delegate { ReanchorChat(); };
             panel.CompanionNotice += OnNotice;
@@ -171,7 +171,7 @@ namespace ZhihuPet
             figure.RenderTransform = group;
             RenderOptions.SetBitmapScalingMode(figure, BitmapScalingMode.HighQuality);
             figure.Cursor = Cursors.Hand;
-            AutomationProperties.SetName(figure, "知乎娘，点击聊天，拖动换位置");
+            AutomationProperties.SetName(figure, "知乎娘，点击身体聊天，点击看山抱抱并看小知识，拖动换位置");
             figure.MouseLeftButtonDown += OnDown;
             figure.MouseMove += OnMove;
             figure.MouseLeftButtonUp += OnUp;
@@ -362,6 +362,7 @@ namespace ZhihuPet
         void ToggleSleep()
         {
             prefs.Sleeping = !prefs.Sleeping;
+            if (prefs.Sleeping) StopHug();
             velocity = new Point();
             if (prefs.Sleeping && voice != null) voice.SpeakAsyncCancelAll();
             sleepLabel.Text = prefs.Sleeping ? "叫醒" : "休息";
@@ -423,15 +424,30 @@ namespace ZhihuPet
             else if (prefs.Sleeping) ToggleSleep();
             else
             {
-                // The toy on the supplied full-body drawing is near the center of the torso.
-                double x = onFigure.X / figure.ActualWidth, y = onFigure.Y / figure.ActualHeight;
-                if (x > .20 && x < .62 && y > .25 && y < .55)
+                if (HitsKanshan(onFigure, figure.RenderSize))
+                {
+                    PlayHug();
                     RequestKnowledge(true);
+                }
                 else OpenPage("chat");
             }
             if (!dismissUntilLeave && CanUseShortcuts() && shortcuts != null) shortcuts.SetActive(true);
             e.Handled = true;
         }
+
+        internal static bool HitsKanshan(Point point, Size size)
+        {
+            return point.X > .20 * size.Width && point.X < .62 * size.Width &&
+                point.Y > .25 * size.Height && point.Y < .55 * size.Height;
+        }
+
+        internal void PlayHug()
+        {
+            if (cleaned || prefs.Sleeping) return;
+            figure.BeginAnimation(Image.SourceProperty, KanshanHug.Motion, HandoffBehavior.SnapshotAndReplace);
+        }
+
+        private void StopHug() { figure.BeginAnimation(Image.SourceProperty, null); }
 
         Vector ToLogical(Vector physical)
         {
@@ -593,6 +609,7 @@ namespace ZhihuPet
         {
             if (cleaned) return;
             cleaned = true;
+            StopHug();
             StopKnowledge();
             if (shortcuts != null) shortcuts.Dispose();
             Persist();

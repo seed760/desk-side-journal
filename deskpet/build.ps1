@@ -75,6 +75,7 @@ foreach ($lib in @('PresentationFramework','PresentationCore','WindowsBase','Sys
 $personaName = ([char]0x77e5).ToString() + [char]0x4e4e + [char]0x5a18 + '-' + [char]0x521d + [char]0x59cb + [char]0x4eba + [char]0x683c + '.md'
 $persona = Join-Path (Split-Path $project) $personaName
 $argsBase += @('/resource:' + (Join-Path $project 'art\idle.png') + ',pet.idle')
+$argsBase += @('/resource:' + (Join-Path $parent 'meishu\baojinwanou.gif') + ',pet.kanshan.hug')
 $argsBase += @('/resource:' + (Join-Path $project 'art\portrait.png') + ',pet.portrait')
 $argsBase += @('/resource:' + (Join-Path $project 'art\pet.ico') + ',pet.ico')
 $argsBase += @('/resource:' + $persona + ',pet.persona')
