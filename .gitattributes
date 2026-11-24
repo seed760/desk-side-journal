@@ -6,6 +6,7 @@
 *.manifest text eol=lf
 *.png binary
 *.gif binary
+*.mp4 binary
 *.ico binary
 *.ttf binary
 # Keep the upstream font license byte-for-byte, including its original spacing.

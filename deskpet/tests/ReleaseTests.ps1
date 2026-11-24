@@ -27,8 +27,6 @@ try {
     $null = New-Item -ItemType Directory -Path (Join-Path $pet 'src'),(Join-Path $pet 'tests'),$ignoreHooks
     Copy-Item -LiteralPath (Join-Path $project 'build.ps1'),(Join-Path $project 'app.manifest') -Destination $pet
     Copy-Item -LiteralPath (Join-Path $project 'art') -Destination $pet -Recurse
-    $fixtureArt = New-Item -ItemType Directory -Path (Join-Path $repo 'meishu')
-    Copy-Item -LiteralPath (Join-Path (Split-Path $project) 'meishu\baojinwanou.gif') -Destination $fixtureArt.FullName
     $releaseInfo = Join-Path $project 'src\ReleaseInfo.cs'
     Copy-Item -LiteralPath $releaseInfo -Destination (Join-Path $pet 'src')
     $version = [regex]::Match([IO.File]::ReadAllText($releaseInfo), 'const string Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
@@ -67,6 +65,7 @@ try {
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry($personaName) -or
+            !$zip.GetEntry('deskpet/art/idle-frames/f000.png') -or !$zip.GetEntry('deskpet/art/idle-frames/clip.txt') -or
             !$zip.GetEntry('deskpet/art/chillround/ChillRoundF.ttf') -or !$zip.GetEntry('deskpet/art/chillround/LICENSE.txt') -or
             $zip.GetEntry('local.key') -or $zip.GetEntry('deskpet/src/LocalOnly.cs')) { throw 'Incorrect Git archive contents.' }
     } finally { $zip.Dispose() }

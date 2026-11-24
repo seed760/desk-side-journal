@@ -77,7 +77,14 @@ foreach ($lib in @('PresentationFramework','PresentationCore','WindowsBase','Sys
 $personaName = ([char]0x77e5).ToString() + [char]0x4e4e + [char]0x5a18 + '-' + [char]0x521d + [char]0x59cb + [char]0x4eba + [char]0x683c + '.md'
 $persona = Join-Path (Split-Path $project) $personaName
 $argsBase += @('/resource:' + (Join-Path $project 'art\idle.png') + ',pet.idle')
-$argsBase += @('/resource:' + (Join-Path $parent 'meishu\baojinwanou.gif') + ',pet.kanshan.hug')
+$argsBase += @('/resource:' + (Join-Path $project 'art\idle-frames\clip.txt') + ',pet.idle.clip')
+$idleFrames = @(Get-ChildItem -LiteralPath (Join-Path $project 'art\idle-frames') -Filter 'f*.png' -File | Sort-Object Name)
+if ($idleFrames.Count -lt 2) { throw 'Missing prepared idle animation frames.' }
+for ($i = 0; $i -lt $idleFrames.Count; $i++) {
+    $name = 'f{0:D3}.png' -f $i
+    if ($idleFrames[$i].Name -cne $name) { throw ('Missing or misnumbered idle frame: ' + $name) }
+    $argsBase += '/resource:' + $idleFrames[$i].FullName + ',pet.idle.frame.' + $name
+}
 $argsBase += @('/resource:' + (Join-Path $project 'art\portrait.png') + ',pet.portrait')
 $argsBase += @('/resource:' + (Join-Path $project 'art\pet.ico') + ',pet.ico')
 $argsBase += @('/resource:' + $persona + ',pet.persona')

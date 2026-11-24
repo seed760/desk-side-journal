@@ -73,9 +73,13 @@ namespace ZhihuPet
             {
                 var source = (HwndSource)PresentationSource.FromVisual(this);
                 shortcuts = new HoverShortcuts(source, CanUseShortcuts, RunShortcut, PaintKeyHints);
+                stacking = new PetStacking(source, RestoreStacking);
+                UpdateStacking();
             };
             IsVisibleChanged += delegate {
-                if (!IsVisible) { EndHover(); StopHug(); panel.HideCompacts(); CloseCompactWeather(); }
+                UpdateStacking();
+                if (!IsVisible) { EndHover(); panel.HideCompacts(); CloseCompactWeather(); }
+                RefreshFigureMotion();
             };
             LocationChanged += delegate { ReanchorTools(); };
             SizeChanged += delegate { ReanchorTools(); };
@@ -102,7 +106,7 @@ namespace ZhihuPet
             roamTimer.Start();
             Loaded += delegate
             {
-                SetBreath();
+                RefreshFigureMotion();
                 ShowBubble(prefs.Sleeping ? "我再眯一会儿。点我就醒。" : "我在这儿。点我聊天，右键还有别的玩法。", 7);
             };
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
@@ -169,16 +173,18 @@ namespace ZhihuPet
             figure.RenderTransformOrigin = new Point(.5, .97);
             var group = new TransformGroup();
             group.Children.Add(stretch);
+            group.Children.Add(greetingTilt);
             group.Children.Add(tilt);
             figure.RenderTransform = group;
             RenderOptions.SetBitmapScalingMode(figure, BitmapScalingMode.HighQuality);
             figure.Cursor = Cursors.Hand;
-            AutomationProperties.SetName(figure, "知乎娘，点击身体聊天，点击看山抱抱并看小知识，拖动换位置");
+            AutomationProperties.SetName(figure, "知乎娘，点击身体聊天，点击左边的看山互动并看小知识，拖动换位置");
             figure.MouseLeftButtonDown += OnDown;
             figure.MouseMove += OnMove;
             figure.MouseLeftButtonUp += OnUp;
             figure.LostMouseCapture += delegate { pressing = false; };
             scene.Children.Add(figure);
+            AddKanshanHeart();
 
             bubble.HorizontalAlignment = HorizontalAlignment.Center;
             bubble.VerticalAlignment = VerticalAlignment.Bottom;
@@ -247,6 +253,7 @@ namespace ZhihuPet
             tray.Icon = trayIcon;
             tray.Text = "知乎娘 · 桌面伙伴  v" + ReleaseInfo.Version;
             var menu = new Forms.ContextMenuStrip();
+            menu.Closed += delegate { if (stacking != null) stacking.QueueRefresh(); };
             menu.Items.Add("叫她回来", null, delegate { Recall(); });
             menu.Items.Add("打开桌边手记", null, delegate { OpenPage("journal"); });
             menu.Items.Add("聊聊", null, delegate { OpenPage("chat"); });
@@ -260,17 +267,6 @@ namespace ZhihuPet
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += delegate { Recall(); };
             tray.Visible = true;
-        }
-
-        void SetBreath()
-        {
-            var animation = new DoubleAnimation(1, prefs.Sleeping ? .978 : .986,
-                TimeSpan.FromSeconds(prefs.Sleeping ? 2.3 : 1.65));
-            animation.AutoReverse = true;
-            animation.RepeatBehavior = RepeatBehavior.Forever;
-            animation.EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut };
-            stretch.BeginAnimation(ScaleTransform.ScaleYProperty, animation);
-            figure.Opacity = prefs.Sleeping ? .83 : 1;
         }
 
         void ShowBubble(string text, double seconds, bool reply = false)
@@ -321,7 +317,7 @@ namespace ZhihuPet
             DismissTools();
             var menu = new ContextMenu { PlacementTarget = this, Placement = PlacementMode.MousePoint, FontSize = 14,
                 FontFamily = Paper.Face, Background = Paper.White, Foreground = Paper.Ink, BorderBrush = Paper.Line };
-            menu.Closed += delegate { menuOpen = false; };
+            menu.Closed += delegate { menuOpen = false; if (stacking != null) stacking.QueueRefresh(); };
             Add(menu, "打开桌边手记", delegate { OpenPage("journal"); });
             Add(menu, "聊聊", delegate { OpenPage("chat"); }, null, "L");
             Add(menu, "学习待办", delegate { OpenPage("agenda"); }, null, "D");
@@ -346,7 +342,7 @@ namespace ZhihuPet
                 }, prefs.Size == factor);
             }
             menu.Items.Add(size);
-            Add(menu, "始终置顶", delegate { Topmost = prefs.Topmost = !prefs.Topmost; Persist(); }, prefs.Topmost);
+            Add(menu, "始终置顶", ToggleTopmost, prefs.Topmost);
             Add(menu, "空闲时散步", delegate { prefs.Roam = !prefs.Roam; ScheduleRoam(); Persist(); }, prefs.Roam);
             Add(menu, "朗读聊天回复", delegate { prefs.Speak = !prefs.Speak; if (!prefs.Speak && voice != null) voice.SpeakAsyncCancelAll(); Persist(); }, prefs.Speak);
             Add(menu, prefs.Sleeping ? "叫醒她" : "让她休息", ToggleSleep, null, "Z");
@@ -366,7 +362,6 @@ namespace ZhihuPet
         void ToggleSleep()
         {
             prefs.Sleeping = !prefs.Sleeping;
-            if (prefs.Sleeping) StopHug();
             velocity = new Point();
             if (prefs.Sleeping && voice != null) voice.SpeakAsyncCancelAll();
             sleepLabel.Text = prefs.Sleeping ? "叫醒" : "休息";
@@ -374,8 +369,8 @@ namespace ZhihuPet
             sleepButton.Tag = sleepLabel.Text;
             AutomationProperties.SetName(sleepButton, sleepLabel.Text + "，快捷键 Z");
             PaintKeyHints();
-            SetBreath();
-            ShowBubble(prefs.Sleeping ? "好，我抱着看山眯一会儿。" : "我醒啦。刚才聊到哪了？", 5);
+            RefreshFigureMotion();
+            ShowBubble(prefs.Sleeping ? "好，我和看山眯一会儿。" : "我醒啦。刚才聊到哪了？", 5);
             Persist();
         }
 
@@ -430,7 +425,7 @@ namespace ZhihuPet
             {
                 if (HitsKanshan(onFigure, figure.RenderSize))
                 {
-                    PlayHug();
+                    GreetKanshan();
                     RequestKnowledge(true);
                 }
                 else OpenPage("chat");
@@ -438,20 +433,6 @@ namespace ZhihuPet
             if (!dismissUntilLeave && CanUseShortcuts() && shortcuts != null) shortcuts.SetActive(true);
             e.Handled = true;
         }
-
-        internal static bool HitsKanshan(Point point, Size size)
-        {
-            return point.X > .20 * size.Width && point.X < .62 * size.Width &&
-                point.Y > .25 * size.Height && point.Y < .55 * size.Height;
-        }
-
-        internal void PlayHug()
-        {
-            if (cleaned || prefs.Sleeping) return;
-            figure.BeginAnimation(Image.SourceProperty, KanshanHug.Motion, HandoffBehavior.SnapshotAndReplace);
-        }
-
-        private void StopHug() { figure.BeginAnimation(Image.SourceProperty, null); }
 
         Vector ToLogical(Vector physical)
         {
@@ -643,7 +624,8 @@ namespace ZhihuPet
         {
             if (cleaned) return;
             cleaned = true;
-            StopHug();
+            if (stacking != null) stacking.Dispose();
+            RefreshFigureMotion();
             StopKnowledge();
             if (shortcuts != null) shortcuts.Dispose();
             Persist();
