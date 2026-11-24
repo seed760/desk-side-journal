@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
@@ -32,6 +33,24 @@ namespace ZhihuPet
             Check(condition(), message);
         }
 
+        private static ObjectAnimationUsingKeyFrames LoadFixture(string metadata, byte[] frame)
+        {
+            using (var stream = new MemoryStream())
+            {
+                using (var pack = new ZipArchive(stream, ZipArchiveMode.Create, true))
+                {
+                    using (var writer = new StreamWriter(pack.CreateEntry("clip.txt").Open())) writer.Write(metadata);
+                    if (frame != null)
+                    {
+                        using (var first = pack.CreateEntry("f000.wdp").Open()) first.Write(frame, 0, frame.Length);
+                        using (var second = pack.CreateEntry("f001.wdp").Open()) second.Write(frame, 0, frame.Length);
+                    }
+                }
+                stream.Position = 0;
+                return IdleMotion.Decode(stream, Art.Figure.PixelWidth, Art.Figure.PixelHeight);
+            }
+        }
+
         [STAThread]
         internal static void Main()
         {
@@ -39,25 +58,21 @@ namespace ZhihuPet
             Check(motion != null && motion.IsFrozen && motion.RepeatBehavior == RepeatBehavior.Forever,
                 "The packaged frames decode into an immutable loop");
             int count = motion.KeyFrames.Count;
-            Check(count > 2 && Math.Abs(motion.Duration.TimeSpan.TotalSeconds - count / 12.0) < .001,
-                "Duration matches the prepared sequence");
+            Check(count == 124 && Math.Abs(motion.Duration.TimeSpan.TotalSeconds - count / 24.0) < .000001 &&
+                Timeline.GetDesiredFrameRate(motion) == 24, "Full source frame count and timing");
             var poster = Art.Figure;
             for (int i = 0; i < count; i++)
             {
-                var sprite = (DrawingImage)motion.KeyFrames[i].Value;
-                var patch = (ImageDrawing)((DrawingGroup)sprite.Drawing).Children.Last();
-                Check(patch.ImageSource is BitmapSource && sprite.IsFrozen &&
-                    Math.Abs(sprite.Width / sprite.Height - poster.Width / poster.Height) < .01 &&
-                    Math.Abs(motion.KeyFrames[i].KeyTime.TimeSpan.TotalSeconds - i / 12.0) < .001,
-                    "Each frame is registered and timed relative to the still");
+                var sprite = (BitmapSource)motion.KeyFrames[i].Value;
+                Check(sprite.IsFrozen && sprite.PixelWidth == poster.PixelWidth && sprite.PixelHeight == poster.PixelHeight &&
+                    Math.Abs(motion.KeyFrames[i].KeyTime.TimeSpan.TotalSeconds - i / 24.0) < .000001,
+                    "Each full frame keeps the same canvas and source timing");
             }
-            string clip;
-            using (var reader = new StreamReader(Art.Open("pet.idle.clip"))) clip = reader.ReadLine();
-            Check(IdleMotion.Decode(new string[0], Art.Open, clip, poster) == null, "An absent clip uses the still");
-            Check(IdleMotion.Decode(new[] {"pet.idle.frame.f000.png"}, name => new MemoryStream(new byte[] { 1, 2, 3 }), clip, poster) == null,
-                "An unreadable PNG falls back to the still");
-            Check(IdleMotion.Decode(new string[0], Art.Open, "200 256 190 250 30 25", poster) == null,
-                "Out-of-bounds clip metadata falls back to the still");
+            using (var invalidZip = new MemoryStream(new byte[] { 1, 2, 3 }))
+                Check(IdleMotion.Decode(invalidZip, poster.PixelWidth, poster.PixelHeight) == null, "Unreadable clip uses the still");
+            Check(LoadFixture("2 24 1", null) == null, "Missing frames use the still");
+            Check(LoadFixture("2 24 1", new byte[] { 1, 2, 3 }) == null, "Unreadable frame uses the still");
+            Check(LoadFixture("2 24 0", new byte[] { 1, 2, 3 }) == null, "Invalid frame rate uses the still");
 
             var data = Path.Combine(Path.GetTempPath(), "ZhihuPet-motion-" + Guid.NewGuid().ToString("N"));
             var panel = new DeskPanel(new CompanionService("test", data));
@@ -89,7 +104,7 @@ namespace ZhihuPet
                 WaitFor(() => figure.Source != poster, "Waking resumes the clip");
                 pet.Cleanup();
                 Check(figure.Source == poster, "Exit detaches the clip");
-                Console.WriteLine("Idle motion tests passed: silent embedded frames, timing, fallback, playback, sleep, tray and exit.");
+                Console.WriteLine("Idle motion tests passed: full 124-frame silent clip, timing, fallback, playback, sleep, tray and exit.");
             }
             finally
             {

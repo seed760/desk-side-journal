@@ -1,4 +1,4 @@
-# 知乎娘桌宠 v0.4.2
+# 知乎娘桌宠 v0.4.3
 
 Windows 桌面上的学习伙伴。Q 版知乎娘和刘看山并肩站在桌边，陪你聊天、记待办、计时专注、下三子棋，也会偶尔捎来一条知乎小知识。
 
@@ -6,9 +6,9 @@ Windows 桌面上的学习伙伴。Q 版知乎娘和刘看山并肩站在桌边�
 
 ## 启动与切换版本
 
-本机的 v0.4.2 从 `releases\v0.4.2\ZhihuDeskPet-v0.4.2.exe` 启动。从 Git 新检出项目时，在仓库根目录运行 `.\deskpet\build.ps1`，再打开脚本打印的 EXE。如果旧版还在运行，先右击 Windows 通知区域里的桌宠头像，点「退出桌宠」。打开设置后可从窗口标题确认版本。
+本机的 v0.4.3 从 `releases\v0.4.3\ZhihuDeskPet-v0.4.3.exe` 启动。从 Git 新检出项目时，在仓库根目录运行 `.\deskpet\build.ps1`，再打开脚本打印的 EXE。如果旧版还在运行，先右击 Windows 通知区域里的桌宠头像，点「退出桌宠」。打开设置后可从窗口标题确认版本。
 
-上一版保存在 `releases\v0.4.1\ZhihuDeskPet-v0.4.1.exe`。要回退，退出当前版本，再启动旧版。各版本各自带有源码压缩包和 SHA-256 校验清单。
+上一版保存在 `releases\v0.4.2\ZhihuDeskPet-v0.4.2.exe`。要回退，退出当前版本，再启动旧版。各版本各自带有源码压缩包和 SHA-256 校验清单。
 
 ## 桌面操作
 
@@ -56,7 +56,7 @@ Windows 桌面上的学习伙伴。Q 版知乎娘和刘看山并肩站在桌边�
 Windows 上使用 .NET Framework 4.8、Windows PowerShell 和 Git。从仓库根目录运行以下命令。
 
 ```powershell
-.\deskpet\build.ps1          # 本地构建，输出 deskpet\dist\v0.4.2\ZhihuDeskPet.exe
+.\deskpet\build.ps1          # 本地构建，输出 deskpet\dist\v0.4.3\ZhihuDeskPet.exe
 .\deskpet\build.ps1 -Test    # 构建并运行回归测试
 git log --oneline --decorate -5
 git diff v0.2.0 v0.3.0 -- deskpet/src
@@ -66,10 +66,10 @@ git diff v0.2.0 v0.3.0 -- deskpet/src
 
 正式出新版时，同步更新 `deskpet/src/ReleaseInfo.cs`、`deskpet/app.manifest` 和说明，通过测试并提交。给这笔提交打与产品版本相同的标签（例如 `git tag -a v0.4.1 -m "v0.4.1"`），然后在干净工作树运行 `.\deskpet\build.ps1 -Release`。脚本从标签对应的 Git 源码构建并测试，导出 EXE、源码 ZIP 和校验和到本机的 `releases/`，已有发布目录会保留。
 
-本版使用仓库根目录的 `Q版.png` 和 `video.mp4`。以透明立绘为底，将视频里的眨眼、嘴型和刘海变化对齐成 37 帧，在桌面上以 12 fps 循环，每轮约 3.08 秒。进入休眠时显示静态立绘并保留轻微呼吸。
+本版用 `video(2).mp4` 中的完整动作作为待机动画。原片的 124 帧以 24 fps 播放，每轮约 5.17 秒，循环无声。进入休眠时显示静态立绘并保留轻微呼吸。
 
-原图、视频与导出素材均纳入 Git，普通 Windows 构建直接使用导出结果。需要重新导出本次素材时，在仓库根目录运行 `python deskpet/tools/prepare_art.py`，依赖 Pillow、NumPy 和 opencv-python。换新镜头时要重新确定取帧时间和动作区域。[待机动图](design/q-idle-v0.4.2.gif)
+普通 Windows 构建直接使用 Git 中的导出资源。重新导出时，先将洋红底 MP4 转成透明 WebM，再打包成 WPF 可直接解码的剪辑。命令、依赖和检查步骤见工作日志。[动画制作流程](WORKLOG.md) · [原尺寸透明样片](design/idle-video-trial/idle-full.webm)
 
-**下次准备动画素材时**，可以继续交 MP4，另附一张相同构图的透明 PNG。镜头固定，让角色、刘看山和发梢在整个动作中都留在画面内；待机循环的开头和结尾尽量回到同一姿势。如果工具支持带透明通道的导出，可以一起保留，方便处理半透明发丝。有声音的视频也可以交付，桌宠动画只使用画面。
+准备下一段动作时，固定镜头和画布，让角色、刘看山和发梢在整个动作中都留有余量。待机循环的开头和结尾尽量回到同一姿势。优先交真实透明的 WebM，也可以交固定洋红底的 MP4。桌宠动画只使用视频画面。
 
 交互设计参考了开源桌宠 dsh-pet。本项目独立实现 C# WPF 界面和服务。参赛材料应保留美术底稿并注明素材与交互参考来源。[dsh-pet](https://github.com/PC2005-cloud/dsh-pet)

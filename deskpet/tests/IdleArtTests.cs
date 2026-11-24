@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -27,41 +26,52 @@ namespace ZhihuPet
         public static void Main()
         {
             var still = Art.Figure;
-            int[] layout;
-            using (var reader = new StreamReader(Art.Open("pet.idle.clip")))
-                layout = reader.ReadLine().Split(' ').Select(v => Int32.Parse(v, CultureInfo.InvariantCulture)).ToArray();
-            Check(layout.Length == 6 && layout[0] == still.PixelWidth && layout[1] == still.PixelHeight,
-                "The Q-style reference and animated region use the same canvas");
-            var box = new Int32Rect(layout[2], layout[3], layout[4], layout[5]);
-            var basePixels = Pixels(still, box);
-            var names = typeof(Art).Assembly.GetManifestResourceNames()
-                .Where(n => n.StartsWith("pet.idle.frame.", StringComparison.Ordinal)).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-            Check(names.Length >= 3, "Embedded idle artwork has frames");
-            int peak = 0;
-            for (int i = 0; i < names.Length; i++)
+            var motion = IdleMotion.Load();
+            Check(motion != null, "Embedded idle artwork has frames");
+            int width = still.PixelWidth, height = still.PixelHeight;
+            var canvas = new Int32Rect(0, 0, width, height);
+            var basePixels = Pixels(still, canvas);
+            var figureBody = new Int32Rect(width / 3, height / 2, width / 2, height / 2);
+            var kanshan = new Int32Rect(0, height / 2, width / 3, height / 2);
+            var baseBody = Pixels(still, figureBody);
+            var baseKanshan = Pixels(still, kanshan);
+            int peakBody = 0, peakKanshan = 0;
+            for (int i = 0; i < motion.KeyFrames.Count; i++)
             {
-                using (var stream = Art.Open(names[i]))
+                var frame = (BitmapSource)motion.KeyFrames[i].Value;
+                var pixels = Pixels(frame, canvas);
+                if (i == 0) Check(basePixels.SequenceEqual(pixels), "The first frame and the fallback are visually identical");
+                int clear = 0, solid = 0, partial = 0;
+                for (int p = 3; p < pixels.Length; p += 4)
                 {
-                    var frame = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
-                    Check(frame.PixelWidth == box.Width && frame.PixelHeight == box.Height, "All patches have the registered dimensions");
-                    var pixels = Pixels(frame, new Int32Rect(0, 0, box.Width, box.Height));
-                    if (i == 0 || i == names.Length - 1)
-                        Check(basePixels.SequenceEqual(pixels), "Entering, leaving and looping the clip must restore the original still");
-                    int changed = 0;
-                    for (int p = 0; p < pixels.Length; p += 4)
-                    {
-                        Check(pixels[p + 3] == basePixels[p + 3], "Failed matte must not erase character outlines");
-                        if (Math.Abs(pixels[p + 2] - basePixels[p + 2]) > 24) changed++;
-                    }
-                    peak = Math.Max(peak, changed);
+                    byte alpha = pixels[p];
+                    if (alpha == 0) clear++;
+                    else if (alpha == 255) solid++;
+                    else partial++;
                 }
+                int area = width * height;
+                Check(clear > area / 5 && solid > area / 3 && partial > area / 100,
+                    "Each frame retains transparent desktop, opaque character and soft alpha edges");
+                Check(pixels[3] == 0 && pixels[width * 4 - 1] == 0 && pixels[pixels.Length - 1] == 0,
+                    "The desktop shows through the canvas corners");
+                peakBody = Math.Max(peakBody, ChangedPixels(baseBody, Pixels(frame, figureBody)));
+                peakKanshan = Math.Max(peakKanshan, ChangedPixels(baseKanshan, Pixels(frame, kanshan)));
             }
-            Check(peak > box.Width * box.Height / 100, "Video contains a visible expression change");
-            var paw = Pixels(still, new Int32Rect((int)(still.PixelWidth * .13), (int)(still.PixelHeight * .9), 1, 1));
+            Check(peakBody > 600 && peakKanshan > 500, "Full action includes motion below the girl's face and in the toy");
+            var paw = Pixels(still, new Int32Rect((int)(width * .15), (int)(height * .93), 1, 1));
             Check(paw[0] < 70 && paw[1] < 70 && paw[2] < 70 && paw[3] > 230,
                 "Kanshan's black foot must remain visible on a dark or light desktop");
-            Check(Pixels(still, new Int32Rect(0, 0, 1, 1))[3] == 0, "Desktop background remains transparent");
-            Console.WriteLine("Idle art tests passed: transparent matte, visible blink, frame registration, exact loop seam and black paw.");
+            Console.WriteLine("Idle art tests passed: true alpha on every frame, full character and toy motion, exact poster and black paw.");
+        }
+
+        private static int ChangedPixels(byte[] original, byte[] current)
+        {
+            int changed = 0;
+            for (int p = 0; p < original.Length; p += 4)
+                if (Math.Abs(original[p + 3] - current[p + 3]) > 48 ||
+                    (original[p + 3] > 224 && current[p + 3] > 224 && Math.Abs(original[p] - current[p]) > 24))
+                    changed++;
+            return changed;
         }
     }
 }

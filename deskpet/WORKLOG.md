@@ -4,6 +4,27 @@
 
 # 知乎娘桌宠 · 开发接续日志
 
+## v0.4.3 · 完整待机动画
+
+- 本版使用固定镜头的洋红底 `video(2).mp4`。导出完整的 124 帧，保留 24 fps 和约 5.17 秒时长。透明 WebM 留作原尺寸的预览和中间素材，桌宠用 Windows 自带的 WPF/WIC 解码内嵌剪辑，在透明窗体上合成。剪辑为 360 × 384 的 JPEG XR 帧（保留 Alpha），统一裁去两侧空白，再整体缩小。首帧用作尚未解码、休眠时的静态立绘。
+- 新动作先生成固定画布、固定镜头、前后回到同姿势的无声源视频。人物、刘看山和发梢四周留出余量；只有原视频没有真实 Alpha 时才用洋红纯底抠像。下列命令由仓库根目录执行，需要 Python、NumPy、OpenCV 和带 libvpx 的 FFmpeg/ffprobe。裁切参数是此素材的 `x,y,width,height`，换视频后按所有帧的 Alpha 边界核对再使用。
+
+  ```powershell
+  python .\deskpet\tools\key_idle_video.py 'video(2).mp4' .\deskpet\design\idle-video-trial\idle-full.webm
+  .\deskpet\tools\pack_idle_video.ps1 -Source .\deskpet\design\idle-video-trial\idle-full.webm -Output .\deskpet\art\idle-motion.zip -Poster .\deskpet\art\idle.png -Width 360 -Crop 56,0,720,768
+  ```
+
+- FFmpeg 和 ffprobe 未加入 PATH 时，抠像脚本可用 `--ffmpeg`、`--ffprobe` 指定路径，打包脚本对应参数是 `-Ffmpeg`、`-Ffprobe`。导出后用浅、深两种底色检查发丝和脚部，原速看首尾衔接，再跑 `python -m unittest discover -s deskpet/tests -p test_key_idle_video.py` 与 `powershell -NoProfile -ExecutionPolicy Bypass -File .\deskpet\build.ps1 -Test`。普通 Windows 构建和用户运行使用仓库内已导出的资源。
+
+- WPF 回归核对了每一帧的 Alpha、角色和玩偶的动作、首帧与静态立绘的一致性，以及休眠、托盘隐藏、退出时停止动画。素材打包回归用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\deskpet\tests\test_pack_idle_video.ps1`，覆盖透明 VP9 打包成功，以及拒绝不透明视频时保留已有输出。运行时剪辑约 11.2 MB。需要重做 v0.4.2 的局部帧时，从对应标签检出后运行当时的 `prepare_art.py`。
+
+## 知乎接入与记忆 · 调研记录
+
+- 官方 Skill 0.7.5 的 `me favorites recent`、`me favorites lists` 和 `me favorites items` 以开放平台 Access Secret 读取所属账号公开范围的收藏。收藏夹列表一次最多 50 个且无分页，近期收藏是无分页的快照，收藏夹内容根据 `IsEnd` 与 `NextOffset` 翻页。授权评委自己的账号需要参赛应用 OAuth 和后端，同时传 Access Secret 与该用户的 OAuth token。OAuth 实测曾缺少 `state` 回传，正式集成前需核实平台当前协议。官方搜索和问题回答接口提供摘要及出处。 [官方 Skill](../zhihu-cli-skill/zhihu/SKILL.md) · [用户数据 API](../zhihu-cli-skill/zhihu/references/user-api.md) · [黑客松 OAuth](../zhihu-cli-skill/zhihu/references/hackathon-oauth.md) · [OAuth 协议](../zhihu-cli-skill/zhihu/references/oauth.md)
+- 知乎搜索参考 [momowsd 的 DeepSeek Harness 插件](https://github.com/momowsd/web-search-zhihu-insite/blob/main/src/index.ts)。收藏同步参考 [zhihu-memory](https://github.com/hayshn05-lab/zhihu-memory) 的 SQLite 数据结构、URL 去重、多收藏夹归属和同步状态。主动推荐参考 [OpenBiliClaw](https://github.com/whiteguo233/OpenBiliClaw/blob/main/docs/modules/recommendation.md) 的候选评分、反馈和曝光去重。`Zhihu-Collections-MCP` 的私密收藏依赖本地 Cookie 文件，赛事版应以官方授权范围为准。 [私密收藏项目](https://github.com/JasonJarvan/Zhihu-Collections-MCP)
+- 长期记忆参考 [dsh-yangyu](https://github.com/YKY0521/dsh-yangyu/blob/main/lib/store.js) 按角色隔离、关键词有限召回和手动改删。首版可保留当前聊天回放，在项目数据目录单独保存少量可查、可改删的偏好。收藏是带出处的兴趣线索，用户主动给的反馈权重更高。后续需要跨长对话摘要或语义检索时再比较 [Iris Chat Memory](https://github.com/leafliber/astrbot_plugin_iris_chat_memory) 和 [Mem0](https://github.com/mem0ai/mem0)。
+- 下一迭代建议先用官方接口验证本人公开收藏，再做带来源的主题推荐和记忆，最后用黑客松 OAuth 验证评委账号授权。后端本轮停留在调研阶段。
+
 ## 洋红底完整待机视频 · 播放试验
 
 - 输入是仓库根目录的 `video(2).mp4`。按完整画布和原始时序对全部 124 帧抠洋红底、抑制边缘色溢，输出 `deskpet/design/idle-video-trial/idle-full.webm`。832 × 768、24 fps、约 5.17 秒，VP9 带 Alpha，仅含视频轨。桌宠应用版本仍为 v0.4.2。

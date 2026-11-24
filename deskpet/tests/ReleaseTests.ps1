@@ -65,7 +65,7 @@ try {
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry($personaName) -or
-            !$zip.GetEntry('deskpet/art/idle-frames/f000.png') -or !$zip.GetEntry('deskpet/art/idle-frames/clip.txt') -or
+            !$zip.GetEntry('deskpet/art/idle-motion.zip') -or !$zip.GetEntry('deskpet/art/idle.png') -or
             !$zip.GetEntry('deskpet/art/chillround/ChillRoundF.ttf') -or !$zip.GetEntry('deskpet/art/chillround/LICENSE.txt') -or
             $zip.GetEntry('local.key') -or $zip.GetEntry('deskpet/src/LocalOnly.cs')) { throw 'Incorrect Git archive contents.' }
     } finally { $zip.Dispose() }
