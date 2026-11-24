@@ -1,0 +1,39 @@
+# Windows builds, test output and local editor state
+/releases/
+/deskpet/dist/
+[Bb]in/
+[Oo]bj/
+__pycache__/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.log
+*.tmp
+Thumbs.db
+Desktop.ini
+
+# Local credentials and runtime data, if copied into the workspace
+.env
+.env.*
+!.env.example
+*.key
+*.pfx
+*.p12
+companion.json
+agenda.json
+desktop.json
+focus.xml
+weather.json
+zhihu-knowledge.json
+
+# Reference checkouts, third-party material and unselected art
+/ai-girls/
+/zhihu-cli-skill/
+/cankaotu/
+/houxuan/
+/kanshan_material/
+/meishu/*
+!/meishu/daiji.png
+!/meishu/ba31e730-3450-4278-a674-76870f33390b.png

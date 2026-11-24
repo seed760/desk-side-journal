@@ -4,7 +4,7 @@ Windows 桌面上的学习伙伴，抱着刘看山陪你聊天、记待办、计
 
 ## 启动与切换版本
 
-从项目根目录双击 `releases\v0.3.0\ZhihuDeskPet-v0.3.0.exe`。如果旧版还在运行，先右击 Windows 通知区域里的桌宠头像，点「退出桌宠」。新版的托盘图标提示里可以看到版本号。
+本机已有的 v0.3.0 可从 `releases\v0.3.0\ZhihuDeskPet-v0.3.0.exe` 启动。从 Git 新检出项目时，在仓库根目录运行 `.\deskpet\build.ps1`，再打开脚本打印的 EXE。如果旧版还在运行，先右击 Windows 通知区域里的桌宠头像，点「退出桌宠」。
 
 上一个可运行版本已归档为 `releases\v0.2.0\ZhihuDeskPet-v0.2.0.exe`。要回退，退出当前版本，再启动旧版。两个版本各自带有源码压缩包和 SHA-256 校验清单。
 
@@ -42,16 +42,21 @@ Windows 桌面上的学习伙伴，抱着刘看山陪你聊天、记待办、计
 
 如果系统拒绝写入原聊天目录，新版会把当前聊天配置、人设和已有历史一同保存到 `%LOCALAPPDATA%\ZhihuDeskPet-Recovery\companion.json`，并在后续启动时继续读取这份数据。「设置 → 接口」底部会显示实际目录。v0.2.0 只读取原目录，因此回退后看不到仅保存在备用目录里的新对话；再启动 v0.3.0 可以继续使用它们。
 
-## 构建、测试与留档
+## 构建、测试与 Git 版本
 
-Windows 需要 .NET Framework 4.8 和 Windows PowerShell。从项目根目录运行：
+Windows 上使用 .NET Framework 4.8、Windows PowerShell 和 Git。从仓库根目录运行以下命令。
 
 ```powershell
 .\deskpet\build.ps1          # 本地构建，输出 deskpet\dist\v0.3.0\ZhihuDeskPet.exe
 .\deskpet\build.ps1 -Test    # 构建并运行回归测试
-.\deskpet\build.ps1 -Release # 测试通过后，为新版本创建不可覆盖的归档
+git log --oneline --decorate -5
+git diff v0.2.0 v0.3.0 -- deskpet/src
 ```
 
-每次发布前更新 `deskpet/src/ReleaseInfo.cs` 和 `deskpet/app.manifest` 的版本号，更新本说明与 `deskpet/WORKLOG.md`。已使用的发布号会被脚本拒绝。归档里的源码 ZIP 包含构建脚本、测试、嵌入资源、待机图来源及初始人格。把 ZIP 整体解压到新目录，在解压根目录运行上面的构建命令即可。重新从原图导出美术资源才需要 Python 和 Pillow。
+日常修改、相关测试和工作日志一起提交到 Git。用 `git show <提交号>` 查看一次改动，用 `git revert <提交号>` 把撤销也记录成一笔新提交。历史版本可通过 `git tag --list` 查找。
+
+正式出新版时，同步更新 `deskpet/src/ReleaseInfo.cs`、`deskpet/app.manifest` 和说明，通过测试并提交。给这笔提交打与产品版本相同的标签（例如下一个补丁版为 `git tag -a v0.3.1 -m "v0.3.1"`），然后在干净工作树运行 `.\deskpet\build.ps1 -Release`。脚本从标签对应的 Git 源码构建并测试，导出 EXE、源码 ZIP 和校验和到本机的 `releases/`，已有发布目录会保留。
+
+两张选用的原图位于 `meishu/`。导出的立绘、头像、图标也纳入 Git，因此从干净检出构建 EXE 就有完整素材。重新运行 `python deskpet/tools/prepare_art.py` 导出素材需要 Pillow。
 
 交互设计参考了开源桌宠 dsh-pet。本项目独立实现 C# WPF 界面和服务。参赛材料应保留美术底稿并注明素材与交互参考来源。[dsh-pet](https://github.com/PC2005-cloud/dsh-pet)

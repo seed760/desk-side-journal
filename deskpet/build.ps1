@@ -15,6 +15,53 @@ if ($manifest.assembly.assemblyIdentity.version -ne ($version + '.0')) { throw '
 $parent = Split-Path $project
 $releaseDir = Join-Path $parent ('releases\v' + $version)
 if ($Release -and (Test-Path -LiteralPath $releaseDir)) { throw 'Version already archived. Choose a fresh version for the next release.' }
+if ($Release) {
+    $tag = 'v' + $version
+    $root = & git -C $parent rev-parse --show-toplevel
+    if ($LASTEXITCODE -ne 0 -or !$root -or [IO.Path]::GetFullPath($root) -ne [IO.Path]::GetFullPath($parent)) {
+        throw 'A release requires a Git checkout of the project root.'
+    }
+    & git -C $parent show-ref --verify --quiet "refs/tags/$tag"
+    if ($LASTEXITCODE -ne 0) { throw "Missing release tag $tag. Tag the tested commit before packaging." }
+    $commit = & git -C $parent rev-parse --verify "refs/tags/${tag}^{commit}"
+    if ($LASTEXITCODE -ne 0) { throw "Tag $tag must identify a commit." }
+    $head = & git -C $parent rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $commit -ne $head) { throw "Release tag $tag must point to HEAD." }
+    $changes = & git -C $parent status --porcelain --untracked-files=normal
+    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Commit or set aside working tree changes before releasing.' }
+
+    $archiveRoot = Split-Path $releaseDir
+    $null = New-Item -ItemType Directory -Force -Path $archiveRoot
+    $package = Join-Path $archiveRoot ('.staging-' + [Guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $package
+    $tempRoot = [IO.Path]::GetTempPath()
+    $export = Join-Path $tempRoot ('ZhihuDeskPet-export-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        $zip = Join-Path $package ('source-' + $tag + '.zip')
+        & git -C $parent archive --format=zip "--output=$zip" $commit
+        if ($LASTEXITCODE -ne 0) { throw 'Git source archive failed.' }
+        Expand-Archive -LiteralPath $zip -DestinationPath $export
+        # Only compile files exported from this commit, including its tests.
+        & (Join-Path $export 'deskpet\build.ps1') -Test
+        $built = Join-Path $export ('deskpet\dist\' + $tag + '\ZhihuDeskPet.exe')
+        $binary = Join-Path $package ('ZhihuDeskPet-' + $tag + '.exe')
+        Copy-Item -LiteralPath $built -Destination $binary
+        $hashes = @($binary,$zip) | ForEach-Object {
+            (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($_)
+        }
+        [IO.File]::WriteAllLines((Join-Path $package 'SHA256SUMS.txt'),[string[]]$hashes)
+        if ((Split-Path ([IO.Path]::GetFullPath($package))) -ne $archiveRoot -or
+            (Split-Path ([IO.Path]::GetFullPath($releaseDir))) -ne $archiveRoot) { throw 'Invalid release destination.' }
+        [IO.Directory]::Move($package, $releaseDir)
+        Write-Output $releaseDir
+    } finally {
+        if ((Split-Path ([IO.Path]::GetFullPath($export))) -eq (Get-Item -LiteralPath $tempRoot).FullName.TrimEnd('\') -and
+            (Test-Path -LiteralPath $export)) { Remove-Item -LiteralPath $export -Recurse -Force }
+        if ((Split-Path ([IO.Path]::GetFullPath($package))) -eq $archiveRoot -and
+            (Test-Path -LiteralPath $package)) { Remove-Item -LiteralPath $package -Recurse -Force }
+    }
+    return
+}
 $outDir = Join-Path $project ('dist\v' + $version)
 $null = New-Item -ItemType Directory -Force -Path $outDir
 $argsBase = @('/nologo','/langversion:5','/utf8output','/codepage:65001','/optimize+','/platform:anycpu')
@@ -36,7 +83,7 @@ $exe = Join-Path $outDir 'ZhihuDeskPet.exe'
 & $compiler @argsBase '/target:winexe' '/main:ZhihuPet.AppEntry' ('/win32manifest:' + (Join-Path $project 'app.manifest')) ('/win32icon:' + (Join-Path $project 'art\pet.ico')) ('/out:' + $exe) @sources
 if ($LASTEXITCODE -ne 0) { throw 'Desktop app build failed.' }
 Write-Output $exe
-if ($Test -or $Release) {
+if ($Test) {
     $testDir = Join-Path ([IO.Path]::GetTempPath()) ('ZhihuDeskPet-tests-' + [Guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $testDir
     foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
@@ -50,35 +97,7 @@ if ($Test -or $Release) {
         & $testExe
         if ($LASTEXITCODE -ne 0) { throw ('Test failed: ' + $suite.Name) }
     }
-}
-if ($Release) {
-    $archiveRoot = Split-Path $releaseDir
-    $null = New-Item -ItemType Directory -Force -Path $archiveRoot
-    $package = Join-Path $archiveRoot ('.staging-' + [Guid]::NewGuid().ToString('N'))
-    $null = New-Item -ItemType Directory -Path $package
-    $binary = Join-Path $package ('ZhihuDeskPet-v' + $version + '.exe')
-    Copy-Item -LiteralPath $exe -Destination $binary
-    $zip = Join-Path $package ('source-v' + $version + '.zip')
-    Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
-    try {
-        $inputs = @(Get-Item -LiteralPath $persona,(Join-Path $parent 'meishu\daiji.png'),(Join-Path $parent 'ba31e730-3450-4278-a674-76870f33390b.png'))
-        foreach ($dir in @('art','src','tests','tools')) {
-            $inputs += @(Get-ChildItem -LiteralPath (Join-Path $project $dir) -File -Recurse)
-        }
-        foreach ($file in @('build.ps1','README.md','WORKLOG.md','app.manifest')) {
-            $inputs += Get-Item -LiteralPath (Join-Path $project $file)
-        }
-        foreach ($file in $inputs) {
-            $name = $file.FullName.Substring($parent.Length + 1).Replace('\','/')
-            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$file.FullName,$name)
-        }
-    } finally { $archive.Dispose() }
-    $hashes = @($binary,$zip) | ForEach-Object {
-        (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($_)
+    foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.ps1')) {
+        & $suite.FullName
     }
-    [IO.File]::WriteAllLines((Join-Path $package 'SHA256SUMS.txt'),[string[]]$hashes)
-    [IO.Directory]::Move($package, $releaseDir)
-    Write-Output $releaseDir
 }

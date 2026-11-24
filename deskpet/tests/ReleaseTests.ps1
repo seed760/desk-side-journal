@@ -1,0 +1,81 @@
+# Run standalone or through build.ps1 -Test. All Git operations use a temporary repository.
+$ErrorActionPreference = 'Stop'
+$project = Split-Path $PSScriptRoot
+$tempRoot = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
+$fixture = Join-Path $tempRoot ('ZhihuDeskPet-release-test-' + [Guid]::NewGuid().ToString('N'))
+$repo = Join-Path $fixture 'repo'
+$worktree = Join-Path $fixture 'linked checkout'
+$pet = Join-Path $repo 'deskpet'
+$build = Join-Path $worktree 'deskpet\build.ps1'
+$ignoreHooks = Join-Path $fixture 'no-hooks'
+
+function Invoke-FixtureGit([string[]]$Arguments) {
+    & git.exe -C $repo -c "core.hooksPath=$ignoreHooks" -c 'user.name=Release Test' -c 'user.email=test@example.invalid' -c commit.gpgsign=false -c tag.gpgsign=false @Arguments
+    if ($LASTEXITCODE -ne 0) { throw ('Git command failed: ' + ($Arguments -join ' ')) }
+}
+
+function ExpectFailure([string]$Reason) {
+    try { & $build -Release | Out-Null }
+    catch {
+        if ($_.Exception.Message -notlike "*$Reason*") { throw }
+        return
+    }
+    throw ('Expected release rejection: ' + $Reason)
+}
+
+try {
+    $null = New-Item -ItemType Directory -Path (Join-Path $pet 'src'),(Join-Path $pet 'tests'),$ignoreHooks
+    Copy-Item -LiteralPath (Join-Path $project 'build.ps1'),(Join-Path $project 'app.manifest') -Destination $pet
+    Copy-Item -LiteralPath (Join-Path $project 'art') -Destination $pet -Recurse
+    $releaseInfo = Join-Path $project 'src\ReleaseInfo.cs'
+    Copy-Item -LiteralPath $releaseInfo -Destination (Join-Path $pet 'src')
+    $version = [regex]::Match([IO.File]::ReadAllText($releaseInfo), 'const string Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+    $tag = 'v' + $version
+    $personaName = ([char]0x77e5).ToString() + [char]0x4e4e + [char]0x5a18 + '-' + [char]0x521d + [char]0x59cb + [char]0x4eba + [char]0x683c + '.md'
+    [IO.File]::WriteAllText((Join-Path $repo $personaName), 'Fixture persona.')
+    [IO.File]::WriteAllText((Join-Path $pet 'src\App.cs'), 'namespace ZhihuPet { class AppEntry { static void Main() {} } }')
+    [IO.File]::WriteAllText((Join-Path $pet 'tests\FixtureTests.cs'), 'public class FixtureTests { public static void Main() {} }')
+    [IO.File]::WriteAllLines((Join-Path $repo '.gitignore'), @('/releases/','/deskpet/dist/','LocalOnly.cs','*.key'))
+    Invoke-FixtureGit @('init','-q')
+    Invoke-FixtureGit @('add','.')
+    Invoke-FixtureGit @('commit','-qm','Initial fixture')
+    Invoke-FixtureGit @('tag','-a',$tag,'-m','Old fixture tag')
+    [IO.File]::WriteAllText((Join-Path $repo 'README.md'), 'Second commit.')
+    Invoke-FixtureGit @('add','README.md')
+    Invoke-FixtureGit @('commit','-qm','Ready to release')
+    Invoke-FixtureGit @('worktree','add','-q','--detach',$worktree,'HEAD')
+    ExpectFailure 'must point to HEAD'
+    Invoke-FixtureGit @('tag','-d',$tag) | Out-Null
+    ExpectFailure 'Missing release tag'
+    Invoke-FixtureGit @('tag','-a',$tag,'-m','Test release')
+
+    $dirty = Join-Path $worktree 'README.md'
+    [IO.File]::AppendAllText($dirty, 'Uncommitted edit.')
+    ExpectFailure 'working tree changes'
+    [IO.File]::WriteAllText($dirty, 'Second commit.')
+    # Even an ignored source in the checkout must never reach the compiler or the ZIP.
+    [IO.File]::WriteAllText((Join-Path $worktree 'deskpet\src\LocalOnly.cs'), '#error local-only source compiled')
+    [IO.File]::WriteAllText((Join-Path $worktree 'local.key'), 'test marker')
+    & $build -Release | Out-Null
+
+    $released = Join-Path $worktree ('releases\' + $tag)
+    $zipPath = Join-Path $released ('source-' + $tag + '.zip')
+    $exePath = Join-Path $released ('ZhihuDeskPet-' + $tag + '.exe')
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+        if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry($personaName) -or
+            $zip.GetEntry('local.key') -or $zip.GetEntry('deskpet/src/LocalOnly.cs')) { throw 'Incorrect Git archive contents.' }
+    } finally { $zip.Dispose() }
+    $checksums = Get-Content -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
+    foreach ($path in @($exePath,$zipPath)) {
+        $expected = (Get-FileHash -LiteralPath $path).Hash + '  ' + [IO.Path]::GetFileName($path)
+        if ($checksums -notcontains $expected) { throw ('Checksum mismatch: ' + $path) }
+    }
+    ExpectFailure 'Version already archived'
+    Write-Output 'Release tests passed: annotated tag, matching HEAD, clean linked worktree, tagged sources, hashes, immutable package.'
+} finally {
+    if ((Split-Path ([IO.Path]::GetFullPath($fixture))) -eq $tempRoot -and (Test-Path -LiteralPath $fixture)) {
+        Remove-Item -LiteralPath $fixture -Recurse -Force
+    }
+}

@@ -3,7 +3,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 project = Path(__file__).resolve().parents[1]
-source = project.parent / "ba31e730-3450-4278-a674-76870f33390b.png"
+source = project.parent / "meishu" / "ba31e730-3450-4278-a674-76870f33390b.png"
 out = project / "art"
 out.mkdir(exist_ok=True)
 original = Image.open(source).convert("RGBA")
