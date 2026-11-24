@@ -32,13 +32,13 @@ namespace ZhihuPet
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
             var tabs = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             DockPanel.SetDock(tabs, Dock.Right); head.Children.Add(tabs);
-            foreach (var id in new[] { "api", "persona", "memory" })
+            foreach (var id in new[] { "api", "zhihu", "persona", "memory" })
             {
                 var tab = id;
-                var b = Paper.Button(tab == "api" ? "接口" : tab == "persona" ? "人设" : "记忆",
+                var b = Paper.Button(tab == "api" ? "接口" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : "记忆",
                     delegate { settingsPart = tab; settingsMessage = ""; RefreshStage(); });
                 if (id == settingsPart) { b.Foreground = Paper.Blue; b.Background = Paper.BlueTint; }
-                b.Margin = new Thickness(4, 0, 0, 0); tabs.Children.Add(b);
+                b.Padding = new Thickness(9, 6, 9, 6); b.Margin = new Thickness(4, 0, 0, 0); tabs.Children.Add(b);
             }
             head.Children.Add(Paper.Text("设置", 26, Paper.Ink, true)); Paper.Put(page, head);
             settingsFeedback = Paper.Text(settingsMessage, 12, settingsError ? Paper.Coral : Paper.Green);
@@ -47,6 +47,7 @@ namespace ZhihuPet
             Paper.Put(page, settingsFeedback, 1);
             var form = new StackPanel();
             if (settingsPart == "api") BuildApiSettings(form);
+            else if (settingsPart == "zhihu") BuildZhihuSettings(form);
             else if (settingsPart == "persona") BuildPersonaSettings(form);
             else BuildMemory(form);
             var scroll = Paper.Scroll(form); scroll.Padding = new Thickness(0, 0, 4, 0);

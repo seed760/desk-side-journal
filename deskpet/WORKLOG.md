@@ -4,6 +4,13 @@
 
 # 知乎娘桌宠 · 开发接续日志
 
+## v0.5.0 · 连接知乎、浏览收藏和推荐原帖
+
+- 使用项目内知乎官方 Skill 0.7.5 的 HTTP 契约，在 WPF 中接入四个只读接口。`GET /api/v1/user/favlists` 列公开收藏夹，`/api/v1/user/favlist_contents` 分页读取夹内帖子，`/api/v1/user/collections` 取近期收藏，`/api/v1/content/zhihu_search` 搜公开帖子。各请求只发给知乎开放平台，带 Bearer Access Secret 和秒级时间戳。每个用户在本机填个人 Access Secret。多人网站登录所需的 OAuth 留待需要时实现。[官方用户接口](../zhihu-cli-skill/zhihu/references/user-api.md) · [官方搜索](../zhihu-cli-skill/zhihu/references/http-api.md)
+- 「设置 → 知乎」连接成功后可以选择收藏夹、直接翻页、打开来源或断开。个人密钥复用 DPAPI 和原子文件替换。聊天和待机使用的收藏快照缓存在内存中五分钟，切换账号和文件夹会取消旧读取并清缓存。看收藏界面跟随服务端分页位置。聊天内关键词查找设定了最多三页的预算。保留原帖带溯源参数的地址，按帖子类型和编号去重。客户端及界面在本项目以 C# 实现。参考 [知乎搜索插件](https://github.com/momowsd/web-search-zhihu-insite)、[zhihu-memory](https://github.com/hayshn05-lab/zhihu-memory) 和 [OpenBiliClaw](https://github.com/whiteguo233/OpenBiliClaw)。
+- 小窗和完整聊天共用收藏查找、站内搜索、按题推荐入口。需要模型挑选时仅发送关键词及少量候选摘要，模型只选编号。界面从官方结果取真实标题、作者、摘要和链接。当前聊天模型无可用密钥或选帖失败时回退到官方候选。待机推荐用收藏标题发现相近内容，排除本次读到的收藏，优先展示本次启动尚未展示的候选，无结果时复用旧版日报与精选卡。长期记忆留到下一迭代。
+- 测试覆盖四种官方请求的 HTTP 形态、分页、业务错误、真实出处、DPAPI 重启和账号隔离，亦覆盖真实 WPF 窗口的连接、看收藏、翻页、聊天来源、待机推荐和断开。已对公网收藏夹接口发出一次无凭证请求，收到 HTTP 200、业务码 20001（鉴权失败）。认证后的数据和聊天选帖在本机以契约模拟及回环服务验证；真实用户收藏以应用内的连接和读取结果为准。
+
 ## v0.4.3 · 完整待机动画
 
 - 本版使用固定镜头的洋红底 `video(2).mp4`。导出完整的 124 帧，保留 24 fps 和约 5.17 秒时长。透明 WebM 留作原尺寸的预览和中间素材，桌宠用 Windows 自带的 WPF/WIC 解码内嵌剪辑，在透明窗体上合成。剪辑为 360 × 384 的 JPEG XR 帧（保留 Alpha），统一裁去两侧空白，再整体缩小。首帧用作尚未解码、休眠时的静态立绘。

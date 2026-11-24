@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -31,7 +33,16 @@ namespace ZhihuPet
         {
             string data = Path.Combine(Path.GetTempPath(), "ZhihuPet-hover-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(data);
-            var panel = new DeskPanel(new CompanionService("test persona", data));
+            var official = new ZhihuOfficialClient((uri, key, token) => {
+                string items = "";
+                if (uri.AbsolutePath.EndsWith("/collections"))
+                    items = "{\"Title\":\"鸟类观察\",\"Url\":\"https://zhuanlan.zhihu.com/p/1\"}";
+                if (uri.AbsolutePath.EndsWith("/zhihu_search"))
+                    items = "{\"Title\":\"怎么分辨两种鸟？\",\"AuthorName\":\"飞羽\",\"Url\":\"https://www.zhihu.com/question/77?utm_source=fixture\"}";
+                return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[" + items + "]}}");
+            });
+            var account = new ZhihuAccountService(data, official);
+            var panel = new DeskPanel(new CompanionService("test persona", data, account));
             var pet = new PetWindow(panel, data);
             try
             {
@@ -86,6 +97,14 @@ namespace ZhihuPet
                 widgets.OfType<Button>().Single(b => Object.Equals(b.Content, "×"))
                     .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(tip.Visibility == Visibility.Hidden, "Dismiss knowledge card");
+
+                account.ConnectAsync("fixture-key", CancellationToken.None).GetAwaiter().GetResult();
+                pet.RequestKnowledge(true);
+                RunDispatcher(TimeSpan.FromMilliseconds(50));
+                Check(tip.Visibility == Visibility.Visible && (string)arrow.Tag == "https://www.zhihu.com/question/77?utm_source=fixture" &&
+                    widgets.OfType<TextBlock>().Any(t => t.Text == "怎么分辨两种鸟？"), "Personalized card uses search result and original link");
+                account.Disconnect();
+                Check(tip.Visibility == Visibility.Hidden && arrow.Tag == null, "Disconnect hides the previous account's recommendation");
 
                 // Exercise Win32 hook creation/teardown on an invisible test HWND. The guard always reports
                 // an editing target, so this test never binds a real user's bare-letter shortcuts.

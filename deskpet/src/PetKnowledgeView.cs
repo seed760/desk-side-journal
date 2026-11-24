@@ -16,6 +16,7 @@ namespace ZhihuPet
         readonly Border knowledgeCard = new Border();
         readonly TextBlock knowledgeCopy = Paper.Text("", 13);
         readonly TextBlock knowledgeByline = Paper.Text("", 11, Paper.Soft);
+        readonly TextBlock knowledgeHeading = Paper.Text("看山的小知识", 11, Paper.Blue, true);
         readonly DispatcherTimer knowledgeClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         readonly DispatcherTimer knowledgeHide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(22) };
         readonly Stopwatch knowledgeTime = Stopwatch.StartNew();
@@ -24,6 +25,8 @@ namespace ZhihuPet
         ZhihuKnowledgeService knowledgeService;
         Button originalLink;
         bool fetchingKnowledge;
+        bool accountCardVisible;
+        DateTime retryAccountCardAfter;
 
         void InitializeKnowledge()
         {
@@ -33,7 +36,8 @@ namespace ZhihuPet
             grid.RowDefinitions.Add(Paper.Row());
             grid.ColumnDefinitions.Add(Paper.Col(true));
             grid.ColumnDefinitions.Add(Paper.Col());
-            var stamp = Paper.Text("看山的小知识", 11, Paper.Blue, true);
+            panel.ZhihuAccount.Changed += AccountSourceChanged;
+            var stamp = knowledgeHeading;
             stamp.Margin = new Thickness(0, 0, 5, 0);
             knowledgeByline.TextWrapping = TextWrapping.NoWrap;
             knowledgeByline.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -41,6 +45,8 @@ namespace ZhihuPet
             heading.Children.Add(stamp); heading.Children.Add(knowledgeByline);
             Paper.Put(grid, heading);
             knowledgeCopy.LineHeight = 18;
+            knowledgeCopy.MaxHeight = 58;
+            knowledgeCopy.TextTrimming = TextTrimming.CharacterEllipsis;
             knowledgeCopy.Margin = new Thickness(0, 4, 4, 0);
             Paper.Put(grid, knowledgeCopy, 1);
             originalLink = Paper.Button("↗", OpenKnowledgeOriginal);
@@ -84,13 +90,47 @@ namespace ZhihuPet
                 (weather == null || !weather.IsVisible) && bubble.Visibility != Visibility.Visible;
         }
 
-        async void RequestKnowledge(bool manual)
+        void AccountSourceChanged()
+        {
+            if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(AccountSourceChanged)); return; }
+            if (cleaned) return;
+            if (accountCardVisible) HideKnowledge();
+            retryAccountCardAfter = DateTime.MinValue;
+        }
+
+        internal async void RequestKnowledge(bool manual)
         {
             if (cleaned || fetchingKnowledge) return;
             DelayKnowledge();
             fetchingKnowledge = true;
             try
             {
+                var account = panel.ZhihuAccount;
+                if (account.IsConnected && (manual || DateTime.UtcNow >= retryAccountCardAfter))
+                {
+                    int revision = account.Revision;
+                    try
+                    {
+                        var posts = await account.RecommendAsync(null, knowledgeLifetime.Token);
+                        if (cleaned || !IsVisible || revision != account.Revision || (!manual && !CanShareIdleKnowledge())) return;
+                        var post = account.TakeForCard(posts, revision);
+                        if (post != null)
+                        {
+                            DisplayKnowledge(new ZhihuKnowledgeCard {
+                                Title = post.Title, Text = post.Title, Author = post.Author, Url = post.Url,
+                                SourceLabel = "按公开收藏推荐"
+                            }, true);
+                            return;
+                        }
+                        retryAccountCardAfter = DateTime.UtcNow.AddMinutes(12);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!(ex is InvalidOperationException || ex is TimeoutException || ex is System.IO.InvalidDataException)) throw;
+                        if (revision != account.Revision) return;
+                        retryAccountCardAfter = DateTime.UtcNow.AddMinutes(12);
+                    }
+                }
                 var card = await knowledgeService.NextAsync(knowledgeLifetime.Token);
                 if (cleaned || !IsVisible || (!manual && !CanShareIdleKnowledge())) return;
                 DisplayKnowledge(card);
@@ -100,9 +140,13 @@ namespace ZhihuPet
             finally { fetchingKnowledge = false; }
         }
 
-        internal void DisplayKnowledge(ZhihuKnowledgeCard card)
+        internal void DisplayKnowledge(ZhihuKnowledgeCard card) { DisplayKnowledge(card, false); }
+
+        void DisplayKnowledge(ZhihuKnowledgeCard card, bool fromAccount)
         {
-            if (card == null || !ZhihuKnowledgeService.IsOriginalUrl(card.Url)) return;
+            if (card == null || !(fromAccount ? ZhihuOfficialClient.IsPostUrl(card.Url) : ZhihuKnowledgeService.IsOriginalUrl(card.Url))) return;
+            accountCardVisible = fromAccount;
+            knowledgeHeading.Text = fromAccount ? "按收藏推荐" : "看山的小知识";
             bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden;
             knowledgeCopy.Text = card.Text;
             knowledgeByline.Text = card.Author;
@@ -119,7 +163,7 @@ namespace ZhihuPet
         void OpenKnowledgeOriginal()
         {
             string target = originalLink.Tag as string;
-            if (!ZhihuKnowledgeService.IsOriginalUrl(target)) return;
+            if (!(accountCardVisible ? ZhihuOfficialClient.IsPostUrl(target) : ZhihuKnowledgeService.IsOriginalUrl(target))) return;
             try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
             catch (Win32Exception) { ShowBubble("请先设置默认浏览器，再打开知乎原帖。", 6); }
         }
@@ -128,10 +172,13 @@ namespace ZhihuPet
         {
             knowledgeHide.Stop();
             knowledgeCard.Visibility = Visibility.Hidden;
+            accountCardVisible = false;
+            originalLink.Tag = null;
         }
 
         void StopKnowledge()
         {
+            panel.ZhihuAccount.Changed -= AccountSourceChanged;
             knowledgeClock.Stop(); knowledgeHide.Stop(); knowledgeLifetime.Cancel(); knowledgeLifetime.Dispose();
         }
     }

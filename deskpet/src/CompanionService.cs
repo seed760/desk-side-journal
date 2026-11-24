@@ -35,6 +35,7 @@ namespace ZhihuPet
     {
         public string Role { get; set; }
         public string Content { get; set; }
+        public List<ChatSource> Sources { get; set; }
     }
 
     internal sealed class StoredApi
@@ -87,7 +88,7 @@ namespace ZhihuPet
         }
     }
 
-    public sealed class CompanionService
+    public sealed partial class CompanionService
     {
         internal const string DeepSeekBaseUrl = "https://api.deepseek.com";
         internal const string DeepSeekModel = "deepseek-flash";
@@ -105,13 +106,20 @@ namespace ZhihuPet
         private readonly string defaultPersona;
 
         public string DataDirectory { get; private set; }
+        internal ZhihuAccountService Zhihu { get; private set; }
         public string ChatDataDirectory { get; private set; }
         public bool UsingRecoveryDirectory { get { return !String.Equals(DataDirectory, ChatDataDirectory, StringComparison.OrdinalIgnoreCase); } }
 
         public CompanionService(string defaultPersonaMarkdown, string dataDirectory = null)
-            : this(defaultPersonaMarkdown, dataDirectory ?? ProjectStorage.PrepareDefault(), null) { }
+            : this(defaultPersonaMarkdown, dataDirectory ?? ProjectStorage.PrepareDefault(), null, null) { }
+
+        internal CompanionService(string defaultPersonaMarkdown, string dataDirectory, ZhihuAccountService zhihu)
+            : this(defaultPersonaMarkdown, dataDirectory, null, zhihu) { }
 
         internal CompanionService(string defaultPersonaMarkdown, string dataDirectory, string recoveryDirectory)
+            : this(defaultPersonaMarkdown, dataDirectory, recoveryDirectory, null) { }
+
+        private CompanionService(string defaultPersonaMarkdown, string dataDirectory, string recoveryDirectory, ZhihuAccountService zhihu)
         {
             defaultPersona = Required(defaultPersonaMarkdown, "默认人设", 16000);
             DataDirectory = Path.GetFullPath(dataDirectory);
@@ -122,6 +130,7 @@ namespace ZhihuPet
                 mutexName = "Local\\ZhihuDeskPet.Config." + BitConverter.ToString(
                     sha.ComputeHash(Encoding.UTF8.GetBytes(primaryPath.ToUpperInvariant()))).Replace("-", "");
             Access(state => state.Version);
+            Zhihu = zhihu ?? new ZhihuAccountService(DataDirectory, new ZhihuOfficialClient());
         }
 
         public List<ApiProfile> Profiles { get { return Access(s => s.Apis.Select(a => a.Snapshot()).ToList()); } }
@@ -244,19 +253,28 @@ namespace ZhihuPet
                 CompanionState atStart = Access(s => s);
                 StoredApi api = atStart.Api(atStart.ApiId);
                 StoredPersona persona = atStart.Character(atStart.PersonaId);
-                Uri endpoint = CompletionEndpoint(api.BaseUrl);
-                CheckProviderModel(endpoint, api.Model);
-                string key = UnprotectKey(api.ProtectedKey);
-                string answer = await RequestReply(endpoint, api.Model, key,
-                    Context(persona, userText), cancellation).ConfigureAwait(false);
+                var lookup = ZhihuChatRequest.Parse(userText);
+                int accountRevision = lookup == null ? 0 : Zhihu.Revision;
+                ChatEntry answer;
+                if (lookup != null)
+                    answer = await LookupZhihuAsync(lookup, api, accountRevision, cancellation).ConfigureAwait(false);
+                else
+                {
+                    Uri endpoint = CompletionEndpoint(api.BaseUrl);
+                    CheckProviderModel(endpoint, api.Model);
+                    string reply = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey),
+                        Context(persona, userText), cancellation).ConfigureAwait(false);
+                    answer = new ChatEntry { Role = "assistant", Content = reply };
+                }
                 cancellation.ThrowIfCancellationRequested();
                 Access(s => {
                     cancellation.ThrowIfCancellationRequested();
+                    if (lookup != null) CheckZhihuAccount(accountRevision, cancellation);
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     List<ChatEntry> history = s.Character(atStart.PersonaId).Turns;
                     history.Add(new ChatEntry { Role = "user", Content = userText });
-                    history.Add(new ChatEntry { Role = "assistant", Content = answer });
+                    history.Add(answer);
                     int count = history.Sum(entry => entry.Content.Length);
                     while (history.Count > MaxLocalMessages || count > MaxLocalCharacters)
                     {
@@ -266,7 +284,7 @@ namespace ZhihuPet
                     s.ConversationRevision++;
                     return true;
                 }, true);
-                return answer;
+                return answer.Content;
             }
             finally { sendGate.Release(); }
         }
@@ -483,7 +501,7 @@ namespace ZhihuPet
             return key;
         }
 
-        private static string ProtectKey(string key)
+        internal static string ProtectKey(string key)
         {
             key = NormalizeKey(key);
             if (key == null) return null;
@@ -492,7 +510,7 @@ namespace ZhihuPet
             finally { Array.Clear(plain, 0, plain.Length); }
         }
 
-        private static string UnprotectKey(string encrypted)
+        internal static string UnprotectKey(string encrypted)
         {
             if (String.IsNullOrEmpty(encrypted)) return null;
             try
@@ -666,7 +684,7 @@ namespace ZhihuPet
             }
         }
 
-        private static void Persist(string statePath, byte[] json)
+        internal static void Persist(string statePath, byte[] json)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(statePath));
             string temporary = statePath + "." + Guid.NewGuid().ToString("N") + ".tmp";

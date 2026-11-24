@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -193,6 +194,11 @@ namespace ZhihuPet
             miniStatus = Paper.Text("", 11, Paper.Soft);
             miniStatus.Margin = new Thickness(2, 3, 0, 1);
             stack.Children.Add(miniStatus);
+            if (sending == null && String.IsNullOrEmpty(chatError))
+            {
+                var last = service.History.LastOrDefault();
+                if (last != null && last.Role == "assistant") AddSourceLinks(stack, last.Sources);
+            }
             var rail = new Grid { Margin = new Thickness(0, 5, 0, 0) };
             rail.ColumnDefinitions.Add(Paper.Col(true)); rail.ColumnDefinitions.Add(Paper.Col());
             var tools = new StackPanel { Orientation = Orientation.Horizontal };

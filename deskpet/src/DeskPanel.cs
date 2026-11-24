@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Windows;
@@ -16,6 +17,7 @@ namespace ZhihuPet
     {
         private readonly CompanionService service;
         internal string ChatStoreDirectory { get { return service.ChatDataDirectory; } }
+        internal ZhihuAccountService ZhihuAccount { get { return service.Zhihu; } }
         internal bool FocusSessionRunning { get { return IsFocusRunning; } }
         private readonly AgendaView agenda;
         private readonly VoiceInput voiceInput = new VoiceInput();
@@ -166,7 +168,7 @@ namespace ZhihuPet
                 var tip = Paper.Text("从今天想聊的一件小事开始。", 13, Paper.Soft);
                 tip.TextAlignment = TextAlignment.Center; blank.Children.Add(tip); list.Children.Add(blank);
             }
-            foreach (var turn in history) AddBubble(list, turn.Role == "user", turn.Content, persona);
+            foreach (var turn in history) AddBubble(list, turn.Role == "user", turn.Content, persona, turn.Sources);
             if (sending != null && pendingPersona == service.ActivePersona.Id && pendingText.Length > 0)
                 AddBubble(list, true, pendingText, persona);
             var profile = service.ActiveProfile;
@@ -204,7 +206,7 @@ namespace ZhihuPet
                 listening = false; ShowVoiceButtonState(); chatError = failure; FillConversation();
             });
         }
-        private static void AddBubble(StackPanel list, bool mine, string text, string persona)
+        private void AddBubble(StackPanel list, bool mine, string text, string persona, List<ChatSource> sources = null)
         {
             var stack = new StackPanel { HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left,
                 Margin = new Thickness(mine ? 35 : 0, 0, mine ? 0 : 35, 10) };
@@ -216,7 +218,33 @@ namespace ZhihuPet
                 BorderThickness = new Thickness(0), Padding = new Thickness(0), VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
             var fill = mine ? Paper.BlueTint : Paper.Muted;
-            stack.Children.Add(Paper.Card(message, new Thickness(12, 8, 12, 8), fill, fill, 10)); list.Children.Add(stack);
+            stack.Children.Add(Paper.Card(message, new Thickness(12, 8, 12, 8), fill, fill, 10));
+            if (!mine) AddSourceLinks(stack, sources);
+            list.Children.Add(stack);
+        }
+
+        private void AddSourceLinks(Panel panel, List<ChatSource> sources)
+        {
+            if (sources == null) return;
+            foreach (var source in sources.Take(3))
+            {
+                if (source == null || String.IsNullOrWhiteSpace(source.Title) || !ZhihuOfficialClient.IsPostUrl(source.Url)) continue;
+                string url = source.Url, title = source.Title;
+                var link = Paper.Button("", delegate {
+                    if (!ZhihuOfficialClient.IsPostUrl(url)) return;
+                    try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+                    catch (Win32Exception) { chatError = "请先设置默认浏览器，再打开知乎原帖。"; FillConversation(); }
+                });
+                var caption = Paper.Text("↗ " + title, 12, Paper.Blue);
+                caption.TextWrapping = TextWrapping.NoWrap;
+                caption.TextTrimming = TextTrimming.CharacterEllipsis;
+                link.Content = caption; link.MinHeight = 23;
+                link.HorizontalContentAlignment = HorizontalAlignment.Left;
+                link.Background = Brushes.Transparent; link.BorderThickness = new Thickness(0);
+                link.Padding = new Thickness(4, 2, 4, 2); link.ToolTip = "打开知乎原帖 · " + title;
+                AutomationProperties.SetName(link, "打开知乎原帖：" + title);
+                panel.Children.Add(link);
+            }
         }
         private async void SendMessage()
         {
@@ -224,7 +252,7 @@ namespace ZhihuPet
             EndListening();
             var text = composer.Text.Trim(); if (text.Length == 0) return;
             var active = service.ActiveProfile;
-            if (!active.HasKey && !IsLoopback(active.BaseUrl))
+            if (!active.HasKey && !IsLoopback(active.BaseUrl) && ZhihuChatRequest.Parse(text) == null)
             { chatError = "请先在「连接设置」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); sending = cts;
             pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;
