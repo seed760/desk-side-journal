@@ -148,7 +148,7 @@ namespace ZhihuPet
         }
     }
 
-    public sealed class AgendaView : Grid
+    public sealed partial class AgendaView : Grid
     {
         private readonly AgendaStore store;
         private readonly DispatcherTimer timer = new DispatcherTimer(DispatcherPriority.Background);
@@ -169,10 +169,8 @@ namespace ZhihuPet
         {
             store = new AgendaStore(dataDirectory);
             Language = XmlLanguage.GetLanguage("zh-CN");
-            RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            RowDefinitions.Add(new RowDefinition());
+            RowDefinitions.Add(Paper.Row()); RowDefinitions.Add(Paper.Row(true));
+            RowDefinitions.Add(Paper.Row()); RowDefinitions.Add(Paper.Row());
             BuildHeader();
             BuildEntry();
             error.Foreground = Paper.Coral;
@@ -187,7 +185,7 @@ namespace ZhihuPet
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             };
-            Place(scroll, 3);
+            Place(scroll, 1);
             TryUpdate(store.Read);
             timer.Interval = TimeSpan.FromSeconds(5);
             timer.Tick += delegate { CheckReminders(); };
@@ -209,51 +207,51 @@ namespace ZhihuPet
 
         private void BuildHeader()
         {
-            var header = new Grid { Margin = new Thickness(0, 0, 0, 16) };
-            header.ColumnDefinitions.Add(new ColumnDefinition());
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            header.Children.Add(new TextBlock
-            {
-                Text = "学习待办", FontSize = 26, FontWeight = FontWeights.SemiBold, Foreground = Paper.Ink
-            });
+            var header = new StackPanel();
+            header.Children.Add(Paper.Text("学习待办", 29, Paper.Ink, true));
             counts.FontSize = 13;
-            counts.Foreground = Paper.Soft;
-            counts.VerticalAlignment = VerticalAlignment.Center;
-            SetColumn(counts, 1);
+            counts.FontFamily = Paper.BodyFace; counts.Foreground = Paper.Soft;
+            counts.Margin = new Thickness(1, 6, 0, 0);
             header.Children.Add(counts);
-            Place(header, 0);
+            Place(new Border { Child = header, BorderBrush = Paper.ColorOf("#AEC2C8"),
+                BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 0, 0, 12) }, 0);
         }
 
         private void BuildEntry()
         {
             var fields = new StackPanel();
-            var label = new TextBlock { Text = "添加一件事", FontSize = 14, Foreground = Paper.Ink,
-                FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 7) };
-            fields.Children.Add(label);
-            var input = new Grid();
+            var input = new Grid { Background = Brushes.Transparent };
+            input.ColumnDefinitions.Add(Paper.Col());
             input.ColumnDefinitions.Add(new ColumnDefinition());
             input.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var plus = Paper.Text("＋", 20, Paper.Blue);
+            plus.Margin = new Thickness(4, 0, 3, 0); input.Children.Add(plus);
             name.MaxLength = 120;
-            name.FontSize = 14;
+            name.FontSize = 14; name.FontFamily = Paper.BodyFace;
             name.Foreground = Paper.Ink;
             name.Padding = new Thickness(8, 5, 8, 5);
             name.VerticalContentAlignment = VerticalAlignment.Center;
             name.BorderThickness = new Thickness(0);
             name.ToolTip = "例如：整理第三章的笔记";
             AutomationProperties.SetName(name, "待办名称");
-            input.Children.Add(new Border { BorderBrush = Paper.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
-                Background = Brushes.White, Padding = new Thickness(1), Child = name });
+            name.Background = Brushes.Transparent; name.CaretBrush = Paper.Blue;
+            var editor = new Grid(); editor.Children.Add(name);
+            var hint = Paper.Text("记一件事…", 14, Paper.Soft);
+            hint.Margin = new Thickness(9, 0, 0, 0); hint.IsHitTestVisible = false;
+            name.TextChanged += delegate { hint.Visibility = name.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
+            editor.Children.Add(hint); Paper.Put(input, editor, 0, 1);
             var add = Paper.Button("添加", AddItem, true);
-            add.Margin = new Thickness(8, 0, 0, 0);
-            add.MinWidth = 72;
-            SetColumn(add, 1);
+            add.Margin = new Thickness(6, 0, 0, 0);
+            add.MinWidth = 57; add.MinHeight = 29;
+            SetColumn(add, 2);
             input.Children.Add(add);
             name.KeyDown += OnEnter;
             time.KeyDown += OnEnter;
-            fields.Children.Add(input);
+            fields.Children.Add(new Border { Child = input, Background = Paper.Muted, BorderBrush = Paper.Line,
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(5) });
             wantsReminder.Foreground = Paper.Soft;
             wantsReminder.FontSize = 13;
-            wantsReminder.Margin = new Thickness(0, 10, 0, 0);
+            wantsReminder.Margin = new Thickness(4, 7, 0, 0);
             wantsReminder.VerticalContentAlignment = VerticalAlignment.Center;
             wantsReminder.Checked += delegate
             {
@@ -282,9 +280,8 @@ namespace ZhihuPet
             AutomationProperties.SetName(time, "提醒时间，24 小时制");
             schedule.Children.Add(time);
             fields.Children.Add(schedule);
-            Place(new Border { CornerRadius = new CornerRadius(10), Background = Brushes.White, BorderBrush = Paper.Line,
-                BorderThickness = new Thickness(1), Padding = new Thickness(14), Margin = new Thickness(0, 0, 0, 13),
-                Child = fields }, 1);
+            fields.Margin = new Thickness(0, 10, 0, 0);
+            Place(fields, 3);
         }
 
         private void OnEnter(object sender, KeyEventArgs e)
@@ -341,8 +338,10 @@ namespace ZhihuPet
             try
             {
                 items = change();
+                PocketStorageIssue = null;
                 SetError(null);
                 Render();
+                OnAgendaChanged();
                 return true;
             }
             catch (Exception ex)
@@ -350,7 +349,9 @@ namespace ZhihuPet
                 if (!(ex is IOException || ex is UnauthorizedAccessException || ex is FormatException ||
                       ex is InvalidOperationException || ex is ArgumentException || ex is InvalidDataException)) throw;
                 Render();
+                PocketStorageIssue = "无法读写待办，请稍后重试。";
                 SetError("无法读写待办。请检查数据文件和目录权限后重试。");
+                OnAgendaChanged();
                 return false;
             }
         }
@@ -372,8 +373,7 @@ namespace ZhihuPet
                     Margin = new Thickness(0, 17, 0, 0), HorizontalAlignment = HorizontalAlignment.Center });
                 return;
             }
-            foreach (AgendaItem item in items.OrderBy(i => i.Done).ThenBy(i => i.DueUtc == null)
-                .ThenBy(i => i.DueUtc, StringComparer.Ordinal).ThenByDescending(i => i.CreatedUtc, StringComparer.Ordinal))
+            foreach (AgendaItem item in OrderedItems)
             {
                 list.Children.Add(MakeRow(item));
             }
@@ -381,11 +381,11 @@ namespace ZhihuPet
 
         private UIElement MakeRow(AgendaItem item)
         {
-            var row = new Grid();
+            var row = new Grid { MinHeight = 48 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var check = new CheckBox { IsChecked = item.Done, VerticalAlignment = VerticalAlignment.Center,
+            var check = new CheckBox { Template = Paper.TaskTick, IsChecked = item.Done, VerticalAlignment = VerticalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 11, 0) };
             string toggle = (item.Done ? "重新打开" : "标为完成") + "：" + item.Title;
             check.ToolTip = toggle;
@@ -393,7 +393,7 @@ namespace ZhihuPet
             check.Click += delegate { TryUpdate(() => store.SetDone(item.Id, check.IsChecked == true)); };
             row.Children.Add(check);
             var detail = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-            var title = new TextBlock { Text = item.Title, FontSize = 14, Foreground = item.Done ? Paper.Soft : Paper.Ink,
+            var title = new TextBlock { Text = item.Title, FontSize = 16, FontFamily = Paper.BodyFace, Foreground = item.Done ? Paper.Soft : Paper.Ink,
                 TextWrapping = TextWrapping.Wrap };
             if (item.Done) title.TextDecorations = TextDecorations.Strikethrough;
             detail.Children.Add(title);
@@ -406,15 +406,16 @@ namespace ZhihuPet
             }
             SetColumn(detail, 1);
             row.Children.Add(detail);
-            var delete = Paper.Button("删除", () => TryUpdate(() => store.Delete(item.Id)));
-            delete.Padding = new Thickness(8, 4, 8, 4);
+            var delete = Paper.Button("×", () => TryUpdate(() => store.Delete(item.Id)));
+            delete.ToolTip = "删除这项待办"; delete.FontSize = 17; delete.Foreground = Paper.Soft;
+            delete.MinWidth = 26; delete.MinHeight = 26; delete.Padding = new Thickness(3, 0, 3, 0);
+            delete.Background = Brushes.Transparent; delete.BorderThickness = new Thickness(0);
             delete.VerticalAlignment = VerticalAlignment.Center;
             AutomationProperties.SetName(delete, "删除：" + item.Title);
             SetColumn(delete, 2);
             row.Children.Add(delete);
-            return new Border { Background = Brushes.White, BorderThickness = new Thickness(1), BorderBrush = Paper.Line,
-                CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 9, 8, 9),
-                Margin = new Thickness(0, 0, 2, 6), Child = row };
+            return new Border { BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Paper.Line,
+                Padding = new Thickness(3, 2, 0, 2), Child = row };
         }
 
         private void CheckReminders()

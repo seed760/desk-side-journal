@@ -80,7 +80,7 @@ namespace ZhihuPet
         bool CanShareIdleKnowledge()
         {
             return IsVisible && !prefs.MuteKnowledge && !prefs.Sleeping && !pressing && !IsMouseOver &&
-                !menuOpen && !panel.IsVisible && !panel.IsMiniChatVisible && !panel.FocusSessionRunning &&
+                !menuOpen && !panel.IsVisible && !panel.IsMiniChatVisible && !panel.IsPocketVisible && !panel.FocusSessionRunning &&
                 (weather == null || !weather.IsVisible) && bubble.Visibility != Visibility.Visible;
         }
 

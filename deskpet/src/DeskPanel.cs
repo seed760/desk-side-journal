@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -36,33 +37,16 @@ namespace ZhihuPet
         {
             this.service = service;
             Title = "知乎娘 · 桌边手记  v" + ReleaseInfo.Version;
-            FontFamily = Paper.Face;
+            FontFamily = Paper.BodyFace;
             Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN");
             Background = Paper.Canvas;
             var area = SystemParameters.WorkArea;
-            Width = Math.Min(720, area.Width); Height = Math.Min(702, area.Height);
-            MinWidth = Math.Min(495, area.Width); MinHeight = Math.Min(460, area.Height);
+            Width = Math.Min(746, area.Width); Height = Math.Min(556, area.Height);
+            MinWidth = Math.Min(450, area.Width); MinHeight = Math.Min(380, area.Height);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
             UseLayoutRounding = true;
-            var shell = new Grid();
-            shell.RowDefinitions.Add(Paper.Row()); shell.RowDefinitions.Add(Paper.Row()); shell.RowDefinitions.Add(Paper.Row(true));
-            var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(26, 14, 26, 11) };
-            var face = new Border { Width = 42, Height = 42, CornerRadius = new CornerRadius(21), Background = Paper.BlueTint };
-            if (Art.Portrait != null) face.Background = new ImageBrush(Art.Portrait) { Stretch = Stretch.UniformToFill };
-            brand.Children.Add(face);
-            var identity = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            identity.Children.Add(Paper.Text("知乎娘", 19, Paper.Ink, true));
-            identity.Children.Add(Paper.Text("桌边手记", 11, Paper.Soft));
-            brand.Children.Add(identity); Paper.Put(shell, brand);
-            var nav = new Grid { Margin = new Thickness(22, 0, 22, 8) };
-            AddNav(nav, "chat", "聊天"); AddNav(nav, "agenda", "待办"); AddNav(nav, "focus", "专注");
-            AddNav(nav, "game", "三子棋"); AddNav(nav, "settings", "设置");
-            Paper.Put(shell, nav, 1);
-            var frame = new Border { BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = Paper.Line,
-                Child = stage, Padding = new Thickness(24, 18, 24, 18) };
-            Paper.Put(shell, frame, 2);
-            Content = shell;
+            Content = BuildNotebook();
             agenda = new AgendaView(service.DataDirectory);
             agenda.ReminderDue += Tell;
             InitializeFocus();
@@ -74,16 +58,9 @@ namespace ZhihuPet
                     (sending == null || currentPage != "chat")) { Hide(); e.Handled = true; }
             };
         }
-        private void AddNav(Grid nav, string page, string name)
-        {
-            int index = nav.ColumnDefinitions.Count;
-            nav.ColumnDefinitions.Add(Paper.Col(true));
-            var b = Paper.Button(name, delegate { Navigate(page); });
-            b.Margin = new Thickness(2, 0, 2, 0); b.Padding = new Thickness(2, 5, 2, 5); b.MinHeight = 32;
-            menu.Add(page, b); Paper.Put(nav, b, 0, index);
-        }
         public void Navigate(string page)
         {
+            HidePocket();
             if (!menu.ContainsKey(page ?? "")) page = "chat";
             if (miniMode) LeaveMiniChat();
             if (currentPage == page && currentPage.Length != 0) return;
@@ -108,9 +85,11 @@ namespace ZhihuPet
             foreach (var pair in menu)
             {
                 bool on = currentPage == pair.Key;
-                pair.Value.Background = on ? Paper.BlueTint : Brushes.Transparent;
-                pair.Value.BorderBrush = on ? Paper.ColorOf("#BDD2F5") : Brushes.Transparent;
-                pair.Value.Foreground = on ? Paper.Blue : Paper.Soft;
+                pair.Value.Background = on ? Paper.Blue : (Brush)pair.Value.Tag;
+                pair.Value.BorderBrush = on ? Paper.Blue : Paper.ColorOf("#ABBFC1");
+                pair.Value.Foreground = on ? Brushes.White : Paper.Ink;
+                pair.Value.FontWeight = on ? FontWeights.Bold : FontWeights.Normal;
+                AutomationProperties.SetItemStatus(pair.Value, on ? "当前页" : "");
             }
             switch (currentPage)
             {
@@ -138,6 +117,7 @@ namespace ZhihuPet
             quitting = true;
             if (sending != null) sending.Cancel();
             if (miniWindow != null) miniWindow.Close();
+            if (pocketWindow != null) pocketWindow.Close();
             voiceInput.Dispose(); agenda.Stop(); StopFocus(); Close();
         }
         private UIElement ChatView()
@@ -231,7 +211,7 @@ namespace ZhihuPet
             var label = Paper.Text(mine ? "你" : persona, 11, Paper.Soft);
             label.HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             label.Margin = new Thickness(3, 0, 3, 4); stack.Children.Add(label);
-            var message = new TextBox { Text = text, IsReadOnly = true, IsTabStop = false, FontFamily = Paper.Face,
+            var message = new TextBox { Text = text, IsReadOnly = true, IsTabStop = false, FontFamily = Paper.BodyFace,
                 FontSize = 14, TextWrapping = TextWrapping.Wrap, Background = Brushes.Transparent, Foreground = Paper.Ink,
                 BorderThickness = new Thickness(0), Padding = new Thickness(0), VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };

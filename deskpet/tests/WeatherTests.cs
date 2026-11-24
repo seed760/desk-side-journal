@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Threading;
 
@@ -79,6 +80,60 @@ namespace ZhihuPet
         {
             Until(() => task.IsCompleted);
             task.GetAwaiter().GetResult();
+        }
+
+        private static void Click(DependencyObject root, string label)
+        {
+            var button = Elements<Button>(root).Single(b => AutomationProperties.GetName(b) == label ||
+                Object.Equals(b.Content, label));
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        private static void PocketForecast(string directory)
+        {
+            string file = Path.Combine(directory, "weather.json");
+            File.Delete(file);
+            var server = new WeatherServer();
+            using (var http = new HttpClient(server))
+            {
+                int lookups = 0;
+                var place = WeatherLocation.Approximate("杭州", "windows", 30.3, 120.2);
+                var window = new WeatherWindow(directory, http, token => { lookups++; return Task.FromResult(place); });
+                window.Opacity = 0;
+                var work = new Rect(100, 100, 800, 600);
+                var pet = new Rect(740, 510, 137, 180);
+                window.ShowCompact(work, pet);
+                Until(() => File.Exists(file));
+                window.UpdateLayout();
+                Check(window.IsCompact && window.Width == 256 && window.ActualHeight < 128 &&
+                    window.Left + window.ActualWidth <= work.Right && window.Top + window.ActualHeight <= work.Bottom,
+                    "A weather pocket fits beside the pet at the monitor edge");
+                Check(lookups == 1 && HasText(window, "杭州") && HasText(window, "2.7°") &&
+                    HasText(window, "设备定位") && HasText(window, "19:15"), "pocket presents the actual observation");
+                var newPet = new Rect(120, 220, 100, 140);
+                window.FollowPet(work, newPet);
+                Check(window.Left >= newPet.Right && lookups == 1, "move follows pet without fetching location");
+                Click(window, "展开天气详情");
+                Check(!window.IsCompact && HasText(window, "Windows 近似位置") && lookups == 1, "expanding reuses observation");
+                Click(window, "收回天气小窗");
+                Check(window.IsCompact && lookups == 1 && server.Requests.Count == 1, "returning reuses observation");
+                Click(window, "刷新天气");
+                Until(() => server.Requests.Count == 2);
+                Check(lookups == 1, "refresh reuses coarse coordinates");
+                Click(window, "关闭天气");
+
+                int queries = server.Requests.Count;
+                window = new WeatherWindow(directory, http, token => { throw new WeatherLocationException("位置权限已关闭"); });
+                window.Opacity = 0;
+                window.ShowCompact(work, pet);
+                Until(() => HasText(window, "位置权限已关闭"));
+                Check(HasText(window, "缓存") && HasText(window, "19:15") && server.Requests.Count == queries,
+                    "offline or denied permissions keep the last reading distinct");
+                Click(window, "手动选城");
+                Check(!window.IsCompact && Elements<Expander>(window).Single().IsExpanded,
+                    "permission denial opens city selection directly from pocket");
+                window.Close();
+            }
         }
 
         private static void AutomaticForecast(string directory)
@@ -184,13 +239,14 @@ namespace ZhihuPet
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 AutomaticForecast(directory);
+                PocketForecast(directory);
             }
             finally
             {
                 File.Delete(Path.Combine(directory, "weather.json"));
                 Directory.Delete(directory);
             }
-            Console.WriteLine("Weather tests passed: automatic lookup, duplicate requests, coarse coordinates, network fallback, denial, cache, offline, malformed response, manual override.");
+            Console.WriteLine("Weather tests passed: auto lookup, pocket placement, cached readings, refresh, expand/return, location denial and manual override.");
             return 0;
         }
     }

@@ -23,6 +23,7 @@ namespace ZhihuPet
         public void OpenMiniChat(Rect workArea, Rect anchor)
         {
             if (quitting) return;
+            HidePocket();
             miniArea = workArea; miniAnchor = anchor;
             if (miniWindow == null) InitializeMiniWindow();
             if (!miniMode)
@@ -90,9 +91,12 @@ namespace ZhihuPet
 
         private void ExpandMiniChat(string page)
         {
-            Rect area = miniArea;
-            Point origin = new Point(miniWindow.Left, miniWindow.Top);
             if (page == "settings") { settingsPart = "api"; settingsMessage = ""; }
+            ShowJournalFromMini(page, miniArea, new Point(miniWindow.Left, miniWindow.Top));
+        }
+
+        private void ShowJournalFromMini(string page, Rect area, Point origin)
+        {
             Navigate(page);
             WindowStartupLocation = WindowStartupLocation.Manual;
             Width = Math.Min(Width, area.Width); Height = Math.Min(Height, area.Height);

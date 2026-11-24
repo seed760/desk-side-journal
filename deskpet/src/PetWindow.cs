@@ -74,9 +74,11 @@ namespace ZhihuPet
                 var source = (HwndSource)PresentationSource.FromVisual(this);
                 shortcuts = new HoverShortcuts(source, CanUseShortcuts, RunShortcut, PaintKeyHints);
             };
-            IsVisibleChanged += delegate { if (!IsVisible) { EndHover(); StopHug(); } };
-            LocationChanged += delegate { ReanchorChat(); };
-            SizeChanged += delegate { ReanchorChat(); };
+            IsVisibleChanged += delegate {
+                if (!IsVisible) { EndHover(); StopHug(); panel.HideCompacts(); CloseCompactWeather(); }
+            };
+            LocationChanged += delegate { ReanchorTools(); };
+            SizeChanged += delegate { ReanchorTools(); };
             panel.CompanionNotice += OnNotice;
             panel.ActivityChanged += delegate(string value) { activity = value; ScheduleRoam(); DelayKnowledge(); };
             panel.ReplyReceived += OnReply;
@@ -246,6 +248,7 @@ namespace ZhihuPet
             tray.Text = "知乎娘 · 桌面伙伴  v" + ReleaseInfo.Version;
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("叫她回来", null, delegate { Recall(); });
+            menu.Items.Add("打开桌边手记", null, delegate { OpenPage("journal"); });
             menu.Items.Add("聊聊", null, delegate { OpenPage("chat"); });
             menu.Items.Add("学习待办", null, delegate { OpenPage("agenda"); });
             menu.Items.Add("专注计时", null, delegate { OpenPage("focus"); });
@@ -319,6 +322,7 @@ namespace ZhihuPet
             var menu = new ContextMenu { PlacementTarget = this, Placement = PlacementMode.MousePoint, FontSize = 14,
                 FontFamily = Paper.Face, Background = Paper.White, Foreground = Paper.Ink, BorderBrush = Paper.Line };
             menu.Closed += delegate { menuOpen = false; };
+            Add(menu, "打开桌边手记", delegate { OpenPage("journal"); });
             Add(menu, "聊聊", delegate { OpenPage("chat"); }, null, "L");
             Add(menu, "学习待办", delegate { OpenPage("agenda"); }, null, "D");
             Add(menu, "专注计时", delegate { OpenPage("focus"); }, null, "F");
@@ -507,6 +511,7 @@ namespace ZhihuPet
                 if (Math.Abs(velocity.X) + Math.Abs(velocity.Y) <= 1) Persist();
             }
             else if (prefs.Roam && !prefs.Sleeping && !IsMouseOver && !panel.IsVisible && !panel.IsMiniChatVisible &&
+                !panel.IsPocketVisible && (weather == null || !weather.IsVisible) &&
                 activity != "focus" && DateTime.UtcNow >= nextRoam)
             {
                 ScheduleRoam();
@@ -519,14 +524,17 @@ namespace ZhihuPet
             HideKnowledge(); DelayKnowledge();
             DismissTools();
             if (prefs.Sleeping) ToggleSleep();
-            if (route == "chat")
+            CloseCompactWeather();
+            if (route == "chat" || route == "agenda" || route == "focus")
             {
                 if (!IsVisible) Show();
-                panel.OpenMiniChat(CurrentWorkArea(), FigureBounds());
+                UpdateLayout();
+                if (route == "chat") panel.OpenMiniChat(CurrentWorkArea(), FigureBounds());
+                else panel.OpenPocket(route, CurrentWorkArea(), FigureBounds());
                 return;
             }
             bool wasVisible = panel.IsVisible;
-            panel.Navigate(route == "history" ? "chat" : route);
+            panel.Navigate(route == "journal" ? "agenda" : route == "history" ? "chat" : route);
             if (!wasVisible)
             {
                 var area = CurrentWorkArea();
@@ -553,24 +561,36 @@ namespace ZhihuPet
             return bounds;
         }
 
-        void ReanchorChat()
+        void ReanchorTools()
         {
-            if (IsLoaded && !cleaned && panel.IsMiniChatVisible)
-                panel.ReanchorMiniChat(CurrentWorkArea(), FigureBounds());
+            if (!IsLoaded || cleaned || (!panel.IsMiniChatVisible && !panel.IsPocketVisible &&
+                (weather == null || !weather.IsVisible || !weather.IsCompact))) return;
+            Rect area = CurrentWorkArea(), anchor = FigureBounds();
+            if (panel.IsMiniChatVisible) panel.ReanchorMiniChat(area, anchor);
+            if (panel.IsPocketVisible) panel.ReanchorPocket(area, anchor);
+            if (weather != null && weather.IsCompact) weather.FollowPet(area, anchor);
+        }
+
+        void CloseCompactWeather()
+        {
+            if (weather != null && weather.IsCompact) weather.Close();
         }
 
         void OpenWeather()
         {
             HideKnowledge(); DelayKnowledge();
             DismissTools();
+            panel.HideCompacts();
+            if (panel.IsVisible) panel.Hide();
+            if (!IsVisible) Show();
+            UpdateLayout();
             if (weather == null)
             {
                 weather = new WeatherWindow(dataDir);
                 weather.Closed += delegate { weather = null; };
             }
             if (weather.WindowState == WindowState.Minimized) weather.WindowState = WindowState.Normal;
-            weather.Show();
-            weather.Activate();
+            weather.ShowCompact(CurrentWorkArea(), FigureBounds());
         }
 
         internal void Recall()

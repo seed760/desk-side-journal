@@ -76,12 +76,18 @@ namespace ZhihuPet
         {
             if (IsFocusRunning && SecondsLeft() == 0)
             {
-                focusState = "done"; focusLeft = 0; focusClock.Stop(); SaveFocus(); SignalActivity();
+                focusState = "done"; focusLeft = 0; focusClock.Stop(); SaveFocus();
+                FocusStateChanged();
                 Tell(String.IsNullOrWhiteSpace(focusName) ? "这次专注结束啦，起来歇一小会儿吧。" :
                     "「" + focusName + "」的专注时间到了，起来歇一小会儿吧。");
-                if (currentPage == "focus") RefreshStage();
             }
-            else if (currentPage == "focus" && focusDisplay != null) PaintFocus();
+            else PaintFocus();
+        }
+        private void FocusStateChanged()
+        {
+            if (currentPage == "focus") RefreshStage();
+            else SignalActivity();
+            PaintFocus();
         }
         private void ToggleFocus()
         {
@@ -97,18 +103,32 @@ namespace ZhihuPet
                 }
                 focusUntil = DateTime.UtcNow.AddSeconds(seconds); focusState = "running"; focusClock.Start();
             }
-            SaveFocus(); RefreshStage();
+            SaveFocus(); FocusStateChanged();
         }
         private void ResetFocus()
         {
-            focusClock.Stop(); focusState = "ready"; focusLeft = 0; SaveFocus(); RefreshStage();
+            focusClock.Stop(); focusState = "ready"; focusLeft = 0; SaveFocus(); FocusStateChanged();
         }
         private void PaintFocus()
         {
             int left = SecondsLeft();
-            focusDisplay.Text = String.Format("{0:00}:{1:00}", left / 60, left % 60);
-            focusCaption.Text = focusDiskIssue.Length > 0 ? focusDiskIssue : IsFocusRunning ? "专注中" :
+            var time = String.Format("{0:00}:{1:00}", left / 60, left % 60);
+            var status = focusDiskIssue.Length > 0 ? focusDiskIssue : IsFocusRunning ? "专注中" :
                 focusState == "paused" ? "已暂停" : focusState == "done" ? "本轮已完成" : "准备开始";
+            if (focusDisplay != null)
+            {
+                focusDisplay.Text = time;
+                focusCaption.Text = status;
+            }
+            if (pocketClock != null)
+            {
+                pocketClock.Text = time;
+                pocketFocusButton.Content = IsFocusRunning ? "暂停" : focusState == "paused" ? "继续" : "开始";
+                string caption = String.IsNullOrWhiteSpace(focusName) || focusDiskIssue.Length > 0
+                    ? status : focusName;
+                pocketFocusCaption.Text = caption;
+                pocketFocusCaption.ToolTip = caption;
+            }
         }
         private UIElement FocusView()
         {

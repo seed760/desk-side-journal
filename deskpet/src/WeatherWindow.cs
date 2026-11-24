@@ -69,7 +69,7 @@ namespace ZhihuPet
         }
     }
 
-    public sealed class WeatherWindow : Window
+    public sealed partial class WeatherWindow : Window
     {
         private static readonly HttpClient Client = MakeClient();
         private readonly HttpClient http;
@@ -97,14 +97,20 @@ namespace ZhihuPet
             cacheFile = Path.Combine(dataDirectory ?? ProjectStorage.PrepareDefault(), "weather.json");
             Title = "知乎娘 · 查天气";
             Width = 420; MinWidth = 340; Height = 375; MinHeight = 305;
-            FontFamily = Paper.Face; Background = Paper.Canvas; UseLayoutRounding = true;
+            FontFamily = Paper.Face; UseLayoutRounding = true;
+            WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = System.Windows.Media.Brushes.Transparent;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            var body = new StackPanel { Margin = new Thickness(24, 20, 24, 16) };
+            var body = new StackPanel { Margin = new Thickness(20, 14, 20, 16) };
             var heading = new Grid();
             heading.ColumnDefinitions.Add(Paper.Col(true)); heading.ColumnDefinitions.Add(Paper.Col());
-            Paper.Put(heading, Paper.Text("当地天气", 26, Paper.Ink, true));
+            Paper.Put(heading, Paper.Text("当地天气", 24, Paper.Ink, true));
             locate = Paper.Button("重新定位", async delegate { await FindLocalWeather(); });
-            Paper.Put(heading, locate, 0, 1); body.Children.Add(heading);
+            var headingActions = Paper.Buttons(locate, WeatherTool("↙", "收回天气小窗", ReturnToCompact),
+                WeatherTool("×", "关闭天气", Close));
+            Paper.Put(heading, headingActions, 0, 1); body.Children.Add(heading);
+            heading.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
+                if (e.ButtonState == MouseButtonState.Pressed && !headingActions.IsMouseOver) DragMove();
+            };
             status.Margin = new Thickness(0, 10, 0, 10); body.Children.Add(status);
             card = Paper.Card(reading, new Thickness(16), Paper.White);
             card.Visibility = Visibility.Collapsed; body.Children.Add(card);
@@ -129,7 +135,15 @@ namespace ZhihuPet
             body.Children.Add(manual);
             var source = Paper.Text("天气来自 Open-Meteo，城市检索来自 GeoNames。优先使用 Windows 位置，设备无定位数据时尝试向 ipwho.is 查询网络所在城市。", 11, Paper.Soft);
             source.Margin = new Thickness(0, 13, 0, 0); body.Children.Add(source);
-            Content = Paper.Scroll(body);
+            detailContent = Paper.Card(Paper.Scroll(body), new Thickness(0), Paper.ColorOf("#FFFCF1"),
+                Paper.ColorOf("#8EA8AB"), 14);
+            Content = detailContent;
+            pocketContent = MakeWeatherPocket();
+            SizeChanged += delegate { if (IsVisible && IsCompact) PositionCompact(); };
+            PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None && !matches.IsDropDownOpen)
+                { e.Handled = true; Close(); }
+            };
             Closed += delegate { closing = true; if (activeQuery != null) activeQuery.Cancel(); };
             LoadCache();
             Loaded += async delegate
@@ -156,6 +170,7 @@ namespace ZhihuPet
         {
             status.Text = text; status.Foreground = error ? Paper.Coral : Paper.Soft;
             status.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+            SetPocketStatus(text, error);
         }
         internal Task FindLocalWeather()
         {
@@ -246,6 +261,7 @@ namespace ZhihuPet
             if (activeQuery != null) activeQuery.Cancel();
             var query = new CancellationTokenSource();
             activeQuery = query; activeKind = kind;
+            pocketRefresh.IsEnabled = false;
             locate.IsEnabled = kind != "local";
             city.IsEnabled = search.IsEnabled = kind != "search";
             matches.IsEnabled = show.IsEnabled = kind != "forecast";
@@ -269,6 +285,7 @@ namespace ZhihuPet
                         if (kind == "local") manual.IsExpanded = true;
                     }
                     activeQuery = null; activeKind = null;
+                    pocketRefresh.IsEnabled = true;
                     locate.IsEnabled = city.IsEnabled = matches.IsEnabled = search.IsEnabled = show.IsEnabled = true;
                 }
                 query.Dispose();
@@ -297,6 +314,7 @@ namespace ZhihuPet
                 reading.Children.Add(Paper.Text("上次查询  " + saved.ToString("yyyy-MM-dd HH:mm") + "（本机时间）", 12, Paper.Coral));
             }
             card.Visibility = Visibility.Visible;
+            ShowPocketReading(cached);
         }
 
         private void LoadCache()
