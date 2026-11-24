@@ -4,6 +4,12 @@
 
 # 知乎娘桌宠 · 开发接续日志
 
+## 洋红底完整待机视频 · 播放试验
+
+- 输入是仓库根目录的 `video(2).mp4`。按完整画布和原始时序对全部 124 帧抠洋红底、抑制边缘色溢，输出 `deskpet/design/idle-video-trial/idle-full.webm`。832 × 768、24 fps、约 5.17 秒，VP9 带 Alpha，仅含视频轨。桌宠应用版本仍为 v0.4.2。
+- 在本机 Chromium 内核浏览器中用两个底色检查桌宠大小的观感，验证 HTML video 原速循环和解码帧透明度。两侧透明，发丝有半透明边缘，刘看山的黑色五官和脚仍可见。鞋底稳定，头顶部分帧触边，末帧回到首帧有轻微姿势差。
+- 复现命令为 `python deskpet/tools/key_idle_video.py "video(2).mp4" deskpet/design/idle-video-trial/idle-full.webm`。工具依赖 NumPy、OpenCV、带 libvpx 的 FFmpeg 及 ffprobe；可用 `--ffmpeg` 和 `--ffprobe` 指定路径。色键测试命令为 `python -m unittest discover -s deskpet/tests -p test_key_idle_video.py`。本次交付是独立的完整动作样片；将 WebM 播放器接入 WPF 桌宠另行开发。
+
 ## v0.4.2 · Q 版无声待机与切换窗口置顶
 
 - 在仓库根目录找到本次指定的 `Q版.png`（1312 × 1200，RGBA）和 `video.mp4`（832 × 768，24 fps，8 秒，含音轨），对照人物、姿势和独立站在左侧的刘看山确认匹配。原视频为黑底，头发边缘带压缩杂色，个别帧裁到脚。用 PNG 提供透明底图，把视频表情对齐后导出局部帧，EXE 只携带处理好的图像。

@@ -7,6 +7,8 @@
 *.png binary
 *.gif binary
 *.mp4 binary
+*.webm binary
+*.webp binary
 *.ico binary
 *.ttf binary
 # Keep the upstream font license byte-for-byte, including its original spacing.
