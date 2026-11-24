@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -39,6 +42,50 @@ namespace ZhihuPet
             Layout(window);
         }
 
+        private static void CheckTools(Window mini, DeskPanel panel)
+        {
+            var buttons = Find<Button>(mini).ToArray();
+            string[] names = { "语音输入", "查看完整对话", "连接与人设设置", "收起（Esc）", "发送" };
+            Check(buttons.Select(AutomationProperties.GetName).SequenceEqual(names), "Five actions in visual reading order");
+            Check(buttons.All(b => b.Focusable && b.IsTabStop && b.ActualWidth >= 24 && b.ActualHeight >= 24 &&
+                Equals(b.ToolTip, AutomationProperties.GetName(b))), "Named, keyboard reachable targets");
+            var icons = buttons.Select(b => ((Image)b.Content).Source).ToArray();
+            Check(icons.All(i => i is DrawingImage && i.IsFrozen) && icons.Distinct().Count() == buttons.Length,
+                "Each action has its own scalable drawing");
+            Check(!buttons.Last().IsEnabled, "Empty entry cannot be sent");
+            // Exercise the same notification used by the speech recognizer, without requiring a microphone.
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var listening = typeof(DeskPanel).GetField("listening", flags);
+            var refresh = typeof(DeskPanel).GetMethod("ShowVoiceButtonState", flags);
+            listening.SetValue(panel, true); refresh.Invoke(panel, null);
+            Check(AutomationProperties.GetName(buttons[0]) == "停止听写" && ((Image)buttons[0].Content).Source != icons[0],
+                "Listening shows a named stop action");
+            listening.SetValue(panel, false); refresh.Invoke(panel, null);
+            Check(((Image)buttons[0].Content).Source == icons[0], "Dictation ending restores the microphone");
+        }
+
+        private static void CheckCancel(Window mini, CompanionService service)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                service.SaveProfile(null, "慢速本地测试", "http://127.0.0.1:" + port, "test", "", true);
+                Find<TextBox>(mini).Single().Text = "可取消的消息";
+                Click(mini, "发送");
+                var stop = Find<Button>(mini).Single(b => AutomationProperties.GetName(b) == "取消发送");
+                Check(((Image)stop.Content).Source == ChatTools.StopSend && stop.IsEnabled, "In-flight send becomes stop");
+                Click(mini, "取消发送");
+                var time = System.Diagnostics.Stopwatch.StartNew();
+                while (!Find<TextBox>(mini).Single().IsEnabled && time.ElapsedMilliseconds < 4000) Layout(mini);
+                Check(Find<TextBox>(mini).Single().Text == "可取消的消息" &&
+                    Find<Button>(mini).Any(b => AutomationProperties.GetName(b) == "发送" && ((Image)b.Content).Source == ChatTools.Send),
+                    "Cancelling restores both the draft and send icon");
+            }
+            finally { listener.Stop(); }
+        }
+
         [STAThread]
         public static int Main()
         {
@@ -60,17 +107,22 @@ namespace ZhihuPet
                 panel.OpenMiniChat(area, toy);
                 Layout(mini);
                 var input = Find<TextBox>(mini).Single();
+                var hint = Find<TextBlock>(mini).Single(t => t.Text == "说点什么…");
+                Check(input.FontFamily.Equals(Paper.Face) && hint.FontFamily.Equals(input.FontFamily) &&
+                    hint.FontSize == input.FontSize && hint.FontWeight == input.FontWeight,
+                    "The Chinese prompt and the text replacing it use the same bundled round typeface");
                 string preview = Environment.GetEnvironmentVariable("ZHIHUDESKPET_MINI_PREVIEW");
                 if (!string.IsNullOrWhiteSpace(preview))
                 {
-                    var snapshot = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(mini.ActualWidth),
-                        (int)Math.Ceiling(mini.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+                    var snapshot = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(mini.ActualWidth * 2),
+                        (int)Math.Ceiling(mini.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
                     snapshot.Render((Visual)mini.Content);
                     var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
                     png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(snapshot));
                     using (var file = File.Create(preview)) png.Save(file);
                 }
                 Check(!panel.IsVisible && mini.Width <= 250 && mini.ActualHeight < 105, "Compact start");
+                CheckTools(mini, panel);
                 double initial = mini.ActualHeight;
                 input.Text = "第一行\r\n第二行";
                 Layout(mini);
@@ -95,18 +147,19 @@ namespace ZhihuPet
                 panel.OpenMiniChat(area, toy);
                 Layout(mini);
                 Check(!panel.IsVisible && Find<TextBox>(mini).Single().Text == "下次还想聊的事", "Return to mini");
-                panel.Navigate("settings");
-                Check(!mini.IsVisible, "Tools release mini window");
+                Click(mini, "连接与人设设置");
+                Check(!mini.IsVisible && panel.IsVisible, "Settings button opens full panel");
                 panel.OpenMiniChat(area, toy);
                 Layout(mini);
                 Click(mini, "收起（Esc）");
                 Check(!panel.IsMiniChatVisible, "Dismiss mini");
                 panel.OpenMiniChat(area, toy);
                 Check(panel.IsMiniChatVisible, "Reopen mini");
+                CheckCancel(mini, service);
                 var edge = DeskPanel.MiniPosition(new Rect(-1200, 0, 1200, 768),
                     new Rect(-110, 702, 105, 66), 248, 150);
                 Check(edge.X <= -248 && edge.X >= -1200 && edge.Y + 150 <= 768, "Bottom/secondary monitor clamp");
-                Console.WriteLine("Panel tests passed: compact window, wrapping, cap, shrink, draft, missing key, history, dismiss, monitor placement.");
+                Console.WriteLine("Panel tests passed: compact layout, vector toolbar, dictation states, cancelled send, drafts, navigation and monitor placement.");
                 return 0;
             }
             catch (Exception ex)

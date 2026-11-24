@@ -67,10 +67,16 @@ try {
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry($personaName) -or
+            !$zip.GetEntry('deskpet/art/chillround/ChillRoundF.ttf') -or !$zip.GetEntry('deskpet/art/chillround/LICENSE.txt') -or
             $zip.GetEntry('local.key') -or $zip.GetEntry('deskpet/src/LocalOnly.cs')) { throw 'Incorrect Git archive contents.' }
     } finally { $zip.Dispose() }
     $checksums = Get-Content -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
-    foreach ($path in @($exePath,$zipPath)) {
+    $fontLicense = Join-Path $released 'ChillRound-LICENSE.txt'
+    $sourceLicense = [IO.File]::ReadAllText((Join-Path $pet 'art\chillround\LICENSE.txt'))
+    if ([IO.File]::ReadAllText($fontLicense).Replace("`r`n","`n") -cne $sourceLicense.Replace("`r`n","`n")) {
+        throw 'Released font license must match the distributed font.'
+    }
+    foreach ($path in @($exePath,$zipPath,$fontLicense)) {
         $expected = (Get-FileHash -LiteralPath $path).Hash + '  ' + [IO.Path]::GetFileName($path)
         if ($checksums -notcontains $expected) { throw ('Checksum mismatch: ' + $path) }
     }

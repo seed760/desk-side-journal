@@ -176,9 +176,11 @@ namespace ZhihuPet
             var stack = new StackPanel();
             var entry = new Grid();
             var hint = Paper.Text("说点什么…", 15, Paper.Soft);
-            hint.Margin = new Thickness(2, 2, 0, 0); hint.Opacity = .85; hint.IsHitTestVisible = false;
+            hint.FontFamily = Paper.Face;
+            hint.Margin = new Thickness(2, 2, 0, 0); hint.IsHitTestVisible = false;
             hint.VerticalAlignment = VerticalAlignment.Top;
             composer = MakeChatEditor();
+            composer.FontFamily = Paper.Face;
             composer.VerticalContentAlignment = VerticalAlignment.Top;
             composer.FontSize = 15; composer.BorderThickness = new Thickness(0);
             composer.Background = Brushes.Transparent; composer.Padding = new Thickness(0, 1, 0, 1);
@@ -191,24 +193,23 @@ namespace ZhihuPet
             miniStatus = Paper.Text("", 11, Paper.Soft);
             miniStatus.Margin = new Thickness(2, 3, 0, 1);
             stack.Children.Add(miniStatus);
-            var rail = new DockPanel { Margin = new Thickness(0, 5, 0, 0), LastChildFill = false };
-            var send = MiniTool(sending == null ? "\uE724" : "\uE71A", sending == null ? "发送" : "取消发送", delegate {
+            var rail = new Grid { Margin = new Thickness(0, 5, 0, 0) };
+            rail.ColumnDefinitions.Add(Paper.Col(true)); rail.ColumnDefinitions.Add(Paper.Col());
+            var tools = new StackPanel { Orientation = Orientation.Horizontal };
+            voiceButton = ChatTools.Button(listening ? ChatTools.StopVoice : ChatTools.Voice, ChatTools.Rose,
+                listening ? "停止听写" : "语音输入", ToggleListening);
+            voiceButton.IsEnabled = sending == null; tools.Children.Add(voiceButton);
+            tools.Children.Add(ChatTools.Button(ChatTools.History, ChatTools.Sky, "查看完整对话", delegate { ExpandMiniChat("chat"); }));
+            tools.Children.Add(ChatTools.Button(ChatTools.Settings, ChatTools.Mint, "连接与人设设置", delegate { ExpandMiniChat("settings"); }));
+            tools.Children.Add(ChatTools.Button(ChatTools.Tuck, ChatTools.Honey, "收起（Esc）", delegate { miniWindow.Hide(); }));
+            foreach (Button tool in tools.Children) tool.Margin = new Thickness(0, 0, 4, 0);
+            Paper.Put(rail, tools);
+            var send = ChatTools.Button(sending == null ? ChatTools.Send : ChatTools.StopSend, Paper.Blue,
+                sending == null ? "发送" : "取消发送", delegate {
                 if (sending == null) SendMessage(); else sending.Cancel();
-            }, true);
-            send.Margin = new Thickness(0);
-            DockPanel.SetDock(send, Dock.Right); rail.Children.Add(send);
-            voiceButton = MiniTool("\uE720", "语音输入", ToggleListening);
-            voiceButton.IsEnabled = sending == null; rail.Children.Add(voiceButton);
-            ShowVoiceButtonState();
-            var history = MiniTool("", "查看完整对话", delegate { ExpandMiniChat("chat"); });
-            history.Content = new System.Windows.Shapes.Path {
-                Data = Geometry.Parse("M11.5,2.5 H3 Q1.5,2.5 1.5,4 V8 Q1.5,9.5 3,9.5 H4 V12 L7.1,9.5 H11.5 Q13,9.5 13,8 V4 Q13,2.5 11.5,2.5 Z M7,11.5 H11 L14,14 V11.5 Q15,11.5 15,10.5 V6"),
-                Width = 15, Height = 14, Stretch = Stretch.Uniform, Stroke = Paper.Soft, StrokeThickness = 1.3,
-                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
-            };
-            rail.Children.Add(history);
-            rail.Children.Add(MiniTool("\uE713", "连接与人设设置", delegate { ExpandMiniChat("settings"); }));
-            rail.Children.Add(MiniTool("\uE711", "收起（Esc）", delegate { miniWindow.Hide(); }));
+            });
+            send.Width = 35;
+            Paper.Put(rail, send, 0, 1);
             stack.Children.Add(rail);
             var input = composer;
             Action syncText = delegate {
@@ -229,12 +230,13 @@ namespace ZhihuPet
         private void ShowVoiceButtonState()
         {
             if (voiceButton == null) return;
-            voiceButton.Content = miniMode ? (listening ? "\uE71A" : "\uE720") : (listening ? "停止" : "语音");
             if (miniMode)
             {
+                ((Image)voiceButton.Content).Source = listening ? ChatTools.StopVoice : ChatTools.Voice;
                 voiceButton.ToolTip = listening ? "停止听写" : "语音输入";
                 AutomationProperties.SetName(voiceButton, (string)voiceButton.ToolTip);
             }
+            else voiceButton.Content = listening ? "停止" : "语音";
         }
 
         private void UpdateMiniStatus()

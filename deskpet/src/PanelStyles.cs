@@ -13,7 +13,9 @@ namespace ZhihuPet
             Blue = ColorOf("#426CA0"), BlueTint = ColorOf("#E1EBF1"), Canvas = ColorOf("#EDF1E9"),
             Cream = ColorOf("#FFFDF5"), White = ColorOf("#FFFEF9"), Line = ColorOf("#CBD6CC"), Coral = ColorOf("#984833"),
             Peach = ColorOf("#F2DDD1"), Muted = ColorOf("#F0F3E9"), Green = ColorOf("#416B5D");
-        internal static readonly FontFamily Face = new FontFamily("YouYuan, 幼圆, Microsoft YaHei UI, Microsoft YaHei");
+        internal static readonly FontFamily Face = new FontFamily(
+            System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
+            "./fonts/#ChillRoundF, Microsoft YaHei UI, Microsoft YaHei, Segoe UI Emoji");
         internal static readonly FontFamily BodyFace = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI");
         internal static readonly DrawingBrush GridPaper = MakeGridPaper();
         private static DrawingBrush MakeGridPaper()

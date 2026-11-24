@@ -1,16 +1,18 @@
-# 知乎娘桌宠 v0.4.0
+# 知乎娘桌宠 v0.4.1
 
 Windows 桌面上的学习伙伴，抱着刘看山陪你聊天、记待办、计时专注、下三子棋，也会偶尔捎来一条知乎小知识。
 
+小聊天窗的输入文字、手记标题和按钮使用随程序分发的寒蝉全圆体，Windows 无需另装字体。完整聊天记录和设置说明使用微软雅黑。字体采用 SIL Open Font License 1.1。[寒蝉全圆体](https://github.com/Warren2060/ChillRound) · [字体许可证](art/chillround/LICENSE.txt)
+
 ## 启动与切换版本
 
-本机的 v0.4.0 从 `releases\v0.4.0\ZhihuDeskPet-v0.4.0.exe` 启动。从 Git 新检出项目时，在仓库根目录运行 `.\deskpet\build.ps1`，再打开脚本打印的 EXE。如果旧版还在运行，先右击 Windows 通知区域里的桌宠头像，点「退出桌宠」。打开设置后可从窗口标题确认版本。
+本机的 v0.4.1 从 `releases\v0.4.1\ZhihuDeskPet-v0.4.1.exe` 启动。从 Git 新检出项目时，在仓库根目录运行 `.\deskpet\build.ps1`，再打开脚本打印的 EXE。如果旧版还在运行，先右击 Windows 通知区域里的桌宠头像，点「退出桌宠」。打开设置后可从窗口标题确认版本。
 
-上一版保存在 `releases\v0.3.2\ZhihuDeskPet-v0.3.2.exe`。要回退，退出当前版本，再启动旧版。各版本各自带有源码压缩包和 SHA-256 校验清单。
+上一版保存在 `releases\v0.4.0\ZhihuDeskPet-v0.4.0.exe`。要回退，退出当前版本，再启动旧版。各版本各自带有源码压缩包和 SHA-256 校验清单。
 
 ## 桌面操作
 
-- 点人物身体打开小聊天窗。输入从一行自动长到五行，Enter 发送，Shift + Enter 换行，Esc 收起。点记录按钮可看完整回答。
+- 点人物身体打开小聊天窗。底部从左到右是语音听写、翻看聊天记录、打开设置和收起窗口。右侧纸飞机发送消息，等待回复时变成停止按钮，点它可以取消并取回草稿。输入从一行自动长到五行，Enter 发送，Shift + Enter 换行，Esc 收起。
 - 待办小窗显示前两项，可以勾选或快速添加，收起后再打开会保留这次未提交的输入。专注小窗可以开始、暂停和继续计时。点右上角 **↗** 打开手记对应页，待办和计时进度两处同步。按 Esc 收起小窗。
 - 天气小窗的 **↗** 打开天气详情，可在里面手动选城，再点 **↙** 回到小窗。展开和收回共用同一次查询结果。
 - 右击桌宠或托盘头像，点「打开桌边手记」可翻开 A「蓝格手帐」。右侧五枚书签分别打开聊天、待办、专注、三子棋和设置。
@@ -53,7 +55,7 @@ Windows 桌面上的学习伙伴，抱着刘看山陪你聊天、记待办、计
 Windows 上使用 .NET Framework 4.8、Windows PowerShell 和 Git。从仓库根目录运行以下命令。
 
 ```powershell
-.\deskpet\build.ps1          # 本地构建，输出 deskpet\dist\v0.4.0\ZhihuDeskPet.exe
+.\deskpet\build.ps1          # 本地构建，输出 deskpet\dist\v0.4.1\ZhihuDeskPet.exe
 .\deskpet\build.ps1 -Test    # 构建并运行回归测试
 git log --oneline --decorate -5
 git diff v0.2.0 v0.3.0 -- deskpet/src

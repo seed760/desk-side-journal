@@ -46,7 +46,9 @@ if ($Release) {
         $built = Join-Path $export ('deskpet\dist\' + $tag + '\ZhihuDeskPet.exe')
         $binary = Join-Path $package ('ZhihuDeskPet-' + $tag + '.exe')
         Copy-Item -LiteralPath $built -Destination $binary
-        $hashes = @($binary,$zip) | ForEach-Object {
+        $fontLicense = Join-Path $package 'ChillRound-LICENSE.txt'
+        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\chillround\LICENSE.txt') -Destination $fontLicense
+        $hashes = @($binary,$zip,$fontLicense) | ForEach-Object {
             (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($_)
         }
         [IO.File]::WriteAllLines((Join-Path $package 'SHA256SUMS.txt'),[string[]]$hashes)
@@ -79,26 +81,45 @@ $argsBase += @('/resource:' + (Join-Path $parent 'meishu\baojinwanou.gif') + ',p
 $argsBase += @('/resource:' + (Join-Path $project 'art\portrait.png') + ',pet.portrait')
 $argsBase += @('/resource:' + (Join-Path $project 'art\pet.ico') + ',pet.ico')
 $argsBase += @('/resource:' + $persona + ',pet.persona')
+$fontDir = Join-Path $project 'art\chillround'
+$fontPack = Join-Path $outDir 'fonts.g.resources'
+# WPF resolves pack://application:,,,/fonts/ in <assembly name>.g.resources.
+$fontWriter = New-Object System.Resources.ResourceWriter($fontPack)
+try {
+    $fontReader = [IO.File]::OpenRead((Join-Path $fontDir 'ChillRoundF.ttf'))
+    try {
+        $fontWriter.AddResource('fonts/chillroundf.ttf', $fontReader, $false)
+        $fontWriter.Generate()
+    } finally { $fontReader.Dispose() }
+} finally { $fontWriter.Dispose() }
+$argsBase += @('/resource:' + (Join-Path $fontDir 'LICENSE.txt') + ',ChillRound.LICENSE.txt')
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $project 'src') -Filter '*.cs' | ForEach-Object FullName)
 $exe = Join-Path $outDir 'ZhihuDeskPet.exe'
-& $compiler @argsBase '/target:winexe' '/main:ZhihuPet.AppEntry' ('/win32manifest:' + (Join-Path $project 'app.manifest')) ('/win32icon:' + (Join-Path $project 'art\pet.ico')) ('/out:' + $exe) @sources
+& $compiler @argsBase ('/resource:' + $fontPack + ',ZhihuDeskPet.g.resources') '/target:winexe' '/main:ZhihuPet.AppEntry' ('/win32manifest:' + (Join-Path $project 'app.manifest')) ('/win32icon:' + (Join-Path $project 'art\pet.ico')) ('/out:' + $exe) @sources
 if ($LASTEXITCODE -ne 0) { throw 'Desktop app build failed.' }
 Write-Output $exe
 if ($Test) {
-    $testDir = Join-Path ([IO.Path]::GetTempPath()) ('ZhihuDeskPet-tests-' + [Guid]::NewGuid().ToString('N'))
+    $testTempRoot = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
+    $testDir = Join-Path $testTempRoot ('ZhihuDeskPet-tests-' + [Guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $testDir
-    foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
-        $testExe = Join-Path $testDir ($suite.BaseName + '.exe')
-        $raw = [IO.File]::ReadAllText($suite.FullName)
-        $className = [regex]::Match($raw, '\bclass\s+(\w+Tests)\b').Groups[1].Value
-        $namespace = [regex]::Match($raw, '\bnamespace\s+([\w.]+)').Groups[1].Value
-        if ($namespace) { $className = $namespace + '.' + $className }
-        & $compiler @argsBase '/target:exe' ('/main:' + $className) ('/out:' + $testExe) @sources $suite.FullName
-        if ($LASTEXITCODE -ne 0) { throw ('Test build failed: ' + $suite.Name) }
-        & $testExe
-        if ($LASTEXITCODE -ne 0) { throw ('Test failed: ' + $suite.Name) }
-    }
-    foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.ps1')) {
-        & $suite.FullName
+    try {
+        foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
+            $testExe = Join-Path $testDir ($suite.BaseName + '.exe')
+            $raw = [IO.File]::ReadAllText($suite.FullName)
+            $className = [regex]::Match($raw, '\bclass\s+(\w+Tests)\b').Groups[1].Value
+            $namespace = [regex]::Match($raw, '\bnamespace\s+([\w.]+)').Groups[1].Value
+            if ($namespace) { $className = $namespace + '.' + $className }
+            & $compiler @argsBase ('/resource:' + $fontPack + ',' + $suite.BaseName + '.g.resources') '/target:exe' ('/main:' + $className) ('/out:' + $testExe) @sources $suite.FullName
+            if ($LASTEXITCODE -ne 0) { throw ('Test build failed: ' + $suite.Name) }
+            & $testExe
+            if ($LASTEXITCODE -ne 0) { throw ('Test failed: ' + $suite.Name) }
+        }
+        foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.ps1')) {
+            & $suite.FullName
+        }
+    } finally {
+        if ((Split-Path ([IO.Path]::GetFullPath($testDir))) -eq $testTempRoot -and (Test-Path -LiteralPath $testDir)) {
+            Remove-Item -LiteralPath $testDir -Recurse -Force
+        }
     }
 }

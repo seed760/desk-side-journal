@@ -7,3 +7,6 @@
 *.png binary
 *.gif binary
 *.ico binary
+*.ttf binary
+# Keep the upstream font license byte-for-byte, including its original spacing.
+deskpet/art/chillround/LICENSE.txt -text -whitespace
