@@ -146,7 +146,7 @@ internal static class ServiceTests
             WithCreateDenied(alternate, delegate {
                 Expect<IOException>(() => restarted.SaveProfile(null, "不能保存", api.Url, "local", "", true));
             });
-            Check(File.ReadAllBytes(current).SequenceEqual(committed) && restarted.Profiles.Count == 3 &&
+            Check(File.ReadAllBytes(current).SequenceEqual(committed) && restarted.Profiles.Count == 4 &&
                 restarted.ActiveProfile.Name == "DeepSeek", "failed save cannot partially create or activate a profile");
         }
 
@@ -176,7 +176,7 @@ internal static class ServiceTests
     {
         var service = new CompanionService("角色甲的提示词", dir);
         string first = service.ActivePersona.Id;
-        Check(service.ActiveProfile.Model == "zhida-fast-1p5" && !service.ActiveProfile.HasKey, "Zhihu preset");
+        Check(service.ActiveProfile.Model == "deepseek-flash" && !service.ActiveProfile.HasKey, "DeepSeek preset");
         Expect<InvalidOperationException>(() => service.SendAsync("测试", CancellationToken.None).GetAwaiter().GetResult());
         Expect<ArgumentException>(() => service.SaveProfile(null, "不安全地址", "http://example.com/v1", "x", ""));
         Expect<ArgumentException>(() => service.SaveProfile(null, "含凭据地址", "https://user@example.com/v1", "x", ""));
@@ -248,7 +248,7 @@ internal static class ServiceTests
             Check(service.History.Count == 2, "clear targets only selected persona");
             service.DeletePersona(first);
             service.DeleteProfile(profile);
-            Check(service.ActiveProfile.Name == "知乎直答" && service.Personas.Count == 1, "delete and fallback");
+            Check(service.ActiveProfile.Name == CompanionService.DeepSeekName && service.Personas.Count == 1, "delete and fallback");
             Expect<InvalidOperationException>(() => service.DeletePersona(second));
             File.WriteAllText(file, "{invalid-json");
             Expect<InvalidDataException>(() => new CompanionService("default", dir));

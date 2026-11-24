@@ -15,6 +15,7 @@ Thumbs.db
 Desktop.ini
 
 # Local credentials and runtime data, if copied into the workspace
+/data/
 .env
 .env.*
 !.env.example

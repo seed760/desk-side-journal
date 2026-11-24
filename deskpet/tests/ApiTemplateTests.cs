@@ -32,6 +32,19 @@ internal static class ApiTemplateTests
         if (!ok) throw new InvalidOperationException(detail);
     }
 
+    private static void SelectProfile(FrameworkElement root, string id)
+    {
+        var picker = Controls<ComboBox>(root).Single(c => AutomationProperties.GetName(c) == "接口配置");
+        picker.SelectedItem = picker.Items.OfType<ComboBoxItem>().Single(i => Object.Equals(i.Tag, id));
+        root.UpdateLayout();
+    }
+
+    private static bool VisibleMessage(FrameworkElement root, params string[] fragments)
+    {
+        return Controls<TextBlock>(root).Any(t => t.Visibility == Visibility.Visible &&
+            fragments.All(f => t.Text.Contains(f)));
+    }
+
     [STAThread]
     public static void Main()
     {
@@ -41,33 +54,66 @@ internal static class ApiTemplateTests
         {
             var service = new CompanionService("初始人设测试", dir);
             string original = service.ActiveProfile.Id;
-            service.SaveProfile(original, "我的直答", service.ActiveProfile.BaseUrl, service.ActiveProfile.Model, "dummy-origin-key");
+            var zhihu = service.Profiles.Single(p => p.BaseUrl == "https://developer.zhihu.com/v1");
+            service.SaveProfile(zhihu.Id, "我的直答", zhihu.BaseUrl, zhihu.Model, "dummy-zhihu-key");
             panel = new DeskPanel(service);
             panel.Navigate("settings");
             var root = (FrameworkElement)panel.Content;
             root.Measure(new Size(700, 680)); root.Arrange(new Rect(0, 0, 700, 680)); root.UpdateLayout();
+            Check(Controls<TextBox>(root).Any(t => t.Text == CompanionService.DeepSeekBaseUrl) &&
+                VisibleMessage(root, "DeepSeek", "API Key", "api.deepseek.com") &&
+                VisibleMessage(root, service.ChatDataDirectory), "first open is the active DeepSeek profile and shows the real data path");
+            Press(root, "试聊一句");
+            Check(VisibleMessage(root, "请填写", "API Key") && service.History.Count == 0 && !service.ActiveProfile.HasKey,
+                "probe does not reuse a saved key from Zhihu");
+
+            SelectProfile(root, zhihu.Id);
+            Check(VisibleMessage(root, "知乎直答", "Access Secret", "developer.zhihu.com", "已保存"), "Zhihu labels its own stored key");
+            Controls<TextBox>(root).Single(t => t.Text == zhihu.Model).Text = CompanionService.DeepSeekModel;
+            var zhihuKey = Controls<PasswordBox>(root).Single();
+            zhihuKey.Password = "dummy-typed-for-wrong-provider";
+            Press(root, "试聊一句");
+            Check(VisibleMessage(root, "developer.zhihu.com", "DeepSeek", "接口配置"),
+                "the screenshot's mismatched probe returns the provider-switch instruction immediately");
+            Press(root, "保存并使用");
+            Check(VisibleMessage(root, "developer.zhihu.com", "DeepSeek", "接口配置") &&
+                service.Profiles.Single(p => p.Id == zhihu.Id).Model == zhihu.Model && service.ActiveProfile.Id == original,
+                "reject mismatched save without editing the stored profile");
+            Controls<TextBox>(root).Single(t => t.Text == zhihu.BaseUrl).Text = "https://gateway.example/v1";
+            Check(zhihuKey.Password.Length == 0 && VisibleMessage(root, "gateway.example", "请填写新服务的密钥"),
+                "manual host change clears draft credentials and never advertises an old key at the new host");
+
+            SelectProfile(root, original);
+            Controls<PasswordBox>(root).Single().Password = "dummy-local-test";
+            Press(root, "保存并使用");
+            Check(service.ActiveProfile.Id == original && service.ActiveProfile.HasKey &&
+                VisibleMessage(root, "下一条消息", "api.deepseek.com"), "can save the default DeepSeek profile without adding one");
             Press(root, "＋ 新建");
-            var preset = Controls<ComboBox>(root).Single(c => c.Items.Contains("DeepSeek 官方"));
-            preset.SelectedItem = "DeepSeek 官方";
-            var fields = Controls<TextBox>(root).ToList();
-            Check(fields.Any(t => t.Text == "https://api.deepseek.com") && fields.Any(t => t.Text == "deepseek-flash"), "official template values");
+            var preset = Controls<ComboBox>(root).Single(c => c.Items.Contains(CompanionService.DeepSeekName));
+            Check(Object.Equals(preset.SelectedItem, CompanionService.DeepSeekName) &&
+                Controls<TextBox>(root).Any(t => t.Text == CompanionService.DeepSeekModel), "new DeepSeek template");
             var key = Controls<PasswordBox>(root).Single();
             Check(key.Password.Length == 0, "new provider must not inherit the original secret");
-            Press(root, "试聊一句");
-            Check(Controls<TextBlock>(root).Any(t => t.Text.Contains("请填写当前接口的 API Key")) &&
-                service.ActiveProfile.Id == original && service.History.Count == 0, "probe reports missing credential in place");
-            key.Password = "dummy-local-test";
+            key.Password = "dummy-draft";
             preset.SelectedItem = "自定义兼容接口";
             Check(key.Password.Length == 0, "changing destination should clear the drafted secret");
-            preset.SelectedItem = "DeepSeek 官方";
-            fields.Single(t => t.Text == "deepseek-flash").Text = "my-account-model";
+            foreach (var field in Controls<TextBox>(root))
+            {
+                var label = (TextBlock)AutomationProperties.GetLabeledBy(field);
+                if (label.Text == "配置名称") field.Text = "我的兼容服务";
+                if (label.Text == "服务地址（Base URL）") field.Text = "https://gateway.example/v1";
+                if (label.Text == "模型名称") field.Text = CompanionService.DeepSeekModel;
+            }
+            Check(VisibleMessage(root, "自定义兼容服务", "gateway.example"), "custom endpoint remains explicit and editable");
             key.Password = "dummy-new-key";
             Press(root, "保存并使用");
             var restarted = new CompanionService("changed test", dir);
-            Check(restarted.ActiveProfile.Name == "DeepSeek" && restarted.ActiveProfile.HasKey &&
-                restarted.ActiveProfile.Model == "my-account-model", "saved editable provider");
-            Check(restarted.Profiles.Count == 2 && restarted.Profiles.Any(p => p.Id == original && p.HasKey), "existing provider survives");
-            Console.WriteLine("API template tests passed: editable DeepSeek template, key isolation, custom settings and restart.");
+            Check(restarted.ActiveProfile.Name == "我的兼容服务" && restarted.ActiveProfile.HasKey &&
+                restarted.ActiveProfile.Model == CompanionService.DeepSeekModel && restarted.ActiveProfile.BaseUrl == "https://gateway.example/v1",
+                "custom provider persists on restart");
+            Check(restarted.Profiles.Count == 3 && restarted.Profiles.Any(p => p.Id == original && p.HasKey) &&
+                restarted.Profiles.Any(p => p.Id == zhihu.Id && p.HasKey), "credentials remain isolated per profile");
+            Console.WriteLine("API template tests passed: active DeepSeek on open, mismatch on probe/save, isolated keys and custom gateway restart.");
         }
         finally
         {

@@ -69,6 +69,18 @@ namespace ZhihuPet
         {
             var b = Paper.Button("删除", delete); b.Foreground = Paper.Coral; return b;
         }
+        private static Uri FormEndpoint(string address)
+        {
+            Uri uri;
+            return Uri.TryCreate(address == null ? null : address.Trim(), UriKind.Absolute, out uri) &&
+                (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp) ? uri : null;
+        }
+        private static string ProviderDescription(Uri endpoint)
+        {
+            if (endpoint.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase)) return CompanionService.DeepSeekName;
+            if (endpoint.Host.Equals("developer.zhihu.com", StringComparison.OrdinalIgnoreCase)) return "知乎直答";
+            return "自定义兼容服务";
+        }
         private void BuildApiSettings(StackPanel form)
         {
             var entries = service.Profiles; var active = service.ActiveProfile;
@@ -88,7 +100,7 @@ namespace ZhihuPet
             {
                 templates = Paper.Choice();
                 templates.Items.Add("自定义兼容接口");
-                templates.Items.Add("DeepSeek 官方");
+                templates.Items.Add(CompanionService.DeepSeekName);
                 templates.Items.Add("知乎直答");
                 templates.SelectedIndex = newApiTemplate;
                 Paper.Labelled(form, "从模板填写", templates);
@@ -99,20 +111,44 @@ namespace ZhihuPet
             bool hasKey = pick != null && pick.HasKey;
             var key = new PasswordBox { PasswordChar = '●', FontSize = 14, FontFamily = Paper.Face, MaxLength = 4096,
                 Padding = new Thickness(8, 6, 8, 6), Background = Paper.White, Foreground = Paper.Ink, BorderBrush = Paper.Line, BorderThickness = new Thickness(1) };
-            Paper.Labelled(form, hasKey ? "API Key（已保存，留空保留）" : "API Key（知乎直答使用 Access Secret）", key);
+            var keyCaption = Paper.Text("", 12, Paper.Soft, true);
+            keyCaption.Margin = new Thickness(0, 12, 0, 5);
+            System.Windows.Automation.AutomationProperties.SetLabeledBy(key, keyCaption);
+            form.Children.Add(keyCaption); form.Children.Add(key);
+            Uri originalEndpoint = pick == null ? null : FormEndpoint(pick.BaseUrl);
+            Uri destination = FormEndpoint(endpoint.Text);
+            Action updateDestination = delegate
+            {
+                var updated = FormEndpoint(endpoint.Text);
+                if (destination == null || updated == null ||
+                    Uri.Compare(destination, updated, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped,
+                        StringComparison.OrdinalIgnoreCase) != 0) key.Clear();
+                destination = updated;
+                if (destination == null) { keyCaption.Text = "API Key（请先填写服务地址）"; return; }
+                string credential = destination.Host.Equals("developer.zhihu.com", StringComparison.OrdinalIgnoreCase) ?
+                    "Access Secret" : "API Key";
+                keyCaption.Text = ProviderDescription(destination) + " " + credential + "（" + destination.Authority;
+                if (hasKey)
+                    keyCaption.Text += Uri.Compare(originalEndpoint, destination, UriComponents.SchemeAndServer,
+                        UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) == 0 ?
+                        "，已保存，留空保留" : "，请填写新服务的密钥";
+                keyCaption.Text += "）";
+            };
+            endpoint.TextChanged += delegate { updateDestination(); };
             if (templates != null)
             {
                 Action fillTemplate = delegate {
                     newApiTemplate = templates.SelectedIndex;
-                    name.Text = newApiTemplate == 1 ? "DeepSeek" : newApiTemplate == 2 ? "知乎直答" : "";
-                    endpoint.Text = newApiTemplate == 1 ? "https://api.deepseek.com" :
+                    name.Text = newApiTemplate == 1 ? CompanionService.DeepSeekName : newApiTemplate == 2 ? "知乎直答" : "";
+                    endpoint.Text = newApiTemplate == 1 ? CompanionService.DeepSeekBaseUrl :
                         newApiTemplate == 2 ? "https://developer.zhihu.com/v1" : "";
-                    model.Text = newApiTemplate == 1 ? "deepseek-flash" : newApiTemplate == 2 ? "zhida-fast-1p5" : "";
+                    model.Text = newApiTemplate == 1 ? CompanionService.DeepSeekModel : newApiTemplate == 2 ? "zhida-fast-1p5" : "";
                     key.Clear();
                 };
                 fillTemplate();
                 templates.SelectionChanged += delegate { fillTemplate(); };
             }
+            updateDestination();
             var forget = new CheckBox { Content = "清除已保存的密钥", Foreground = Paper.Soft, FontSize = 12, Margin = new Thickness(0, 7, 0, 0),
                 Visibility = hasKey ? Visibility.Visible : Visibility.Collapsed };
             forget.Checked += delegate { key.Clear(); key.IsEnabled = false; }; forget.Unchecked += delegate { key.IsEnabled = true; };
@@ -122,7 +158,7 @@ namespace ZhihuPet
                 SettingAction(delegate {
                     selectedApi = service.SaveProfile(pick == null ? null : pick.Id, name.Text, endpoint.Text, model.Text, inputKey(), true);
                     newApi = false;
-                }, "接口配置已保存，下一条消息将使用它。");
+                }, "接口配置已保存，下一条消息将发往 " + (destination == null ? "" : destination.Authority) + "。");
             }, true);
             var probeStatus = Paper.Text("", 12, Paper.Soft);
             probeStatus.Visibility = Visibility.Collapsed;
@@ -130,14 +166,15 @@ namespace ZhihuPet
             probe = Paper.Button("试聊一句", async delegate {
                 probe.IsEnabled = false;
                 string testedModel = model.Text.Trim();
-                probeStatus.Text = "正在等待 " + testedModel + " 回复…";
+                string testedHost = destination == null ? "" : destination.Authority;
+                probeStatus.Text = "正在等待 " + testedModel + "（" + testedHost + "）回复…";
                 probeStatus.Foreground = Paper.Soft;
                 probeStatus.Visibility = Visibility.Visible;
                 try
                 {
                     string reply = await service.TestConnectionAsync(pick == null ? null : pick.Id, endpoint.Text,
                         testedModel, inputKey(), CancellationToken.None);
-                    probeStatus.Text = testedModel + " 已回复：" + (reply.Length > 80 ? reply.Substring(0, 80) + "…" : reply);
+                    probeStatus.Text = testedHost + " · " + testedModel + " 已回复：" + (reply.Length > 80 ? reply.Substring(0, 80) + "…" : reply);
                     probeStatus.Foreground = Paper.Green;
                 }
                 catch (Exception ex)
@@ -156,8 +193,7 @@ namespace ZhihuPet
                 }));
             row.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(row);
             probeStatus.Margin = new Thickness(0, 7, 0, 0); form.Children.Add(probeStatus);
-            var location = Paper.Text((service.UsingRecoveryDirectory ? "原目录拒绝写入，接口与聊天记录已保存在备用目录：" :
-                "接口与聊天记录保存在：") + service.ChatDataDirectory, 11, Paper.Soft);
+            var location = Paper.Text("接口与聊天记录保存目录：" + service.ChatDataDirectory, 11, Paper.Soft);
             location.Margin = new Thickness(0, 9, 0, 0); form.Children.Add(location);
         }
         private void BuildPersonaSettings(StackPanel form)

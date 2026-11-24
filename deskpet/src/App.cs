@@ -74,7 +74,14 @@ namespace ZhihuPet
                     try
                     {
                         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                        var service = new CompanionService(Art.ReadPersona());
+                        string data = ProjectStorage.PrepareDefault((target, skipped) =>
+                            MessageBox.Show("以下旧版文件无法读取或格式异常：\n" + String.Join("\n", skipped) +
+                                "\n\n可读取的数据已复制到 " + target + "。\n是否跳过上述文件，使用项目目录中的数据继续？" +
+                                "\n选择「是」后，新聊天保存在项目目录，旧版原件保留，两边独立。" +
+                                "\n选择「否」将退出，修复旧文件后可再次启动导入。", "知乎娘 · 导入旧数据",
+                                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
+                        if (data == null) return;
+                        var service = new CompanionService(Art.ReadPersona(), data);
                         var panel = new DeskPanel(service);
                         var pet = new PetWindow(panel, service.DataDirectory);
                         app.MainWindow = pet;
@@ -92,7 +99,7 @@ namespace ZhihuPet
                     }
                     catch (Exception ex)
                     {
-                        MessageBox.Show("桌宠启动遇到问题。\n" + ex.GetBaseException().Message,
+                        MessageBox.Show("桌宠启动遇到问题。\n" + ex.Message,
                             "知乎娘", MessageBoxButton.OK, MessageBoxImage.Error);
                     }
                     finally

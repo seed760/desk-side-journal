@@ -68,6 +68,7 @@ namespace ZhihuPet
         public string ApiId { get; set; }
         public string PersonaId { get; set; }
         public long ConversationRevision { get; set; }
+        public bool DeepSeekDefaultsApplied { get; set; }
         public List<StoredApi> Apis { get; set; }
         public List<StoredPersona> Characters { get; set; }
 
@@ -88,6 +89,9 @@ namespace ZhihuPet
 
     public sealed class CompanionService
     {
+        internal const string DeepSeekBaseUrl = "https://api.deepseek.com";
+        internal const string DeepSeekModel = "deepseek-flash";
+        internal const string DeepSeekName = "DeepSeek 官方";
         private const int MaxLocalMessages = 160;
         private const int MaxLocalCharacters = 100000;
         internal const int MaxContextRounds = 12;
@@ -105,10 +109,7 @@ namespace ZhihuPet
         public bool UsingRecoveryDirectory { get { return !String.Equals(DataDirectory, ChatDataDirectory, StringComparison.OrdinalIgnoreCase); } }
 
         public CompanionService(string defaultPersonaMarkdown, string dataDirectory = null)
-            : this(defaultPersonaMarkdown, dataDirectory ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZhihuDeskPet"),
-                dataDirectory == null ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "ZhihuDeskPet-Recovery") : null) { }
+            : this(defaultPersonaMarkdown, dataDirectory ?? ProjectStorage.PrepareDefault(), null) { }
 
         internal CompanionService(string defaultPersonaMarkdown, string dataDirectory, string recoveryDirectory)
         {
@@ -134,6 +135,7 @@ namespace ZhihuPet
             name = Required(name, "接口名称", 64);
             model = Required(model, "模型名", 160);
             Uri endpoint = ParseEndpoint(baseUrl);
+            CheckProviderModel(endpoint, model);
             return Access(s => {
                 StoredApi api;
                 if (id == null)
@@ -243,6 +245,7 @@ namespace ZhihuPet
                 StoredApi api = atStart.Api(atStart.ApiId);
                 StoredPersona persona = atStart.Character(atStart.PersonaId);
                 Uri endpoint = CompletionEndpoint(api.BaseUrl);
+                CheckProviderModel(endpoint, api.Model);
                 string key = UnprotectKey(api.ProtectedKey);
                 string answer = await RequestReply(endpoint, api.Model, key,
                     Context(persona, userText), cancellation).ConfigureAwait(false);
@@ -272,6 +275,7 @@ namespace ZhihuPet
         {
             Uri endpoint = CompletionEndpoint(baseUrl);
             model = Required(model, "模型名", 160);
+            CheckProviderModel(endpoint, model);
             string key = inputKey == null ? null : NormalizeKey(inputKey);
             if (id != null && inputKey == null)
             {
@@ -347,7 +351,11 @@ namespace ZhihuPet
             List<Dictionary<string,string>> messages, CancellationToken cancellation)
         {
             if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
-                throw new InvalidOperationException("请填写当前接口的 API Key。知乎直答使用 Access Secret。");
+            {
+                string hint = endpoint.Host.Equals("developer.zhihu.com", StringComparison.OrdinalIgnoreCase)
+                    ? "知乎直答使用 Access Secret。" : "当前服务：" + endpoint.Host + "。";
+                throw new InvalidOperationException("请填写当前接口的 API Key。" + hint);
+            }
             string json = Serializer().Serialize(new { model = model, messages = messages, stream = false });
             using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))
             {
@@ -360,7 +368,7 @@ namespace ZhihuPet
                 {
                     using (HttpResponseMessage response = await Client.SendAsync(request, cancellation).ConfigureAwait(false))
                     {
-                        if (!response.IsSuccessStatusCode) throw StatusError((int)response.StatusCode);
+                        if (!response.IsSuccessStatusCode) throw StatusError(endpoint, (int)response.StatusCode);
                         string text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                         return ReadAnswer(text);
                     }
@@ -404,7 +412,7 @@ namespace ZhihuPet
             return answer.Trim();
         }
 
-        private static Exception StatusError(int status)
+        private static Exception StatusError(Uri endpoint, int status)
         {
             string advice;
             switch (status)
@@ -416,7 +424,21 @@ namespace ZhihuPet
                 case 429: advice = "请求频率或额度已达上限，请稍后重试或切换接口。"; break;
                 default: advice = "请稍后重试，或到设置中检查接口。"; break;
             }
-            return new InvalidOperationException("模型服务返回 HTTP " + status.ToString(CultureInfo.InvariantCulture) + "。" + advice);
+            return new InvalidOperationException(endpoint.Host + " 返回 HTTP " + status.ToString(CultureInfo.InvariantCulture) + "。" + advice);
+        }
+
+        private static bool IsDeepSeekModel(string model)
+        {
+            return model != null && model.StartsWith("deepseek-", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void CheckProviderModel(Uri endpoint, string model)
+        {
+            if (endpoint.Host.Equals("developer.zhihu.com", StringComparison.OrdinalIgnoreCase) && IsDeepSeekModel(model))
+                throw new ArgumentException("当前地址 developer.zhihu.com 属于知乎直答，所填的是 DeepSeek 模型。请在「接口配置」选择「DeepSeek 官方」，再填写 DeepSeek 的 API Key。");
+            if (endpoint.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase)
+                && model != null && model.StartsWith("zhida-", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("当前地址 api.deepseek.com 属于 DeepSeek，所填的是知乎直答模型。请填写 DeepSeek 模型名，或在「接口配置」选择「知乎直答」。");
         }
 
         private static Uri ParseEndpoint(string address)
@@ -510,9 +532,11 @@ namespace ZhihuPet
                     }
                     bool exists = state != null;
                     if (!exists) state = InitialState();
+                    bool upgraded = !state.DeepSeekDefaultsApplied;
+                    if (upgraded) UpgradeProviderDefaults(state);
                     ChatDataDirectory = Path.GetDirectoryName(statePath);
                     T result = action(state);
-                    if (persist || !exists) SaveState(statePath, state);
+                    if (persist || !exists || upgraded) SaveState(statePath, state);
                     return result;
                 }
                 finally { mutex.ReleaseMutex(); }
@@ -522,15 +546,52 @@ namespace ZhihuPet
         private CompanionState InitialState()
         {
             return new CompanionState {
-                Version = 1, ApiId = "zhihu", PersonaId = "default",
-                Apis = new List<StoredApi> { new StoredApi { Id = "zhihu", Name = "知乎直答",
+                Version = 1, ApiId = "deepseek", PersonaId = "default", DeepSeekDefaultsApplied = true,
+                Apis = new List<StoredApi> { NewDeepSeek("deepseek"), new StoredApi { Id = "zhihu", Name = "知乎直答",
                     BaseUrl = "https://developer.zhihu.com/v1", Model = "zhida-fast-1p5" } },
                 Characters = new List<StoredPersona> { new StoredPersona { Id = "default", Name = "知乎娘",
                     Prompt = defaultPersona, Turns = new List<ChatEntry>() } }
             };
         }
 
-        private CompanionState ReadState(string statePath)
+        private static StoredApi NewDeepSeek(string id)
+        {
+            return new StoredApi { Id = id, Name = DeepSeekName, BaseUrl = DeepSeekBaseUrl, Model = DeepSeekModel };
+        }
+
+        private static bool HasOfficialHost(StoredApi api, string host)
+        {
+            Uri uri;
+            return Uri.TryCreate(api.BaseUrl, UriKind.Absolute, out uri) && uri.IsDefaultPort
+                && uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0
+                && uri.Host.Equals(host, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void UpgradeProviderDefaults(CompanionState state)
+        {
+            var active = state.Api(state.ApiId);
+            bool legacyDefault = active.Id == "zhihu" && HasOfficialHost(active, "developer.zhihu.com")
+                && (active.Name == "知乎直答" || IsDeepSeekModel(active.Model));
+            // Reuse the user's real DeepSeek account including its encrypted key and chosen model.
+            var deepSeek = state.Apis.Where(a => HasOfficialHost(a, "api.deepseek.com") && IsDeepSeekModel(a.Model))
+                .OrderByDescending(a => !String.IsNullOrEmpty(a.ProtectedKey)).FirstOrDefault();
+            if (deepSeek == null && state.Apis.Count < 24)
+            {
+                string id = state.Apis.Any(a => a.Id == "deepseek") ? Guid.NewGuid().ToString("N") : "deepseek";
+                deepSeek = NewDeepSeek(id);
+                state.Apis.Add(deepSeek);
+            }
+            if (legacyDefault && deepSeek != null)
+            {
+                state.ApiId = deepSeek.Id;
+                state.ConversationRevision++;
+            }
+            if (active.Id == "zhihu" && active.Name == "知乎直答" && HasOfficialHost(active, "api.deepseek.com") && IsDeepSeekModel(active.Model))
+                active.Name = DeepSeekName;
+            state.DeepSeekDefaultsApplied = true;
+        }
+
+        internal static CompanionState ReadState(string statePath)
         {
             string json;
             try { json = File.ReadAllText(statePath, Encoding.UTF8); }
@@ -579,7 +640,7 @@ namespace ZhihuPet
         {
             string dirs = Path.GetDirectoryName(path);
             if (alternate != null) dirs += "、" + Path.GetDirectoryName(alternate);
-            return new IOException("接口与聊天记录未能保存。请检查可用空间，并在以下文件夹的「属性 → 安全」中允许当前用户修改文件：" + dirs, cause);
+            return new IOException("接口与聊天记录未能保存。请检查数据目录的剩余空间和写入权限：" + dirs, cause);
         }
 
         // File.Replace also merges metadata and ACLs, which some locations do not support.

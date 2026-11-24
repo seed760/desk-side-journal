@@ -94,8 +94,7 @@ namespace ZhihuPet
         {
             this.http = http;
             this.deviceLocation = deviceLocation;
-            cacheFile = Path.Combine(dataDirectory ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZhihuDeskPet"), "weather.json");
+            cacheFile = Path.Combine(dataDirectory ?? ProjectStorage.PrepareDefault(), "weather.json");
             Title = "知乎娘 · 查天气";
             Width = 420; MinWidth = 340; Height = 375; MinHeight = 305;
             FontFamily = Paper.Face; Background = Paper.Canvas; UseLayoutRounding = true;

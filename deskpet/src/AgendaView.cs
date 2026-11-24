@@ -35,7 +35,7 @@ namespace ZhihuPet
         internal AgendaStore(string dataDirectory)
         {
             directory = string.IsNullOrWhiteSpace(dataDirectory)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZhihuDeskPet")
+                ? ProjectStorage.PrepareDefault()
                 : Path.GetFullPath(dataDirectory);
             path = Path.Combine(directory, "agenda.json");
         }

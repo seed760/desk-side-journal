@@ -1,0 +1,148 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace ZhihuPet
+{
+    internal static class ProjectStorage
+    {
+        private const string ImportMarker = ".imported-v0.3.0";
+        private static readonly string[] PrimaryFiles = { "agenda.json", "desktop.json", "focus.xml", "weather.json" };
+
+        internal static string PrepareDefault(Func<string, string[], bool> confirmSkip = null)
+        {
+            return Prepare(AppDomain.CurrentDomain.BaseDirectory,
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), confirmSkip);
+        }
+
+        internal static string Prepare(string executableDirectory, string legacyParent, Func<string, string[], bool> confirmSkip = null)
+        {
+            string target = DataPath(executableDirectory);
+            string primary = Path.Combine(legacyParent, "ZhihuDeskPet");
+            string recovery = Path.Combine(legacyParent, "ZhihuDeskPet-Recovery");
+            var unavailable = new List<string>();
+            try
+            {
+                Directory.CreateDirectory(target);
+                string marker = Path.Combine(target, ImportMarker);
+                if (File.Exists(marker)) return target;
+
+                // Reserve a writable marker before prompting about old files. It is
+                // published only after import succeeds or the user accepts the list.
+                string pending = marker + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                using (File.Open(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                try
+                {
+                    ImportFile(unavailable, target, "companion.json", recovery, primary);
+                    foreach (string name in PrimaryFiles) ImportFile(unavailable, target, name, primary);
+                    ImportFile(unavailable, target, "zhihu-knowledge.json", recovery, primary);
+                    if (unavailable.Count != 0)
+                    {
+                        if (confirmSkip == null)
+                            throw new InvalidDataException("旧数据未能导入：" + String.Join("、", unavailable) + "\n项目数据目录：" + target);
+                        if (!confirmSkip(target, unavailable.ToArray())) return null;
+                    }
+                    MoveIfMissing(pending, marker);
+                }
+                finally { DeleteTemporary(pending); }
+
+                return target;
+            }
+            catch (UnauthorizedAccessException ex) { throw ImportError(target, ex); }
+            catch (IOException ex) { throw ImportError(target, ex); }
+        }
+
+        private static IOException ImportError(string target, Exception cause)
+        {
+            return new IOException("桌宠无法准备项目数据目录。请检查这个目录的写入权限和可用空间，然后重新启动。"
+                + "\n项目数据目录：" + target + "\n" + cause.Message, cause);
+        }
+
+        internal static string DataPath(string executableDirectory)
+        {
+            var location = new DirectoryInfo(executableDirectory);
+            var output = location;
+            Version parsed;
+            bool versioned = location.Name.StartsWith("v", StringComparison.OrdinalIgnoreCase) &&
+                Version.TryParse(location.Name.Substring(1), out parsed);
+            if (versioned && location.Parent != null) output = location.Parent;
+
+            DirectoryInfo candidate = null;
+            if (versioned && String.Equals(output.Name, "releases", StringComparison.OrdinalIgnoreCase))
+                candidate = output.Parent;
+            else if (output.Parent != null && String.Equals(output.Name, "dist", StringComparison.OrdinalIgnoreCase)
+                && String.Equals(output.Parent.Name, "deskpet", StringComparison.OrdinalIgnoreCase))
+                candidate = output.Parent.Parent;
+            if (candidate != null && File.Exists(Path.Combine(candidate.FullName, "deskpet", "app.manifest")))
+                return Path.Combine(candidate.FullName, "data");
+            return Path.Combine(location.FullName, "data");
+        }
+
+        private static void ImportFile(List<string> unavailable, string target, string name, params string[] sourceDirectories)
+        {
+            string destination = Path.Combine(target, name);
+            if (File.Exists(destination)) return;
+            foreach (string directory in sourceDirectories)
+            {
+                string source = Path.Combine(directory, name);
+                FileStream input;
+                try { input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read); }
+                catch (FileNotFoundException) { continue; }
+                catch (DirectoryNotFoundException) { continue; }
+                catch (UnauthorizedAccessException) { unavailable.Add(source); return; }
+                catch (IOException) { unavailable.Add(source); return; }
+                using (input)
+                {
+                    if (!CopyToProject(input, destination, name == "companion.json")) unavailable.Add(source);
+                }
+                // A present but unreadable recovery file is authoritative in v0.3.0.
+                return;
+            }
+        }
+
+        private static bool CopyToProject(FileStream input, string destination, bool validateChat)
+        {
+            string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    // Separate source read failures (may be skipped explicitly) from
+                    // destination write and flush failures (must fail the migration).
+                    var buffer = new byte[81920];
+                    while (true)
+                    {
+                        int count;
+                        try { count = input.Read(buffer, 0, buffer.Length); }
+                        catch (IOException) { return false; }
+                        catch (UnauthorizedAccessException) { return false; }
+                        if (count == 0) break;
+                        output.Write(buffer, 0, count);
+                    }
+                    output.Flush(true);
+                }
+                if (validateChat)
+                {
+                    try { CompanionService.ReadState(temporary); }
+                    catch (InvalidDataException) { return false; }
+                }
+                MoveIfMissing(temporary, destination);
+                return true;
+            }
+            finally { DeleteTemporary(temporary); }
+        }
+
+        private static void MoveIfMissing(string source, string destination)
+        {
+            try { File.Move(source, destination); }
+            catch (IOException) { if (!File.Exists(destination)) throw; }
+        }
+
+        private static void DeleteTemporary(string path)
+        {
+            try { File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+}
