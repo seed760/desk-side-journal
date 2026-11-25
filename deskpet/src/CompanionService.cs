@@ -35,6 +35,7 @@ namespace ZhihuPet
     {
         public string Role { get; set; }
         public string Content { get; set; }
+        public DateTime? SentAtUtc { get; set; }
         public List<ChatSource> Sources { get; set; }
         public bool ExcludeFromContext { get; set; }
         public List<string> MemoryIds { get; set; }
@@ -268,7 +269,12 @@ namespace ZhihuPet
             }, true);
         }
 
-        public async Task<string> SendAsync(string message, CancellationToken cancellation)
+        public Task<string> SendAsync(string message, CancellationToken cancellation)
+        {
+            return SendAsync(message, cancellation, DateTime.UtcNow);
+        }
+
+        internal async Task<string> SendAsync(string message, CancellationToken cancellation, DateTime sentAtUtc)
         {
             string userText = Required(message, "消息", 4000);
             if (!await sendGate.WaitAsync(0, cancellation).ConfigureAwait(false))
@@ -278,6 +284,7 @@ namespace ZhihuPet
                 CompanionState atStart = Access(s => s);
                 StoredApi api = atStart.Api(atStart.ApiId);
                 StoredPersona persona = atStart.Character(atStart.PersonaId);
+                var question = new ChatEntry { Role = "user", Content = userText, SentAtUtc = sentAtUtc.ToUniversalTime() };
                 var command = ChatMemoryCommand.Parse(userText);
                 if (command != null)
                 {
@@ -287,8 +294,8 @@ namespace ZhihuPet
                             throw new OperationCanceledException("会话已发生变化，请再试一次。");
                         var owner = s.Character(atStart.PersonaId);
                         string response = ApplyMemoryCommand(owner, command, Zhihu.ReadingScope);
-                        AppendTurns(owner, new ChatEntry { Role = "user", Content = userText, ExcludeFromContext = true },
-                            new ChatEntry { Role = "assistant", Content = response });
+                        question.ExcludeFromContext = true;
+                        AppendTurns(owner, question, new ChatEntry { Role = "assistant", Content = response });
                         s.ConversationRevision++;
                         return response;
                     }, true);
@@ -328,7 +335,6 @@ namespace ZhihuPet
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
-                    var question = new ChatEntry { Role = "user", Content = userText };
                     if (lookup == null) CaptureConversationMemory(owner, question);
                     else question.LearningReviewed = true;
                     AppendTurns(owner, question, answer);
@@ -347,6 +353,7 @@ namespace ZhihuPet
         {
             var history = owner.Turns;
             owner.CompletedRounds = Math.Max(owner.CompletedRounds, history.Count / 2) + 1;
+            assistant.SentAtUtc = DateTime.UtcNow;
             history.Add(user); history.Add(assistant);
             int count = history.Sum(entry => entry.Content.Length);
             while (history.Count > MaxLocalMessages || count > MaxLocalCharacters)

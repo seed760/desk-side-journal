@@ -1,0 +1,112 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Forms = System.Windows.Forms;
+using Point = System.Windows.Point;
+using Rectangle = System.Drawing.Rectangle;
+
+namespace ZhihuPet
+{
+    internal static class PetPlacementTests
+    {
+        private static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
+
+        private static void Near(double actual, double expected, double tolerance, string message)
+        {
+            Check(Math.Abs(actual - expected) <= tolerance, message + ": expected " + expected + ", got " + actual);
+        }
+
+        private static void CheckCorners(Rect screen, Rect body, double size)
+        {
+            foreach (int dx in new[] { -1, 0, 1 })
+                foreach (int dy in new[] { -1, 0, 1 })
+                {
+                    var desired = new Point(screen.Left + screen.Width / 2 + dx * 5000, screen.Top + screen.Height / 2 + dy * 5000);
+                    Point at = PetPlacement.Constrain(desired, body, new[] { screen });
+                    Rect character = body;
+                    character.Offset(at.X, at.Y);
+                    Rect visible = Rect.Intersect(character, screen);
+                    Near(visible.Width / body.Width, dx == 0 ? 1 : 2d / 3, .00001, "Visible width at size " + size);
+                    Near(visible.Height / body.Height, dy == 0 ? 1 : 2d / 3, .00001, "Visible height at size " + size);
+                    Check(PetPlacement.Constrain(at, body, new[] { screen }) == at, "Releasing or recalling preserves a parked position");
+                }
+        }
+
+        private static void CheckMonitorSeam()
+        {
+            var screens = new[] { new Rect(-1600, 0, 1600, 900), new Rect(0, 0, 1280, 900) };
+            var body = new Rect(24, 66, 216, 246);
+            for (int x = -400; x <= 120; x += 5)
+            {
+                var desired = new Point(x, 180);
+                Check(PetPlacement.Constrain(desired, body, screens) == desired, "Crossing a monitor seam must not jump");
+                var parked = PetPlacement.Constrain(new Point(x, 1000), body, screens);
+                Near(parked.X, x, .00001, "Sliding along bottom edge at a seam");
+                Near(parked.Y + body.Bottom, 900 + body.Height / 3, .00001, "Sliding stays at the physical bottom");
+            }
+            var separated = new[] { screens[0], new Rect(100, -300, 1280, 750) };
+            var gap = PetPlacement.Constrain(new Point(-80, 650), body, separated);
+            Rect center = body;
+            center.Inflate(-body.Width / 3, -body.Height / 3);
+            center.Offset(gap.X, gap.Y);
+            Check(separated.Any(s => s.Contains(center)), "An offset monitor layout must not strand the middle in a gap");
+        }
+
+        private static Rect Logical(Rectangle rect, Matrix fromDevice)
+        {
+            return new Rect(fromDevice.Transform(new Point(rect.Left, rect.Top)), fromDevice.Transform(new Point(rect.Right, rect.Bottom)));
+        }
+
+        [STAThread]
+        internal static void Main()
+        {
+            CheckMonitorSeam();
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            string data = Path.Combine(Path.GetTempPath(), "ZhihuPet-edges-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                foreach (double size in new[] { .8, 1.0, 1.25 })
+                {
+                    new DesktopPreferences { Size = size, Sleeping = true, Left = 32000, Top = 32000 }.Save(data);
+                    var panel = new DeskPanel(new CompanionService("test", data)) { Opacity = 0, ShowActivated = false };
+                    var pet = new PetWindow(panel, data) { Opacity = 0, ShowActivated = false };
+                    try
+                    {
+                        pet.Show(); pet.UpdateLayout();
+                        var scene = (Grid)((Viewbox)pet.Content).Child;
+                        var figure = scene.Children.OfType<Image>().First();
+                        Point imageOrigin = figure.TranslatePoint(new Point(0, 0), pet);
+                        // Frozen metadata measured independently from the bundled, resting 360 x 384 PNG at alpha >= 32.
+                        double unit = figure.ActualHeight * size / 384;
+                        var body = new Rect(imageOrigin.X + 15 * unit, imageOrigin.Y, 325 * unit, 371 * unit);
+                        CheckCorners(new Rect(-1920, -200, 1920, 1080), body, size);
+                        var source = PresentationSource.FromVisual(pet);
+                        Matrix fromDevice = source.CompositionTarget.TransformFromDevice;
+                        var screens = Forms.Screen.AllScreens.Select(s => Logical(s.Bounds, fromDevice)).ToArray();
+                        var at = PetPlacement.Constrain(new Point(32000, 32000), body, screens);
+                        Near(pet.Left, at.X, 1.5, "Startup uses physical monitor bounds");
+                        Near(pet.Top, at.Y, 1.5, "Startup uses the artwork's feet past the taskbar");
+                        pet.Hide(); pet.Recall();
+                        Near(pet.Left, at.X, 1.5, "Tray recall preserves tucked position");
+                        Near(pet.Top, at.Y, 1.5, "Tray recall preserves tucked height");
+
+                        pet.OpenPage("agenda");
+                        var pocket = app.Windows.Cast<Window>().Single(w => w.IsVisible && w.Title == "知乎娘 · 待办便笺");
+                        Rect work = Logical(Forms.Screen.FromHandle(new WindowInteropHelper(pet).Handle).WorkingArea, fromDevice);
+                        work.Inflate(1.5, 1.5);
+                        Check(work.Contains(new Rect(pocket.Left, pocket.Top, pocket.ActualWidth, pocket.ActualHeight)),
+                            "Companion tools remain fully in the work area");
+                        pet.Hide();
+                    }
+                    finally { pet.Cleanup(); panel.ShutdownPanel(); }
+                }
+            }
+            finally { app.Shutdown(); if (Directory.Exists(data)) Directory.Delete(data, true); }
+            Console.WriteLine("Pet placement tests passed: four edges/corners, three sizes, monitor seams, restore, recall and visible pocket.");
+        }
+    }
+}

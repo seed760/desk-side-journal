@@ -225,7 +225,11 @@ internal static class ServiceTests
                 }
             }
             api.Status = "200 OK";
+            DateTime beforeSend = DateTime.UtcNow;
+            DateTime beforeReply = DateTime.MinValue;
+            api.BeforeReply = () => beforeReply = DateTime.UtcNow;
             Check(Send(api, service, "第一次练习") == "我记得你的练习。", "answer text without reasoning");
+            api.BeforeReply = null;
             Check(api.RequestHeaders.Contains("POST /v1/chat/completions ") &&
                 api.RequestHeaders.Contains("Bearer test-local-key"), "path and authentication");
             var json = new JavaScriptSerializer();
@@ -235,6 +239,12 @@ internal static class ServiceTests
             Check(api.LastRequest.Contains("角色甲的提示词"), "source persona used");
             var restarted = new CompanionService("另一个初始提示词", dir);
             Check(restarted.History.Count == 2 && restarted.ActivePersona.Prompt == "角色甲的提示词", "restart history + persona");
+            var turns = restarted.Transcript;
+            // JavaScriptSerializer stores UTC dates to milliseconds.
+            Check(turns.All(t => t.SentAtUtc.HasValue && t.SentAtUtc.Value.Kind == DateTimeKind.Utc) &&
+                turns[0].SentAtUtc > beforeSend.AddMilliseconds(-1) && turns[0].SentAtUtc <= beforeReply &&
+                turns[1].SentAtUtc > beforeReply.AddMilliseconds(-1) && turns[1].SentAtUtc <= DateTime.UtcNow,
+                "restart retains actual send and reply times on the two sides of the model request");
             service.SelectPersona(second);
             Check(service.History.Count == 0 && restarted.ActivePersona.Id == second, "persona isolation and shared atomic state");
             Send(api, service, "乙的提问");
@@ -284,7 +294,8 @@ internal static class ServiceTests
         string path = Path.Combine(dir, "companion.json");
         File.WriteAllText(path, "{\"Version\":1,\"ApiId\":\"deepseek\",\"PersonaId\":\"default\",\"DeepSeekDefaultsApplied\":true," +
             "\"Apis\":[{\"Id\":\"deepseek\",\"Name\":\"Test\",\"Model\":\"local\",\"BaseUrl\":\"https://api.deepseek.com\"}]," +
-            "\"Characters\":[{\"Id\":\"default\",\"Name\":\"小鱼\",\"Prompt\":\"小鱼最爱画星星，这是核心身份。\",\"Turns\":[]}]}");
+            "\"Characters\":[{\"Id\":\"default\",\"Name\":\"小鱼\",\"Prompt\":\"小鱼最爱画星星，这是核心身份。\"," +
+            "\"Turns\":[{\"Role\":\"user\",\"Content\":\"早上好\"},{\"Role\":\"assistant\",\"Content\":\"早。\"}]}]}");
         var site = new ZhihuOfficialClient((url, key, token) => Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}"));
         var account = new ZhihuAccountService(dir, site);
         var service = new CompanionService("不能换成这个", dir, account);
@@ -297,6 +308,10 @@ internal static class ServiceTests
         Expect<InvalidOperationException>(() => service.EditMemory(id, identity.Id, "冒名者"));
         string remembered = Say(service, "请记住：我喜欢画水彩。");
         Say(service, "记住：我喜欢画水彩。");
+        var transcript = service.Transcript;
+        Check(transcript.Count == 6 && transcript.Take(2).All(t => !t.SentAtUtc.HasValue) &&
+            transcript.Skip(2).All(t => t.SentAtUtc.HasValue && t.SentAtUtc.Value.Kind == DateTimeKind.Utc),
+            "adding timestamped local commands keeps legacy turns undated, including after saving");
         var note = service.GetMemoryNodes(id).Single(n => n.Kind == MemoryKind.Interest);
         Check(remembered.Contains("记住了") && note.Pinned && note.Text == "我喜欢画水彩", "local remember works without a model and deduplicates");
         Say(service, "更正：水彩改为油画");

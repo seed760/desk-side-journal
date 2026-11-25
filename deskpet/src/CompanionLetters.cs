@@ -16,6 +16,7 @@ namespace ZhihuPet
         public string Body { get; set; }
         public string MemoryId { get; set; }
         public long AfterRound { get; set; }
+        public DateTime? SentAtUtc { get; set; }
     }
 
     internal sealed class QuietLetterSeed
@@ -83,14 +84,28 @@ namespace ZhihuPet
                         {
                             var letter = letters[index++];
                             messages.Add(new ChatEntry { Role = "letter", Content = letter.Body, ReadingScope = letter.Binding,
+                                SentAtUtc = letter.SentAtUtc,
                                 Sources = letter.Url == null ? null : new List<ChatSource> { new ChatSource { Title = letter.Title, Url = letter.Url } } });
                         }
                         if (i < owner.Turns.Count)
-                        { messages.Add(owner.Turns[i]); messages.Add(owner.Turns[i+1]); }
+                        {
+                            InsertTranscriptQuestion(messages, owner.Turns[i]);
+                            messages.Add(owner.Turns[i+1]);
+                        }
                     }
                     return messages;
                 });
             }
+        }
+
+        internal static void InsertTranscriptQuestion(List<ChatEntry> transcript, ChatEntry question)
+        {
+            // A letter received while waiting for a reply shares its round anchor with
+            // letters received before the question. Keep undated legacy entries in place.
+            int at = transcript.Count;
+            while (at > 0 && transcript[at - 1].Role == "letter" && transcript[at - 1].SentAtUtc > question.SentAtUtc)
+                at--;
+            transcript.Insert(at, question);
         }
 
         private static bool LetterDue(CompanionState state, DateTime now)
@@ -163,7 +178,7 @@ namespace ZhihuPet
                 owner.Memories.Add(note);
                 s.LastLetterUtcTicks = now.ToUniversalTime().Ticks;
                 owner.Letters.Add(new ChatLetter { Binding = binding, Receipt = deliveryId, Title = post == null ? null : post.Title,
-                    Body = note.Text, Url = note.Url, MemoryId = note.Id,
+                    Body = note.Text, Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
                     AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) });
                 if (owner.Letters.Count > 256) owner.Letters.RemoveAt(0);
                 return LetterDelivery.Added;
@@ -182,7 +197,7 @@ namespace ZhihuPet
             // Keep only delivery receipts, so recovery after an interrupted write
             // cannot bring a cleared chat message back.
             foreach (var letter in owner.Letters)
-            { letter.Title = letter.Url = letter.Body = letter.MemoryId = null; }
+            { letter.Title = letter.Url = letter.Body = letter.MemoryId = null; letter.SentAtUtc = null; }
         }
 
         private static ChatLetter FollowupLetter(StoredPersona owner, string scope)

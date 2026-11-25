@@ -62,10 +62,10 @@ namespace ZhihuPet
             ShowInTaskbar = false;
             ShowActivated = false;
             WindowStartupLocation = WindowStartupLocation.Manual;
-            SizePet();
-            Content = new Viewbox { Child = scene, Stretch = Stretch.Uniform };
             scene.Width = 268;
             scene.Height = 358;
+            SizePet();
+            Content = new Viewbox { Child = scene, Stretch = Stretch.Uniform };
             BuildScene();
             InitializeKnowledge();
             RestorePosition();
@@ -113,6 +113,7 @@ namespace ZhihuPet
             roamTimer.Tick += TickMovement;
             Loaded += delegate
             {
+                ReanchorTools();
                 RefreshFigureMotion();
                 ShowBubble(prefs.Sleeping ? "我再眯一会儿。点我就醒。" : "我在这儿。点我聊天，右键还有别的玩法。", 7);
             };
@@ -225,7 +226,7 @@ namespace ZhihuPet
             dock.BorderBrush = Paper.Line;
             dock.BorderThickness = new Thickness(1);
             dock.CornerRadius = new CornerRadius(15);
-            var tools = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 1, 5, 1) };
+            var tools = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 1, 5, 1) };
             for (int i = 0; i < HoverShortcuts.Keys.Length; i++)
             {
                 int key = HoverShortcuts.Keys[i];
@@ -349,7 +350,7 @@ namespace ZhihuPet
                 double target = factor;
                 Add(size, factor == 1 ? "标准" : factor < 1 ? "小巧" : "放大", delegate
                 {
-                    prefs.Size = target; SizePet(); ClampTo(CurrentWorkArea()); Persist();
+                    prefs.Size = target; SizePet(); PlacePet(new Point(Left, Top)); Persist();
                 }, prefs.Size == factor);
             }
             menu.Items.Add(size);
@@ -406,13 +407,12 @@ namespace ZhihuPet
             Vector delta = ToLogical(screen - downScreen);
             if (!dragged && Math.Abs(delta.X) < 5 && Math.Abs(delta.Y) < 5) return;
             dragged = true;
-            Point current = downWindow + delta;
+            Point current = PlacePet(downWindow + delta);
             DateTime now = DateTime.UtcNow;
             double ms = Math.Max((now - lastMove).TotalMilliseconds, 8);
             velocity = new Point(Math.Max(-26, Math.Min(26, (current.X-lastPoint.X)*40/ms)),
                 Math.Max(-26, Math.Min(26, (current.Y-lastPoint.Y)*40/ms)));
             lastPoint = current; lastMove = now;
-            Left = current.X; Top = current.Y;
             tilt.Angle = Math.Max(-7, Math.Min(7, velocity.X / 4));
             e.Handled = true;
         }
@@ -428,7 +428,7 @@ namespace ZhihuPet
             tilt.Angle = 0;
             if (dragged)
             {
-                ClampTo(CurrentWorkArea());
+                PlacePet(new Point(Left, Top));
                 if ((DateTime.UtcNow - lastMove).TotalMilliseconds > 100) velocity = new Point();
                 Persist();
             }
@@ -457,11 +457,36 @@ namespace ZhihuPet
             var source = PresentationSource.FromVisual(this);
             if (source == null) return SystemParameters.WorkArea;
             var screen = Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle).WorkingArea;
-            var m = source.CompositionTarget.TransformFromDevice;
-            return new Rect(m.Transform(new Point(screen.Left, screen.Top)), m.Transform(new Point(screen.Right, screen.Bottom)));
+            return ToScreenDips(screen, source.CompositionTarget.TransformFromDevice);
         }
 
-        void SizePet() { Width = 268 * prefs.Size; Height = 358 * prefs.Size; }
+        static Rect ToScreenDips(System.Drawing.Rectangle bounds, Matrix fromDevice)
+        {
+            return new Rect(fromDevice.Transform(new Point(bounds.Left, bounds.Top)),
+                fromDevice.Transform(new Point(bounds.Right, bounds.Bottom)));
+        }
+
+        Rect BodyInWindow()
+        {
+            double scale = prefs.Size;
+            double pixel = figure.Height * scale / Art.Figure.PixelHeight;
+            var ink = PetPlacement.ArtworkPixels;
+            return new Rect((scene.Width - figure.Width) * scale / 2 + ink.X * pixel,
+                (scene.Height - figure.Margin.Bottom - figure.Height) * scale + ink.Y * pixel,
+                ink.Width * pixel, ink.Height * pixel);
+        }
+
+        Point PlacePet(Point origin)
+        {
+            var source = PresentationSource.FromVisual(this);
+            var fromDevice = source.CompositionTarget.TransformFromDevice;
+            var screens = Forms.Screen.AllScreens.Select(s => ToScreenDips(s.Bounds, fromDevice)).ToArray();
+            Point position = PetPlacement.Constrain(origin, BodyInWindow(), screens);
+            Left = position.X; Top = position.Y;
+            return position;
+        }
+
+        void SizePet() { Width = scene.Width * prefs.Size; Height = scene.Height * prefs.Size; }
 
         void RestorePosition()
         {
@@ -470,21 +495,11 @@ namespace ZhihuPet
             if (!prefs.Left.HasValue || !prefs.Top.HasValue) return;
             var point = new Point(prefs.Left.Value, prefs.Top.Value);
             if (Double.IsNaN(point.X) || Double.IsNaN(point.Y) || Double.IsInfinity(point.X) || Double.IsInfinity(point.Y)) return;
-            // Exact monitor work area is available after the native window is created.
+            // The monitor DPI transform is available once the native window exists. Re-clamp if a display was removed.
             SourceInitialized += delegate
             {
-                var src = PresentationSource.FromVisual(this);
-                Point center = src.CompositionTarget.TransformToDevice.Transform(new Point(point.X + Width / 2, point.Y + Height * .65));
-                if (!Forms.Screen.AllScreens.Any(s => s.WorkingArea.Contains((int)center.X, (int)center.Y))) return;
-                Left = point.X; Top = point.Y;
-                ClampTo(CurrentWorkArea());
+                PlacePet(point);
             };
-        }
-
-        void ClampTo(Rect area)
-        {
-            Left = Math.Max(area.Left, Math.Min(Left, area.Right - Width));
-            Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - Height));
         }
 
         void ScheduleRoam() { nextRoam = DateTime.UtcNow.AddSeconds(random.Next(25, 55)); }
@@ -495,11 +510,10 @@ namespace ZhihuPet
             if (pressing || !IsVisible) return;
             if (Math.Abs(velocity.X) + Math.Abs(velocity.Y) > 1)
             {
-                var area = CurrentWorkArea();
-                Left += velocity.X; Top += velocity.Y;
-                if (Left < area.Left || Left + Width > area.Right) velocity.X *= -.46;
-                if (Top < area.Top || Top + Height > area.Bottom) velocity.Y *= -.46;
-                ClampTo(area);
+                Point desired = new Point(Left + velocity.X, Top + velocity.Y);
+                Point position = PlacePet(desired);
+                if (position.X != desired.X) velocity.X = 0;
+                if (position.Y != desired.Y) velocity.Y = 0;
                 velocity.X *= .77; velocity.Y *= .77;
                 if (Math.Abs(velocity.X) + Math.Abs(velocity.Y) <= 1) Persist();
             }
@@ -557,12 +571,35 @@ namespace ZhihuPet
 
         void ReanchorTools()
         {
-            if (!IsLoaded || cleaned || (!panel.IsMiniChatVisible && !panel.IsPocketVisible &&
-                (weather == null || !weather.IsVisible || !weather.IsCompact))) return;
-            Rect area = CurrentWorkArea(), anchor = FigureBounds();
+            if (!IsLoaded || cleaned) return;
+            Rect area = CurrentWorkArea();
+            FitOverlaysToWorkArea(area);
+            if (!panel.IsMiniChatVisible && !panel.IsPocketVisible &&
+                (weather == null || !weather.IsVisible || !weather.IsCompact)) return;
+            Rect anchor = FigureBounds();
             if (panel.IsMiniChatVisible) panel.ReanchorMiniChat(area, anchor);
             if (panel.IsPocketVisible) panel.ReanchorPocket(area, anchor);
             if (weather != null && weather.IsCompact) weather.FollowPet(area, anchor);
+        }
+
+        void FitOverlaysToWorkArea(Rect area)
+        {
+            // These controls live inside the transparent pet HWND. Lay them out within the part
+            // of its unscaled scene that can actually be seen above the taskbar.
+            double scale = prefs.Size;
+            double left = Math.Max(0, (area.Left - Left) / scale);
+            double right = Math.Max(0, (Left + Width - area.Right) / scale);
+            double top = Math.Max(0, (area.Top - Top) / scale);
+            double bottom = Math.Max(0, (Top + Height - area.Bottom) / scale);
+            double available = Math.Max(0, scene.Width - left - right);
+            var visible = new Thickness(left, top, right, bottom);
+            knowledgeCard.Margin = visible;
+            knowledgeCard.Width = Math.Min(258, available);
+            dock.Margin = new Thickness(left, top, right, bottom + 1);
+            // At an upper or side edge, give the text its full wrapping height.
+            bool wrapAtEdge = top > 0 || left > 0 || right > 0;
+            bubble.VerticalAlignment = wrapAtEdge ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+            bubble.Margin = new Thickness(left + 6, top, right + 6, wrapAtEdge ? bottom : Math.Max(bottom, 296));
         }
 
         void CloseCompactWeather()
@@ -661,7 +698,7 @@ namespace ZhihuPet
             if (cleaned || exiting) return;
             if (!IsVisible) Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            ClampTo(CurrentWorkArea());
+            PlacePet(new Point(Left, Top));
             Activate();
             ShowBubble(prefs.Sleeping ? "我在这儿。点一下就醒。" : "在呢。", 4);
         }

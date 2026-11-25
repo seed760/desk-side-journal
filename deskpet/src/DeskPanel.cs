@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Windows;
@@ -27,7 +28,9 @@ namespace ZhihuPet
         private readonly Grid stage = new Grid();
         private readonly Dictionary<string, Button> menu = new Dictionary<string, Button>();
         private readonly Dictionary<string, string> drafts = new Dictionary<string, string>();
-        private string currentPage = "", pendingText = "", pendingPersona = "", chatError = "";
+        private string currentPage = "", pendingPersona = "", chatError = "";
+        private ChatEntry pendingMessage;
+        private DateTime conversationDate;
         private CancellationTokenSource sending;
         private bool quitting;
         private TextBox composer;
@@ -65,6 +68,9 @@ namespace ZhihuPet
             InitializeFocus();
             Navigate("chat");
             Closing += OnClosing;
+            Activated += delegate {
+                if (conversationList != null && conversationDate != DateTime.Today) FillConversation();
+            };
             IsVisibleChanged += delegate { if (!IsVisible) EndListening(); SignalActivity(); };
             PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
                 if (e.Key == Key.Escape && !e.Handled && !(Keyboard.FocusedElement is ComboBox) &&
@@ -146,6 +152,7 @@ namespace ZhihuPet
             var manage = Paper.Button("连接设置", delegate { Navigate("settings"); }); DockPanel.SetDock(manage, Dock.Right);
             title.Children.Add(manage); title.Children.Add(Paper.Text("桌边聊天", 26, Paper.Ink, true)); Paper.Put(grid, title);
             conversationList = new StackPanel { Margin = new Thickness(14, 13, 14, 10) };
+            AutomationProperties.SetName(conversationList, "聊天记录");
             chatScroll = Paper.Scroll(conversationList);
             var messages = Paper.Card(chatScroll, new Thickness(0), Paper.White); Paper.Put(grid, messages, 1);
             var foot = new StackPanel { Margin = new Thickness(0, 9, 0, 0) };
@@ -185,8 +192,11 @@ namespace ZhihuPet
             var list = conversationList; var scroll = chatScroll;
             if (list == null) return;
             list.Children.Clear();
-            var history = service.Transcript; string persona = service.ActivePersona.Name;
-            if (history.Count == 0 && pendingText.Length == 0)
+            var history = service.Transcript; var activePersona = service.ActivePersona;
+            string persona = activePersona.Name;
+            if (pendingMessage != null && pendingPersona == activePersona.Id)
+                IncludePendingMessage(history, pendingMessage);
+            if (history.Count == 0)
             {
                 var blank = new StackPanel { Margin = new Thickness(10, 30, 10, 22), HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 320 };
                 var portrait = new Border { Width = 64, Height = 64, CornerRadius = new CornerRadius(32), Background = Paper.BlueTint };
@@ -197,10 +207,21 @@ namespace ZhihuPet
                 var tip = Paper.Text("从今天想聊的一件小事开始。", 13, Paper.Soft);
                 tip.TextAlignment = TextAlignment.Center; blank.Children.Add(tip); list.Children.Add(blank);
             }
+            DateTime? previousUtc = null;
+            conversationDate = DateTime.Today;
             foreach (var turn in history)
+            {
+                string time = GroupTimeLabel(previousUtc, turn.SentAtUtc, conversationDate);
+                if (time != null)
+                {
+                    var stamp = Paper.Text(time, 12, Paper.Soft);
+                    stamp.HorizontalAlignment = HorizontalAlignment.Center;
+                    stamp.Margin = new Thickness(0, 3, 0, 9);
+                    list.Children.Add(stamp);
+                }
                 AddBubble(list, turn.Role == "user", turn.Content, persona, turn.Sources, turn.Role == "letter");
-            if (sending != null && pendingPersona == service.ActivePersona.Id && pendingText.Length > 0)
-                AddBubble(list, true, pendingText, persona);
+                previousUtc = turn.SentAtUtc;
+            }
             var profile = service.ActiveProfile;
             chatStatus.Text = listening ? "正在听，请说话…" : chatError.Length > 0 ? chatError :
                 sending != null ? "正在等回复…" : profile.Name + "  ·  " + profile.Model +
@@ -208,6 +229,28 @@ namespace ZhihuPet
             chatStatus.Foreground = chatError.Length > 0 ? Paper.Coral : Paper.Soft;
             if (history.Count > 0 || sending != null)
                 Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { if (scroll == chatScroll) scroll.ScrollToEnd(); }));
+        }
+        internal static void IncludePendingMessage(List<ChatEntry> history, ChatEntry pending)
+        {
+            // A letter can trigger a repaint after a reply was saved but before the send continuation ran.
+            // The local JSON store preserves milliseconds, while the pending message holds the original ticks.
+            var latest = history.LastOrDefault(t => t.Role == "user");
+            if (latest != null && latest.Content == pending.Content && latest.SentAtUtc.HasValue &&
+                latest.SentAtUtc.Value.Ticks / TimeSpan.TicksPerMillisecond ==
+                pending.SentAtUtc.Value.Ticks / TimeSpan.TicksPerMillisecond) return;
+            CompanionService.InsertTranscriptQuestion(history, pending);
+        }
+
+        internal static string GroupTimeLabel(DateTime? previousUtc, DateTime? currentUtc, DateTime localToday)
+        {
+            if (!currentUtc.HasValue) return null;
+            DateTime local = currentUtc.Value.ToLocalTime();
+            if (previousUtc.HasValue && local.Date == previousUtc.Value.ToLocalTime().Date &&
+                currentUtc >= previousUtc && currentUtc.Value - previousUtc.Value < TimeSpan.FromMinutes(5)) return null;
+            string format = local.Date == localToday ? "HH:mm" :
+                local.Date == localToday.AddDays(-1) ? "'昨天' HH:mm" :
+                local.Year == localToday.Year ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm";
+            return local.ToString(format, CultureInfo.InvariantCulture);
         }
         private static bool IsLoopback(string input)
         { Uri uri; return Uri.TryCreate(input, UriKind.Absolute, out uri) && uri.IsLoopback; }
@@ -287,10 +330,12 @@ namespace ZhihuPet
             { chatError = "请先在「连接设置」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); sending = cts;
             pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;
-            pendingText = text; chatError = ""; drafts[senderId] = ""; RefreshStage();
+            DateTime sentAtUtc = DateTime.UtcNow;
+            pendingMessage = new ChatEntry { Role = "user", Content = text, SentAtUtc = sentAtUtc };
+            chatError = ""; drafts[senderId] = ""; RefreshStage();
             try
             {
-                var reply = await service.SendAsync(text, cts.Token);
+                var reply = await service.SendAsync(text, cts.Token, sentAtUtc);
                 if (!quitting && senderId == service.ActivePersona.Id)
                 { var cb = ReplyReceived; if (cb != null) cb(reply); }
             }
@@ -306,7 +351,7 @@ namespace ZhihuPet
             }
             finally
             {
-                sending = null; pendingText = ""; pendingPersona = ""; cts.Dispose();
+                sending = null; pendingMessage = null; pendingPersona = ""; cts.Dispose();
                 if (!quitting && currentPage == "chat") RefreshStage();
             }
         }

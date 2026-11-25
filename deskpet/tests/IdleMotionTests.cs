@@ -81,8 +81,8 @@ namespace ZhihuPet
             {
                 var scene = (Grid)((Viewbox)pet.Content).Child;
                 var figure = scene.Children.OfType<Image>().Single();
-                var tools = scene.Children.OfType<Border>().Single(b => b.Child is StackPanel);
-                var sleep = ((StackPanel)tools.Child).Children.OfType<Button>().Single(
+                var tools = scene.Children.OfType<Border>().Single(b => b.Child is WrapPanel);
+                var sleep = ((WrapPanel)tools.Child).Children.OfType<Button>().Single(
                     b => AutomationProperties.GetName(b).EndsWith("Z"));
                 Check(figure.Source == poster, "Before showing the pet, only the poster is used");
                 pet.Show();

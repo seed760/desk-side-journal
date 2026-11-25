@@ -26,10 +26,10 @@ namespace ZhihuPet
                 var post = new ZhihuPost { Title = "星星", Url = "https://www.zhihu.com/question/123/answer/456" };
                 string key = ZhihuOfficialClient.PostKey(post.Url);
                 string body = "这颗星让我想起接近日出时的天色。";
-                DateTime now = DateTime.UtcNow;
                 int notices = 0;
                 service.LetterDelivered += id => { Check(id == persona.Persona.Id, "Delivery notification identity"); notices++; };
                 service.SendAsync("记住：我们周末看海", CancellationToken.None).GetAwaiter().GetResult();
+                DateTime now = DateTime.UtcNow;
                 Check(service.DeliverLetter(persona, scope, post, body, key, now) == LetterDelivery.Added, "Delivery failed");
                 service.SendAsync("记住：我喜欢观星", CancellationToken.None).GetAwaiter().GetResult();
                 Check(service.Transcript.Select(t => t.Role).SequenceEqual(new[] {"user","assistant","letter","user","assistant"}),
@@ -41,15 +41,19 @@ namespace ZhihuPet
                     CompanionService.MaxMemoryText, "The separate star has a bounded copy");
                 Check(service.DeliverLetter(persona, scope, post, body, key, now) == LetterDelivery.Existing && notices == 1, "Retry is idempotent");
                 var restart = new CompanionService("人设", dir, account);
-                Check(restart.Transcript[2].Content == body, "Durable timeline order");
+                var storedLetter = restart.Transcript[2];
+                Check(storedLetter.Content == body && storedLetter.SentAtUtc.HasValue &&
+                    storedLetter.SentAtUtc.Value.Kind == DateTimeKind.Utc && now - storedLetter.SentAtUtc.Value < TimeSpan.FromMilliseconds(1) &&
+                    storedLetter.SentAtUtc <= now, "Durable letter order and actual delivery time");
                 string path = Path.Combine(dir, "companion.json");
                 var json = new JavaScriptSerializer();
                 var legacy = json.Deserialize<CompanionState>(File.ReadAllText(path));
                 string oldBody = body + new string('星', 333);
                 legacy.LastLetterUtcTicks = 0;
                 legacy.Character(legacy.PersonaId).Letters[0].Body = oldBody;
+                legacy.Character(legacy.PersonaId).Letters[0].SentAtUtc = null;
                 File.WriteAllText(path, json.Serialize(legacy));
-                Check(restart.Transcript[2].Content == oldBody && !restart.CanDeliverLetter(now.AddMinutes(19)) &&
+                Check(restart.Transcript[2].Content == oldBody && restart.Transcript[2].SentAtUtc == null && !restart.CanDeliverLetter(now.AddMinutes(19)) &&
                     restart.CanDeliverLetter(now.AddMinutes(20)),
                     "Existing v0.7 long letter is intact and its original dated star starts the new 20-minute cooldown");
                 var otherPost = new ZhihuPost { Title = "另一篇", Url = "https://zhuanlan.zhihu.com/p/987" };
@@ -63,6 +67,7 @@ namespace ZhihuPet
                 account.Disconnect();
                 Check(service.DeliverLetter(persona, scope, post, body, key, now) == LetterDelivery.Unavailable &&
                     !service.GetMemoryNodes(persona.Persona.Id).Any(n => n.Kind == MemoryKind.Letter), "Scope revoked");
+                LetterDuringLookup(Path.Combine(dir, "overlap")).GetAwaiter().GetResult();
                 QuietLetters(Path.Combine(dir, "quiet")).GetAwaiter().GetResult();
                 Console.WriteLine("Letter timeline passed: legacy, same-day letters, 20-minute bounds, silence, persona notes and receipts.");
             }
@@ -72,6 +77,35 @@ namespace ZhihuPet
                 Environment.ExitCode = 1;
             }
             finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+        }
+
+        private static async Task LetterDuringLookup(string dir)
+        {
+            var requested = new TaskCompletionSource<bool>();
+            var completeLookup = new TaskCompletionSource<string>();
+            var account = new ZhihuAccountService(dir, new ZhihuOfficialClient((uri, key, token) => {
+                if (uri.AbsolutePath.EndsWith("/zhihu_search"))
+                {
+                    requested.SetResult(true);
+                    return completeLookup.Task;
+                }
+                return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
+            }));
+            var service = new CompanionService("人设", dir, account);
+            await account.ConnectAsync("overlap-fixture", CancellationToken.None);
+            DateTime sent = DateTime.UtcNow.Date.AddHours(-1);
+            var pending = service.SendAsync("搜知乎 阅读", CancellationToken.None, sent);
+            Check(requested.Task == await Task.WhenAny(requested.Task, pending, Task.Delay(5000)), "A real lookup is pending");
+            var post = new ZhihuPost { Title = "夜读", Url = "https://www.zhihu.com/question/11/answer/22" };
+            DateTime delivered = sent.AddMinutes(10);
+            Check(service.DeliverLetter(service.GetReadingPersona(), account.ReadingScope, post, "这句话我想留给你。",
+                ZhihuOfficialClient.PostKey(post.Url), delivered) == LetterDelivery.Added, "A letter arrives during the lookup");
+            completeLookup.SetResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
+            await pending;
+            var transcript = new CompanionService("人设", dir, account).Transcript;
+            Check(transcript.Select(t => t.Role).SequenceEqual(new[] { "user", "letter", "assistant" }) &&
+                transcript[0].SentAtUtc == sent && transcript[1].SentAtUtc == delivered && transcript[2].SentAtUtc > delivered,
+                "Slow Zhihu lookup, intervening letter and actual answer retain message order after restart");
         }
 
         private static async Task QuietLetters(string dir)
@@ -116,7 +150,7 @@ namespace ZhihuPet
                     !service.History.Any(t => t.Role == "letter"), "Source-free letters use the same paired history and exactly-once delivery");
                 var sent = service.Transcript.Last();
                 var star = service.GetMemoryNodes(persona).Single(n => n.Kind == MemoryKind.Letter);
-                Check(sent.Role == "letter" && sent.Content == output && sent.Sources == null && sent.ReadingScope == null &&
+                Check(sent.Role == "letter" && sent.Content == output && sent.Sources == null && sent.ReadingScope == null && sent.SentAtUtc == now &&
                     star.Text == output && star.Pinned && star.Url == null && star.Binding == null,
                     "One unscoped chat message and one unscoped star persist without a source");
             }

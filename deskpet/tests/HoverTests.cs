@@ -28,6 +28,14 @@ namespace ZhihuPet
             Dispatcher.PushFrame(loop);
         }
 
+        private static void CheckReachable(PetWindow pet, Rect area, FrameworkElement control, string message)
+        {
+            Rect bounds = control.TransformToAncestor(pet).TransformBounds(new Rect(control.RenderSize));
+            bounds.Offset(pet.Left, pet.Top);
+            area.Inflate(1, 1); // Window placement may round to a device pixel.
+            Check(bounds.Width > 0 && bounds.Height > 0 && area.Contains(bounds), message + " " + bounds);
+        }
+
         [STAThread]
         public static void Main()
         {
@@ -47,8 +55,8 @@ namespace ZhihuPet
             try
             {
                 var scene = (Grid)((Viewbox)pet.Content).Child;
-                var dock = scene.Children.OfType<Border>().Single(b => b.Child is StackPanel);
-                var buttons = ((StackPanel)dock.Child).Children.OfType<Button>().ToList();
+                var dock = scene.Children.OfType<Border>().Single(b => b.Child is WrapPanel);
+                var buttons = ((WrapPanel)dock.Child).Children.OfType<Button>().ToList();
                 Check(buttons.Count == 7, "Seven hover commands");
                 string[] names = { "L", "D", "F", "G", "W", "Z", "Esc" };
                 for (int i = 0; i < buttons.Count; i++)
@@ -104,6 +112,21 @@ namespace ZhihuPet
                 for (int i=0; i<40 && !tip.IsVisible; i++) RunDispatcher(TimeSpan.FromMilliseconds(50));
                 Check(tip.Visibility == Visibility.Visible && Object.Equals(arrow.Tag,hot.Url) &&
                     widgets.OfType<TextBlock>().Any(t => t.Text.Contains("羽")), "Clicking Kanshan shows a public hot topic before connecting or enabling autonomous reading");
+
+                var area = SystemParameters.WorkArea;
+                var reply = scene.Children.OfType<Border>().Single(b => b.Child is TextBlock);
+                ((TextBlock)reply.Child).Text = new String('聊', 34) + "…  ↗";
+                foreach (double x in new[] { area.Left - 90, area.Right - pet.Width + 90 })
+                foreach (double y in new[] { area.Top - 150, area.Bottom - pet.Height + 128 })
+                {
+                    pet.Left = x; pet.Top = y;
+                    RunDispatcher(TimeSpan.FromMilliseconds(20));
+                    dock.Visibility = tip.Visibility = reply.Visibility = Visibility.Visible;
+                    pet.UpdateLayout();
+                    foreach (var btn in buttons) CheckReachable(pet, area, btn, "Edge shortcut remains reachable");
+                    CheckReachable(pet, area, reply, "Edge reply remains readable");
+                    CheckReachable(pet, area, arrow, "Edge knowledge source remains reachable");
+                }
 
                 // Exercise Win32 hook creation/teardown on an invisible test HWND. The guard always reports
                 // an editing target, so this test never binds a real user's bare-letter shortcuts.
