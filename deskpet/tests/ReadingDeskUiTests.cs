@@ -52,6 +52,10 @@ namespace ZhihuPet
             }
             internal Task Reply(bool share)
             {
+                return ReplyText(new JavaScriptSerializer().Serialize(new { reflection = Thought, share = share, letter = share ? Letter : "" }));
+            }
+            internal Task ReplyText(string content, Action beforeReply = null)
+            {
                 return Task.Run(delegate {
                     using (var socket = listener.AcceptTcpClient())
                     using (var stream = socket.GetStream())
@@ -74,8 +78,8 @@ namespace ZhihuPet
                         Check(length > 0 && length < 100000,"Expected a bounded model request.");
                         using (var payload = new BinaryReader(stream,System.Text.Encoding.UTF8,true))
                             Check(payload.ReadBytes(length).Length == length,"Incomplete request.");
+                        if (beforeReply != null) beforeReply();
                         var serializer = new JavaScriptSerializer();
-                        var content = serializer.Serialize(new { reflection = Thought, share = share, letter = share ? Letter : "" });
                         var body = serializer.Serialize(new { choices = new[] { new { message = new { content = content } } } });
                         Write(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\nContent-Length: " +
                             System.Text.Encoding.UTF8.GetByteCount(body) + "\r\n\r\n" + body);
@@ -126,10 +130,22 @@ namespace ZhihuPet
         private static void Due(PetWindow pet, bool read)
         {
             PetField("nextIdleCard").SetValue(pet,TimeSpan.Zero);
-            PetField("nextShare").SetValue(pet,TimeSpan.Zero);
-            PetField("nextLetter").SetValue(pet,TimeSpan.MaxValue);
+            PetField("nextSpeech").SetValue(pet,read ? TimeSpan.MaxValue : TimeSpan.Zero);
             PetField("nextRead").SetValue(pet,read ? TimeSpan.Zero : TimeSpan.MaxValue);
             pet.OnReadingClock(); Pump(pet);
+        }
+        private static TimeSpan SpeechWait(PetWindow pet)
+        {
+            return (TimeSpan)PetField("nextSpeech").GetValue(pet) - ((Stopwatch)PetField("knowledgeTime").GetValue(pet)).Elapsed;
+        }
+        private static void CheckNewWait(PetWindow pet)
+        {
+            double minutes = SpeechWait(pet).TotalMinutes;
+            Check(minutes >= 19.8 && minutes <= 120, "Awake opportunity is within 20–120 minutes.");
+        }
+        private static void SleepOrWake(PetWindow pet)
+        {
+            typeof(PetWindow).GetMethod("ToggleSleep",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(pet,null); Pump(pet);
         }
         private static void Snapshot(Window panel)
         {
@@ -166,6 +182,24 @@ namespace ZhihuPet
                     pet = new PetWindow(panel,temp) { Opacity = 0, IsHitTestVisible = false, ShowActivated = false };
                     pet.Show(); Pump(pet);
                     ((Border)PetField("bubble").GetValue(pet)).Visibility = Visibility.Hidden;
+                    // Force a plain-letter opportunity while the journal is open, then let its model finish after rest.
+                    using (var received = new ManualResetEventSlim())
+                    using (var release = new ManualResetEventSlim())
+                    {
+                        var lateReply = model.ReplyText("刚才想到那颗星了。", delegate { received.Set(); release.Wait(4000); });
+                        Due(pet,false);
+                        Until(pet, () => received.IsSet, "A plain-letter proposal should reach the model.");
+                        SleepOrWake(pet);
+                        release.Set();
+                        Until(pet, () => lateReply.IsCompleted, "Rest should release the pending letter request.");
+                        try { lateReply.GetAwaiter().GetResult(); } catch (IOException) { }
+                        Pump(pet);
+                        Check(panel.DesktopPrefs.Sleeping && !service.Transcript.Any(t => t.Role == "letter") &&
+                            !service.GetMemoryNodes(persona).Any(n => n.Kind == MemoryKind.Letter),
+                            "A model's late letter cannot be added to chat or memory during rest.");
+                        SleepOrWake(pet);
+                        CheckNewWait(pet);
+                    }
                     Toggle(panel);
                     Check(DesktopPreferences.Load(temp).AllowZhihuReading,"Opt-in persists.");
                     var pace = Find<ComboBox>(panel).Single(c => AutomationProperties.GetName(c) == "阅读效率");
@@ -187,9 +221,9 @@ namespace ZhihuPet
                     Check(prepared != null && !service.GetMemoryNodes(persona).Any(n => n.Kind == MemoryKind.Letter),"Drafting is not delivery.");
                     panel.Navigate("chat"); Pump(panel);
                     Find<TextBox>(panel).Single(t => !t.IsReadOnly).Text = "我正在写的草稿";
-                    Check((TimeSpan)PetField("nextLetter").GetValue(pet) >= TimeSpan.FromMinutes(45),
-                        "Enabling or speeding up reading must not send a startup letter.");
-                    Check(pet.TryDeliverLetterAsync(false).GetAwaiter().GetResult(), "Dispatch a post during a scheduled post-letter opportunity."); Pump(panel);
+                    CheckNewWait(pet);
+                    Due(pet,false); // In chat, the only eligible channel is the prepared letter.
+                    CheckNewWait(pet);
                     Check(service.Transcript.Count(t => t.Role == "letter" && t.Content == ReadingModel.Letter) == 1 &&
                         service.GetMemoryNodes(persona).Count(n => n.Kind == MemoryKind.Letter && n.Url == entry.Url) == 1 &&
                         !panel.Reader.MarkShown(prepared),"Automatic silent delivery writes one real chat letter and one memory.");
@@ -215,9 +249,50 @@ namespace ZhihuPet
                     panel.Knowledge.AcceptHotPage(new[] { new ZhihuKnowledgeCard { Title = "夜空中为什么会有流星？", Author = "看星星",
                         Text = "流星体进入大气层时，会形成一道可见的光迹。", Url = "https://www.zhihu.com/question/991" } });
                     panel.SetReadingAllowed(false);
+                    panel.DesktopPrefs.MuteLetters = true;
+                    ((Border)PetField("bubble").GetValue(pet)).Visibility = Visibility.Hidden; // Finish the wake greeting before the next idle opportunity.
+                    using (var received = new ManualResetEventSlim())
+                    using (var release = new ManualResetEventSlim())
+                    {
+                        server = model.ReplyText("分享",delegate { received.Set(); release.Wait(4000); });
+                        Due(pet,false); Until(pet,() => received.IsSet,"Kanshan decision did not reach the model.");
+                        SleepOrWake(pet);
+                        Check(panel.DesktopPrefs.Sleeping, "Rest command immediately suspends speech.");
+                        SleepOrWake(pet);
+                        release.Set();
+                        try { server.GetAwaiter().GetResult(); } catch (IOException) { } // HTTP cancellation may close the socket before the server replies.
+                        Pump(pet);
+                        CheckNewWait(pet);
+                        Check(!Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识") && service.Transcript.Count == historyCount,
+                            "Sleeping then waking invalidates an in-flight decision and leaves chat untouched.");
+                    }
+                    ((Border)PetField("bubble").GetValue(pet)).Visibility = Visibility.Hidden;
+                    using (var received = new ManualResetEventSlim())
+                    using (var release = new ManualResetEventSlim())
+                    {
+                        server = model.ReplyText("分享",delegate { received.Set(); release.Wait(4000); });
+                        Due(pet,false); Until(pet,() => received.IsSet,"Second decision was not started.");
+                        PetField("lastSpeechTick").SetValue(pet, TimeSpan.FromHours(-1));
+                        release.Set();
+                        Until(pet,() => server.IsCompleted && SpeechWait(pet) < TimeSpan.FromHours(3),
+                            "After a system pause, the first callback must discard the old session.");
+                        CheckNewWait(pet);
+                        Check(!Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识"),
+                            "A decision completed during suspension is discarded even if the reply arrives ahead of the next timer tick.");
+                    }
+                    server = model.ReplyText("沉默");
+                    Due(pet,false);
+                    Until(pet,() => server.IsCompleted && SpeechWait(pet) < TimeSpan.FromHours(3),"A silent opportunity did not finish.");
+                    server.GetAwaiter().GetResult(); CheckNewWait(pet);
+                    Check(!Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识") && service.Transcript.Count == historyCount,
+                        "Model can decline even when knowledge is the only enabled channel.");
+                    panel.Knowledge.AcceptHotPage(new[] { new ZhihuKnowledgeCard { Title = "流星为什么有不同颜色？", Author = "看星星",
+                        Text = "发光时的化学元素会影响流星在夜空中的颜色。", Url = "https://www.zhihu.com/question/992" } });
+                    server = model.ReplyText("分享");
                     Due(pet,false);
                     Until(pet,() => Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识"), "An idle fact must work with autonomous reading disabled.");
-                    Check(Find<Button>(pet).Any(b => b.IsVisible && Equals(b.Tag,"https://www.zhihu.com/question/991")) &&
+                    server.GetAwaiter().GetResult();
+                    Check(Find<Button>(pet).Any(b => b.IsVisible && Equals(b.Tag,"https://www.zhihu.com/question/992")) &&
                         service.Transcript.Count == historyCount && service.GetMemoryNodes(persona).Select(n => n.Id).SequenceEqual(memories),
                         "Kanshan uses the public hot page and never writes letters, chat or memory.");
                     panel.SetReadingAllowed(true);
@@ -225,7 +300,8 @@ namespace ZhihuPet
                     Due(pet,true); Check(panel.Reader.Recent().Count == 2,"Sleep suppresses reading.");
                     panel.DesktopPrefs.Sleeping = false;
                     pet.Hide(); Due(pet,true); Check(panel.Reader.Recent().Count == 2,"Hidden pet stays quiet.");
-                    pet.Show(); panel.Show(); panel.OpenSettingsPart("reading"); Pump(panel); Toggle(panel);
+                    pet.Show(); Pump(pet); CheckNewWait(pet);
+                    panel.Show(); panel.OpenSettingsPart("reading"); Pump(panel); Toggle(panel);
                     Check(!DesktopPreferences.Load(temp).AllowZhihuReading && !pet.PresentShare(prepared),"Disabling invalidates prepared share.");
                     Due(pet,true); Check(panel.Reader.Recent().Count == 2 && service.Transcript.Count(t => t.Role == "letter" && t.Content == ReadingModel.Letter) == 1,
                         "No more reading or letters after opt-out.");

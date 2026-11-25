@@ -34,6 +34,7 @@ namespace ZhihuPet
         private readonly Func<DateTime> utcNow;
         private readonly List<ZhihuKnowledgeCard> seeds = ZhihuKnowledgeSeeds.Create();
         private readonly List<string> seen = new List<string>();
+        private readonly List<string> declined = new List<string>();
         private List<ZhihuKnowledgeCard> online = new List<ZhihuKnowledgeCard>();
         private bool loaded;
         private bool liveThisRun;
@@ -64,6 +65,12 @@ namespace ZhihuPet
 
         // Opening a card never waits for the network. A single refresh updates the following cards.
         public Task<ZhihuKnowledgeCard> NextAsync(CancellationToken token)
+        { return ChooseAsync(false, token); }
+
+        internal Task<ZhihuKnowledgeCard> PreviewAsync(CancellationToken token)
+        { return ChooseAsync(true, token); }
+
+        private Task<ZhihuKnowledgeCard> ChooseAsync(bool preview, CancellationToken token)
         {
             return Task.Run(() => {
                 lock (gate)
@@ -71,11 +78,11 @@ namespace ZhihuPet
                     token.ThrowIfCancellationRequested();
                     if (!loaded) LoadCache();
                     DateTime now = utcNow();
-                    var hot = HotCard(now);
+                    var hot = HotCard(now, preview);
                     BeginHotRefresh(now, token);
                     if (hot != null)
                     {
-                        RememberDisplay(hot.Url);
+                        if (!preview) RememberDisplay(hot.Url);
                         return hot;
                     }
                     if (refresh.IsCompleted && now >= retryUtc && now - fetchedUtc >= TimeSpan.FromHours(12))
@@ -89,9 +96,10 @@ namespace ZhihuPet
                     var candidates = new List<ZhihuKnowledgeCard> { seeds[0] };
                     candidates.AddRange(online.Where(card => !curated.Contains(card.Url)));
                     candidates.AddRange(seeds.Skip(1));
-                    ZhihuKnowledgeCard chosen = candidates.OrderBy(card => SeenPosition(card.Url)).First();
+                    ZhihuKnowledgeCard chosen = candidates.OrderBy(card => preview ? declined.IndexOf(ZhihuOfficialClient.PostKey(card.Url)) : -1)
+                        .ThenBy(card => SeenPosition(card.Url)).First();
                     bool fromFeed = !curated.Contains(chosen.Url);
-                    RememberDisplay(chosen.Url);
+                    if (!preview) RememberDisplay(chosen.Url);
                     return new ZhihuKnowledgeCard {
                         Title = chosen.Title, Text = chosen.Text, Author = chosen.Author, Url = chosen.Url,
                         SourceLabel = fromFeed ? (liveThisRun ? "知乎日报 · 原文摘句" : "日报缓存 · 原文摘句") : "知乎 · 本地精选"
@@ -100,9 +108,25 @@ namespace ZhihuPet
             }, token);
         }
 
+        internal void Shown(ZhihuKnowledgeCard card)
+        {
+            lock (gate) RememberDisplay(card.Url);
+        }
+
+        internal void Declined(ZhihuKnowledgeCard card)
+        {
+            lock (gate)
+            {
+                string key = ZhihuOfficialClient.PostKey(card.Url);
+                declined.Remove(key); declined.Add(key);
+                if (declined.Count > 12) declined.RemoveAt(0);
+            }
+        }
+
         private void RememberDisplay(string url)
         {
             string key = ZhihuOfficialClient.PostKey(url);
+            declined.Remove(key);
             seen.RemoveAll(previous => ZhihuOfficialClient.PostKey(previous) == key);
             seen.Add(url);
             if (seen.Count > 40) seen.RemoveAt(0);

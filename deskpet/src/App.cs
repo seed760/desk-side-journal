@@ -44,6 +44,15 @@ namespace ZhihuPet
 
     internal static class AppEntry
     {
+        internal static bool RecallRunningVersion(string currentSignal, string sharedSignal)
+        {
+            EventWaitHandle running;
+            bool sameVersion = EventWaitHandle.TryOpenExisting(currentSignal, out running);
+            if (sameVersion || EventWaitHandle.TryOpenExisting(sharedSignal, out running))
+                using (running) running.Set();
+            return sameVersion;
+        }
+
         [STAThread]
         public static void Main()
         {
@@ -51,23 +60,19 @@ namespace ZhihuPet
             using (var mutex = new Mutex(true, @"Local\ZhihuDeskPet.2026", out first))
             {
                 string signal = @"Local\ZhihuDeskPet.Show." + ReleaseInfo.Version;
+                const string sharedSignal = @"Local\ZhihuDeskPet.Show";
                 if (!first)
                 {
-                    EventWaitHandle running;
-                    if (EventWaitHandle.TryOpenExisting(signal, out running))
+                    if (!RecallRunningVersion(signal, sharedSignal))
                     {
-                        using (running) running.Set();
-                    }
-                    else
-                    {
-                        MessageBox.Show("另一个版本正在运行。请在它的托盘菜单点「退出桌宠」，再打开 v" +
+                        MessageBox.Show("另一个版本正在运行。右击桌面上的人物，点「退出桌宠」，再打开 v" +
                             ReleaseInfo.Version + "。", "知乎娘 · 版本切换", MessageBoxButton.OK, MessageBoxImage.Information);
                     }
                     return;
                 }
                 // Earlier builds also signal the legacy name when the user starts them twice.
                 using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, signal))
-                using (var legacy = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\ZhihuDeskPet.Show"))
+                using (var legacy = new EventWaitHandle(false, EventResetMode.AutoReset, sharedSignal))
                 {
                     RegisteredWaitHandle listener = null;
                     RegisteredWaitHandle legacyListener = null;

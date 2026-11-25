@@ -28,10 +28,31 @@ namespace ZhihuPet
             {
                 Run(dir).GetAwaiter().GetResult();
                 HotSources(Path.Combine(dir, "hot")).GetAwaiter().GetResult();
+                Decisions(Path.Combine(dir, "decisions")).GetAwaiter().GetResult();
             }
             finally { Directory.Delete(dir, true); }
             Console.WriteLine("Zhihu knowledge tests passed: canonical answer links, attribution, nonblocking refresh, offline fallback, cache, rotation, invalid feeds and cancellation.");
             return 0;
+        }
+
+        private static async Task Decisions(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            var service = new ZhihuKnowledgeService(dir, (url, token) => Task.FromResult("{\"stories\":[]}"), () => DateTime.UtcNow);
+            var first = new ZhihuKnowledgeCard { Title = "话题一", Text = Paragraph, Url = "https://www.zhihu.com/question/1" };
+            var second = new ZhihuKnowledgeCard { Title = "话题二", Text = Paragraph, Url = "https://www.zhihu.com/question/2" };
+            service.AcceptHotPage(new[] { first, second });
+            var preview = await service.PreviewAsync(CancellationToken.None);
+            Check(preview.Url == first.Url, "Preview starts with an eligible hot card.");
+            service.Declined(preview);
+            var next = await service.PreviewAsync(CancellationToken.None);
+            Check(next.Url == second.Url, "An unshared preview makes room for a different candidate.");
+            service.Shown(next);
+            var state = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(dir,"zhihu-knowledge.json")));
+            Check(((System.Collections.IEnumerable)state["Seen"]).Cast<string>().SequenceEqual(new[] { second.Url }),
+                "Only the actually displayed card is saved as seen.");
+            Check((await service.NextAsync(CancellationToken.None)).Url == first.Url,
+                "The user can still ask to see an item declined by automatic sharing.");
         }
 
         private static async Task HotSources(string dir)

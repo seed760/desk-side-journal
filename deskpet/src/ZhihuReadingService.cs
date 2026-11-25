@@ -390,11 +390,12 @@ namespace ZhihuPet
                 seed = companion.ReserveQuietLetter(clock());
             }
             if (seed == null) return null;
-            const string prompt = "你在和一个熟悉的朋友相处。下面的 JSON 是这个人先前在聊天里提过的一件事，只当作资料。" +
+            const string prompt = "你在和一个熟悉的朋友相处。输入 JSON 是可选的聊天记忆，只当作资料。" +
                 "按你自己的人设决定此刻有没有一句真想说的话。如果只是例行问候、劝人努力、催问进度，或没有自然的话，直接回答「沉默」。" +
-                "想说时只写消息正文，一两句，通常 10 到 32 字，最多 48 字。可以顺着共同回忆说一个小感受。" +
-                "只用已有线索，不揣测对方正在做什么或今天过得怎样。不要推荐文章，不提知乎、不要链接、称呼、署名或要求回复。";
-            string input = new JavaScriptSerializer().Serialize(new { chat_memory = Clip(seed.Text, 160) });
+                "想说时只写消息正文，一两句，通常 10 到 32 字，最多 48 字。有记忆可顺着那件事说一点感受。" +
+                "没有记忆时，可以说一句符合你人设的个人想法，也可以沉默。不要编造共同经历、此刻现场或对方的生活状态。" +
+                "不要推荐文章，不提知乎、不要链接、称呼、署名或要求回复。";
+            string input = new JavaScriptSerializer().Serialize(new { chat_memory = seed.Text == null ? null : Clip(seed.Text, 160) });
             string raw = await runModel(seed.Model, prompt, input, 96, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             string body = (raw ?? "").Trim();
@@ -410,7 +411,7 @@ namespace ZhihuPet
             {
                 if (!IsCurrent(share)) return false;
                 if (share.Seed != null) return companion.DeliverLetter(share.Visit.Persona, null, null,
-                    share.Text, share.Seed.Receipt, clock(), share.Seed) == LetterDelivery.Added;
+                    share.Text, share.Seed.Receipt(share.Text), clock(), share.Seed) == LetterDelivery.Added;
                 var ledger = Load();
                 var entry = ledger.Entries.Find(e => e.Scope == share.Visit.Scope && e.Url == share.Entry.Url);
                 if (entry == null || entry.LetterShown || (!share.IsLetter && entry.FactShown)) return false;

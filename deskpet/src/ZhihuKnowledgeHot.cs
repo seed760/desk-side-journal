@@ -51,15 +51,17 @@ namespace ZhihuPet
             return value.Length <= max ? value : value.Substring(0, max - 1) + "…";
         }
 
-        private ZhihuKnowledgeCard HotCard(DateTime now)
+        private ZhihuKnowledgeCard HotCard(DateTime now, bool preview)
         {
+            Func<ZhihuKnowledgeCard,bool> eligible = card => SeenPosition(card.Url) < 0 &&
+                (!preview || !declined.Contains(ZhihuOfficialClient.PostKey(card.Url)));
             if (pageHotUntil > now)
             {
-                var hot = pageHot.FirstOrDefault(card => SeenPosition(card.Url) < 0);
+                var hot = pageHot.FirstOrDefault(eligible);
                 if (hot != null) return hot;
             }
             return account != null && account.Revision == hotRevision && officialHotUntil > now ?
-                officialHot.FirstOrDefault(card => SeenPosition(card.Url) < 0) : null;
+                officialHot.FirstOrDefault(eligible) : null;
         }
 
         private void BeginHotRefresh(DateTime now, CancellationToken token)

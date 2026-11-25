@@ -94,6 +94,7 @@ $argsBase += @('/resource:' + (Join-Path $project 'art\idle.png') + ',pet.idle')
 $argsBase += @('/resource:' + (Join-Path $project 'art\idle-motion.zip') + ',pet.idle.clip')
 $argsBase += @('/resource:' + (Join-Path $project 'art\portrait.png') + ',pet.portrait')
 $argsBase += @('/resource:' + (Join-Path $project 'art\pet.ico') + ',pet.ico')
+$argsBase += @('/resource:' + (Join-Path $project 'art\tray.ico') + ',pet.tray')
 $argsBase += @('/resource:' + $persona + ',pet.persona')
 $fontDir = Join-Path $project 'art\chillround'
 $fontPack = Join-Path $outDir 'fonts.g.resources'

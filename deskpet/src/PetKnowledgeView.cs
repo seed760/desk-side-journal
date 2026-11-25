@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using System.Windows.Interop;
 
 namespace ZhihuPet
 {
@@ -21,9 +22,12 @@ namespace ZhihuPet
         readonly DispatcherTimer knowledgeHide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(22) };
         readonly Stopwatch knowledgeTime = Stopwatch.StartNew();
         readonly CancellationTokenSource knowledgeLifetime = new CancellationTokenSource();
-        TimeSpan nextIdleCard, nextRead, nextShare, nextLetter;
+        TimeSpan nextIdleCard, nextRead, nextSpeech, lastSpeechTick;
+        CancellationTokenSource awakeSession;
+        HwndSource powerMessages;
         Button originalLink;
-        bool fetchingKnowledge, reading, draftingLetter;
+        bool fetchingKnowledge, reading, preferPersonalLetter, systemSuspended;
+        int knowledgeRequest;
 
         void InitializeKnowledge()
         {
@@ -35,6 +39,11 @@ namespace ZhihuPet
             panel.ZhihuAccount.Changed += AccountSourceChanged;
             panel.ReadingPreferenceChanged += ReadingPreferenceChanged;
             panel.ReadingPaceChanged += ReadingPaceChanged;
+            panel.ActivityChanged += SpeakingActivityChanged;
+            SourceInitialized += delegate {
+                powerMessages = (HwndSource)PresentationSource.FromVisual(this);
+                powerMessages.AddHook(OnPowerMessage);
+            };
             var stamp = knowledgeHeading;
             stamp.Margin = new Thickness(0, 0, 5, 0);
             knowledgeByline.TextWrapping = TextWrapping.NoWrap;
@@ -74,11 +83,66 @@ namespace ZhihuPet
             knowledgeClock.Tick += delegate { OnReadingClock(); };
             Loaded += delegate {
                 ResetReadingSchedule();
-                nextShare = AfterMinutes(3, 7);
-                nextLetter = AfterMinutes(45, 90);
+                UpdateSpeakingAvailability();
                 knowledgeClock.Start();
             };
-            IsVisibleChanged += delegate { DelayKnowledge(); if (!IsVisible) HideKnowledge(); };
+            IsVisibleChanged += delegate {
+                UpdateSpeakingAvailability();
+                DelayKnowledge(); if (!IsVisible) HideKnowledge();
+            };
+        }
+
+        void SpeakingActivityChanged(string activityName) { UpdateSpeakingAvailability(); }
+
+        IntPtr OnPowerMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            const int WM_POWERBROADCAST = 0x0218;
+            if (msg == WM_POWERBROADCAST)
+            {
+                int kind = wParam.ToInt32();
+                if (kind == 4 || kind == 6 || kind == 7 || kind == 18) // Suspend / resume broadcasts
+                {
+                    systemSuspended = kind == 4;
+                    UpdateSpeakingAvailability();
+                }
+            }
+            return IntPtr.Zero;
+        }
+
+        void UpdateSpeakingAvailability()
+        {
+            bool awake = !cleaned && !systemSuspended && IsLoaded && IsVisible && !prefs.Sleeping && !panel.FocusSessionRunning;
+            if (awake == (awakeSession != null)) return;
+            if (awake)
+            {
+                awakeSession = new CancellationTokenSource();
+                lastSpeechTick = knowledgeTime.Elapsed;
+                nextSpeech = AfterMinutes(20,120);
+            }
+            else EndAwakeSession();
+        }
+
+        void EndAwakeSession()
+        {
+            var old = awakeSession;
+            awakeSession = null;
+            nextSpeech = TimeSpan.MaxValue;
+            old.Cancel(); old.Dispose();
+        }
+
+        void RefreshSpeechClock()
+        {
+            // The Dispatcher stops ticking during system sleep. A model reply can be the first callback on resume.
+            var now = knowledgeTime.Elapsed;
+            if (awakeSession != null && now - lastSpeechTick > TimeSpan.FromMinutes(2)) EndAwakeSession();
+            UpdateSpeakingAvailability();
+            lastSpeechTick = now;
+        }
+
+        bool CanFinishSpeech(CancellationToken token)
+        {
+            RefreshSpeechClock();
+            return !token.IsCancellationRequested && awakeSession != null;
         }
 
         void DelayKnowledge() { nextIdleCard = knowledgeTime.Elapsed.Add(TimeSpan.FromMinutes(1)); }
@@ -126,7 +190,9 @@ namespace ZhihuPet
         // A clock tick only checks local deadlines. Actual reading and speaking have separate schedules.
         internal async void OnReadingClock()
         {
-            if (cleaned || !IsVisible || prefs.Sleeping || panel.FocusSessionRunning) return;
+            RefreshSpeechClock();
+            if (awakeSession == null) return;
+            var session = awakeSession;
             var now = knowledgeTime.Elapsed;
             try
             {
@@ -141,31 +207,30 @@ namespace ZhihuPet
                     }
                     else nextRead = now.Add(TimeSpan.FromSeconds(15));
                 }
-                if (cleaned || !IsVisible || prefs.Sleeping || panel.FocusSessionRunning) return;
-                if (now >= nextLetter && !prefs.MuteLetters && !draftingLetter)
+                RefreshSpeechClock();
+                if (session != awakeSession || knowledgeTime.Elapsed < nextSpeech) return;
+                nextSpeech = TimeSpan.MaxValue;
+                try
                 {
-                    nextLetter = AfterMinutes(75,150);
-                    bool personal = !prefs.AllowZhihuReading || panel.ZhihuAccount.ReadingScope == null || random.Next(3) == 0;
-                    if (await TryDeliverLetterAsync(personal)) return;
+                    bool fact = CanOfferKnowledge();
+                    if (fact && (prefs.MuteLetters || random.Next(2) == 0))
+                        await OfferKnowledgeAsync(session.Token);
+                    else if (!prefs.MuteLetters)
+                    {
+                        var post = prefs.AllowZhihuReading && !preferPersonalLetter ? panel.Reader.PrepareShare(true) : null;
+                        var token = session.Token;
+                        var letter = post ?? await panel.Reader.PrepareQuietLetterAsync(token);
+                        if (CanFinishSpeech(token))
+                        {
+                            preferPersonalLetter = post != null;
+                            PresentShare(letter);
+                        }
+                    }
                 }
-                if (cleaned || fetchingKnowledge || now < nextShare || now < nextIdleCard || !CanShareIdleKnowledge() || knowledgeCard.IsVisible || prefs.MuteKnowledge) return;
-                nextShare = AfterMinutes(14,32);
-                RequestKnowledge(false);
+                finally { if (session == awakeSession) nextSpeech = AfterMinutes(20,120); }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("桌宠自主阅读暂停：" + ex.GetType().Name); }
-        }
-
-        internal async Task<bool> TryDeliverLetterAsync(bool personal)
-        {
-            if (draftingLetter || prefs.MuteLetters || cleaned || !IsVisible || prefs.Sleeping || panel.FocusSessionRunning) return false;
-            draftingLetter = true;
-            try
-            {
-                var letter = personal ? await panel.Reader.PrepareQuietLetterAsync(knowledgeLifetime.Token) : panel.Reader.PrepareShare(true);
-                return PresentShare(letter);
-            }
-            finally { draftingLetter = false; }
         }
 
         internal bool PresentShare(ReadingShare share)
@@ -197,6 +262,27 @@ namespace ZhihuPet
                 !panel.IsBrowsingZhihu && (weather == null || !weather.IsVisible) && bubble.Visibility != Visibility.Visible;
         }
 
+        bool CanOfferKnowledge()
+        {
+            return !cleaned && !fetchingKnowledge && !prefs.MuteKnowledge && !knowledgeCard.IsVisible &&
+                knowledgeTime.Elapsed >= nextIdleCard && CanShareIdleKnowledge();
+        }
+
+        async Task OfferKnowledgeAsync(CancellationToken token)
+        {
+            int request = ++knowledgeRequest;
+            var card = await panel.Knowledge.PreviewAsync(token);
+            if (!CanFinishSpeech(token) || request != knowledgeRequest || !CanOfferKnowledge()) return;
+            bool share = await panel.Reader.ShouldShareKnowledgeAsync(card, token);
+            if (!CanFinishSpeech(token) || request != knowledgeRequest || !CanOfferKnowledge()) return;
+            if (share)
+            {
+                DisplayKnowledge(card);
+                panel.Knowledge.Shown(card);
+            }
+            else panel.Knowledge.Declined(card);
+        }
+
         void AccountSourceChanged()
         {
             if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(AccountSourceChanged)); return; }
@@ -206,14 +292,14 @@ namespace ZhihuPet
 
         internal async void RequestKnowledge(bool manual)
         {
-            if (cleaned || fetchingKnowledge) return;
-            if (manual) DelayKnowledge();
+            if (!manual || cleaned || fetchingKnowledge || !IsVisible || prefs.Sleeping) return;
+            ++knowledgeRequest;
+            DelayKnowledge();
             fetchingKnowledge = true;
             try
             {
                 var card = await panel.Knowledge.NextAsync(knowledgeLifetime.Token);
-                if (cleaned || !IsVisible || prefs.Sleeping || (!manual &&
-                    (prefs.MuteKnowledge || knowledgeTime.Elapsed < nextIdleCard || !CanShareIdleKnowledge()))) return;
+                if (cleaned || !IsVisible || prefs.Sleeping) return;
                 DisplayKnowledge(card);
             }
             catch (OperationCanceledException) { }
@@ -235,7 +321,6 @@ namespace ZhihuPet
             knowledgeCard.Visibility = Visibility.Visible;
             knowledgeHide.Stop();
             if (!knowledgeCard.IsMouseOver) knowledgeHide.Start();
-            nextShare = AfterMinutes(14, 32);
         }
 
         void OpenKnowledgeOriginal()
@@ -256,6 +341,9 @@ namespace ZhihuPet
             panel.ZhihuAccount.Changed -= AccountSourceChanged;
             panel.ReadingPreferenceChanged -= ReadingPreferenceChanged;
             panel.ReadingPaceChanged -= ReadingPaceChanged;
+            panel.ActivityChanged -= SpeakingActivityChanged;
+            if (powerMessages != null && !powerMessages.IsDisposed) powerMessages.RemoveHook(OnPowerMessage);
+            UpdateSpeakingAvailability();
             knowledgeClock.Stop(); knowledgeHide.Stop(); knowledgeLifetime.Cancel(); knowledgeLifetime.Dispose();
         }
     }

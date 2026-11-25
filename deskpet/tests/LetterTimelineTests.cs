@@ -49,8 +49,9 @@ namespace ZhihuPet
                 legacy.LastLetterUtcTicks = 0;
                 legacy.Character(legacy.PersonaId).Letters[0].Body = oldBody;
                 File.WriteAllText(path, json.Serialize(legacy));
-                Check(restart.Transcript[2].Content == oldBody && !restart.CanDeliverLetter(now.AddHours(2)),
-                    "Existing v0.7 long letter is intact and its original dated star sets the upgrade cooldown");
+                Check(restart.Transcript[2].Content == oldBody && !restart.CanDeliverLetter(now.AddMinutes(19)) &&
+                    restart.CanDeliverLetter(now.AddMinutes(20)),
+                    "Existing v0.7 long letter is intact and its original dated star starts the new 20-minute cooldown");
                 var otherPost = new ZhihuPost { Title = "另一篇", Url = "https://zhuanlan.zhihu.com/p/987" };
                 Check(restart.DeliverLetter(persona, scope, otherPost, oldBody, ZhihuOfficialClient.PostKey(otherPost.Url),
                     now.AddDays(2)) == LetterDelivery.Withheld, "Only old delivered text can exceed the new length limit");
@@ -63,7 +64,7 @@ namespace ZhihuPet
                 Check(service.DeliverLetter(persona, scope, post, body, key, now) == LetterDelivery.Unavailable &&
                     !service.GetMemoryNodes(persona.Persona.Id).Any(n => n.Kind == MemoryKind.Letter), "Scope revoked");
                 QuietLetters(Path.Combine(dir, "quiet")).GetAwaiter().GetResult();
-                Console.WriteLine("Letter timeline passed: legacy, brief posts, quiet notes, shared cooldown, scope, receipt and context.");
+                Console.WriteLine("Letter timeline passed: legacy, same-day letters, 20-minute bounds, silence, persona notes and receipts.");
             }
             catch (Exception ex)
             {
@@ -80,32 +81,35 @@ namespace ZhihuPet
                 Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
             var service = new CompanionService("人设保持沉默", dir, account);
             string persona = service.ActivePersona.Id;
-            DateTime now = DateTime.Today.AddHours(11).ToUniversalTime();
+            DateTime now = DateTime.Today.AddHours(10).ToUniversalTime();
             int calls = 0;
             string output = "沉默";
+            string inputSeen = "";
             Func<ModelTaskProfile,string,string,int,CancellationToken,Task<string>> model = (profile, system, input, budget, ct) => {
                 calls++;
+                inputSeen = input;
                 Check(profile.PersonaId == persona && system.Contains("按你自己的人设") &&
-                    !input.Contains("https") && budget == 96, "Only the bounded grounded quiet-letter task uses this model");
+                    !input.Contains("https") && budget == 96, "Only the bounded persona-aware quiet-letter task uses this model");
                 return Task.FromResult(output);
             };
             using (var reader = new ZhihuReadingService(service, () => now, model))
             {
                 Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 0, "Keyless service cannot generate text letters");
                 service.SaveProfile(null, "回环验证", "http://127.0.0.1:54991/v1", "quiet-fixture", "", true);
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 0, "No memory means no text request");
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 && inputSeen.Contains("\"chat_memory\":null") &&
+                    service.Transcript.Count == 0, "Without a memory the active persona can still choose silence");
                 await service.SendAsync("记住：我们周末一起看海", token);
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 && !service.Transcript.Any(t => t.Role == "letter"),
-                    "The model can choose silence");
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1, "Suppressed attempts cannot repeatedly charge");
-                now = now.AddHours(7);
+                now = now.AddMinutes(20).AddTicks(-1);
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1, "A declined attempt cannot charge again inside the cooldown");
+                now = now.AddTicks(1);
                 var original = service.GetMemoryNodes(persona).Single(n => n.Kind == MemoryKind.Shared);
                 output = "还记得上次你说的海。那种蓝，我也想看看。";
                 var stale = await reader.PrepareQuietLetterAsync(token);
-                Check(stale != null && stale.Entry == null && service.Transcript.Count == 2, "A source-free draft is not added until delivered");
+                Check(stale != null && stale.Entry == null && service.Transcript.Count == 2 && calls == 2 && inputSeen.Contains("看海"),
+                    "A fresh opportunity can use the memory at 20 minutes and does not deliver during drafting");
                 service.EditMemory(persona, original.Id, "我们上周提起过夜里的海");
                 Check(!reader.MarkShown(stale), "A generated remark about an outdated memory cannot enter chat");
-                now = now.AddHours(7);
+                now = now.AddMinutes(20);
                 output = "你上次提到的夜海，我还想着。";
                 var prepared = await reader.PrepareQuietLetterAsync(token);
                 Check(prepared != null && reader.MarkShown(prepared) && !reader.MarkShown(prepared) &&
@@ -122,17 +126,31 @@ namespace ZhihuPet
             var next = restart.SavePersona(null, "第二人设", "人设二");
             restart.SelectPersona(next);
             Check(restart.DeliverLetter(restart.GetReadingPersona(), account.ReadingScope, post, "这句话我读了两遍。",
-                ZhihuOfficialClient.PostKey(post.Url), now.AddHours(8)) == LetterDelivery.Withheld &&
+                ZhihuOfficialClient.PostKey(post.Url), now.AddMinutes(20).AddTicks(-1)) == LetterDelivery.Withheld &&
                 restart.Transcript.Count == 0, "Switching persona, account and restarting cannot bypass shared delivery cooldown");
+            now = now.AddMinutes(20);
+            Check(restart.DeliverLetter(restart.GetReadingPersona(), account.ReadingScope, post, "这句话我读了两遍。",
+                ZhihuOfficialClient.PostKey(post.Url), now) == LetterDelivery.Added, "A second letter may arrive 20 minutes later on the same day");
             restart.SelectPersona(persona);
             Check(restart.Transcript.Last().Content == output, "Changing account leaves quiet letters visible only to their original persona");
-            now = now.ToLocalTime().Date.AddHours(23).ToUniversalTime();
-            Check(!restart.CanDeliverLetter(now) && restart.CanDeliverLetter(now.AddHours(2)), "Local day boundary and the minimum interval are both required");
-            restart.ClearHistory();
-            now = now.AddHours(3);
+            now = now.AddMinutes(20);
             using (var reader = new ZhihuReadingService(restart, () => now, model))
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 3 && restart.Transcript.Count == 0,
-                    "Quiet receipt survives restart and clear to stop recycling the same chat memory");
+            {
+                output = "我一直觉得，留白也算一种回答。";
+                var aside = await reader.PrepareQuietLetterAsync(token);
+                Check(aside != null && inputSeen.Contains("\"chat_memory\":null") && calls == 4 && reader.MarkShown(aside),
+                    "Used memories stay retired and the persona may send a different thought of her own");
+                var reopened = new CompanionService("占位人设", dir, account);
+                Check(reopened.Transcript.Last().Content == output && reopened.Transcript.Last().Sources == null &&
+                    reopened.GetMemoryNodes(persona).Any(n => n.Text == output && n.Source == "知乎娘来信 · 随想"),
+                    "A persona-only letter and its unscoped star survive reopening");
+                restart.ClearHistory();
+                now = now.AddMinutes(20);
+                output = "我一直觉得，留白也算一种回答！";
+                var repeat = await reader.PrepareQuietLetterAsync(token);
+                Check(repeat != null && !reader.MarkShown(repeat) && restart.Transcript.Count == 0 &&
+                    restart.CanDeliverLetter(now), "Clearing chat and changing punctuation cannot recycle a persona-only note or consume a send");
+            }
         }
     }
 }
