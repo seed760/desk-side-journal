@@ -256,10 +256,121 @@ internal static class ServiceTests
         }
     }
 
+    private static string Say(CompanionService service, string text)
+    { return service.SendAsync(text, CancellationToken.None).GetAwaiter().GetResult(); }
+
+    private static void LongTermMemory(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "companion.json");
+        File.WriteAllText(path, "{\"Version\":1,\"ApiId\":\"deepseek\",\"PersonaId\":\"default\",\"DeepSeekDefaultsApplied\":true," +
+            "\"Apis\":[{\"Id\":\"deepseek\",\"Name\":\"Test\",\"Model\":\"local\",\"BaseUrl\":\"https://api.deepseek.com\"}]," +
+            "\"Characters\":[{\"Id\":\"default\",\"Name\":\"小鱼\",\"Prompt\":\"小鱼最爱画星星，这是核心身份。\",\"Turns\":[]}]}");
+        var site = new ZhihuOfficialClient((url, key, token) => Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}"));
+        var account = new ZhihuAccountService(dir, site);
+        var service = new CompanionService("不能换成这个", dir, account);
+        string id = service.ActivePersona.Id;
+        var identity = service.GetMemoryNodes(id).Single();
+        Check(identity.Text == service.ActivePersona.Prompt && identity.Pinned && identity.Strength == 1 &&
+            identity.Kind == MemoryKind.Identity, "unmodified pre-memory profiles expose their real, protected identity");
+        Expect<InvalidOperationException>(() => service.DeleteMemory(id, identity.Id));
+        Expect<InvalidOperationException>(() => service.SetMemoryPinned(id, identity.Id, false));
+        Expect<InvalidOperationException>(() => service.EditMemory(id, identity.Id, "冒名者"));
+        string remembered = Say(service, "请记住：我喜欢画水彩。");
+        Say(service, "记住：我喜欢画水彩。");
+        var note = service.GetMemoryNodes(id).Single(n => n.Kind == MemoryKind.Interest);
+        Check(remembered.Contains("记住了") && note.Pinned && note.Text == "我喜欢画水彩", "local remember works without a model and deduplicates");
+        Say(service, "更正：水彩改为油画");
+        Check(service.GetMemoryNodes(id).Single(n => n.Id == note.Id).Text == "我喜欢画油画", "correct a phrase in a pinned fact");
+        service.ClearHistory();
+        var restarted = new CompanionService("不同身份", dir, account);
+        Check(restarted.GetMemoryNodes(id).Count == 2 && restarted.History.Count == 0, "restart and transcript clearing preserve durable memory");
+        using (var api = new LocalApi())
+        {
+            service.SaveProfile(null, "loopback", api.Url, "local-model", "", true);
+            Send(api, restarted, "我喜欢什么？");
+            Check(api.LastRequest.Contains("我喜欢画油画") && !api.LastRequest.Contains("水彩") &&
+                api.LastRequest.Contains(identity.Text) && api.LastRequest.Contains("【桌宠本地记忆】"), "real chat recalls current fact with full persona");
+            Say(service, "忘掉油画这件事");
+            Send(api, service, "你还记得我的兴趣吗？");
+            Check(!api.LastRequest.Contains("油画") && !api.LastRequest.Contains("水彩"), "forget excludes deleted fact and turns that consumed it");
+            Send(api, service, "我特别喜欢下象棋。");
+            Send(api, service, "今天我们一起完成了拼图。");
+            Send(api, service, "我喜欢钓鱼吗？");
+            var nodes = service.GetMemoryNodes(id);
+            Check(nodes.Any(n => n.Kind == MemoryKind.Interest && n.Text.Contains("象棋") && !n.Pinned) &&
+                nodes.Any(n => n.Kind == MemoryKind.Shared && n.Text.Contains("拼图")) && nodes.Count == 3,
+                "ordinary chat captures stated preferences and shared milestones but no inferred interest from a question");
+            Send(api, service, "我最近对琥珀感兴趣，明天要加班。");
+            Check(service.GetMemoryNodes(id).Any(n => n.Text == "我最近对琥珀感兴趣") &&
+                !service.GetMemoryNodes(id).Any(n => n.Text.Contains("加班")), "extract just the deliberate interest from a mixed message");
+            Say(service, "记住：我叫阿鹤");
+            service.ClearHistory();
+            Send(api, service, "我叫什么？");
+            Check(api.LastRequest.Contains("我叫阿鹤"), "explicit owner name survives the chat window and is recalled on a direct name question");
+            api.Status = "500 Internal Server Error";
+            Expect<InvalidOperationException>(() => Send(api, service, "我喜欢冲浪"));
+            Check(!service.GetMemoryNodes(id).Any(n => n.Text.Contains("冲浪")), "failed turns do not create orphan memories");
+            api.Status = "200 OK";
+
+            var owner = service.GetReadingPersona();
+            string other = service.SavePersona(null, "另一个角色", "独立身份乙");
+            service.SelectPersona(other);
+            Send(api, service, "你还记得我的兴趣吗？");
+            Check(service.GetMemoryNodes(other).Count == 1 && api.LastRequest.Contains("独立身份乙") && !api.LastRequest.Contains("象棋") &&
+                !api.LastRequest.Contains(identity.Text), "new persona neither sees nor recalls the old persona");
+            service.SelectPersona(id);
+            Check(!service.IsReadingPersonaCurrent(owner), "round-trip persona switch invalidates pending reads");
+            service.SavePersona(id, "更新的人设", "大鱼最爱写故事，这是核心身份。");
+            Check(service.GetMemoryNodes(id)[0].Text == service.ActivePersona.Prompt, "identity follows intentional edits immediately");
+            service.ClearHistory();
+            account.ConnectAsync("memory-test-account", CancellationToken.None).GetAwaiter().GetResult();
+            string scope = account.ReadingScope;
+            var post = new ZhihuPost { Url = "https://www.zhihu.com/question/13/answer/42?track=one", Title = "蝴蝶访花" };
+            Check(!service.RecordPostMemory(owner, MemoryKind.Reading, post, "旧观察", scope), "stale owner cannot commit a post");
+            owner = service.GetReadingPersona();
+            Check(service.RecordPostMemory(owner, MemoryKind.Reading, post, "读到的蝴蝶观察摘要", scope) &&
+                service.RecordPostMemory(owner, MemoryKind.Letter, post, "今天给你写下了蝴蝶访花的一封信", scope), "reading and a delivered letter have separate records");
+            post.Url = "https://www.zhihu.com/answer/42?track=two";
+            Check(!service.RecordPostMemory(owner, MemoryKind.Letter, post, "重复曝光", scope) &&
+                service.GetMemoryNodes(id).Count(n => n.Kind == MemoryKind.Letter) == 1, "canonical provenance deduplicates by article and kind");
+            Send(api, service, "你之前写给我的来信是关于什么的？");
+            Check(api.LastRequest.Contains("蝴蝶访花") && api.LastRequest.Contains("大鱼最爱") && !api.LastRequest.Contains("小鱼最爱"), "letter and updated identity reach real request");
+            account.ConnectAsync("other-memory-account", CancellationToken.None).GetAwaiter().GetResult();
+            Check(!service.RecordPostMemory(owner, MemoryKind.Reading, post, "过期的摘要", scope) &&
+                !service.GetMemoryNodes(id).Any(n => CompanionService.IsPostMemory(n.Kind)), "previous account's posts are inaccessible on rebind");
+            Send(api, service, "你之前写给我的来信是关于什么的？");
+            Check(!api.LastRequest.Contains("蝴蝶访花"), "previous binding is excluded from recall and recently grounded conversation");
+
+            for (int i = 0; i < 6; i++) Say(service, "记住：我喜欢星点编号" + i);
+            service.ClearHistory();
+            Send(api, service, "我平时喜欢什么？");
+            Check(api.LastRequest.Split(new[] { "星点编号" }, StringSplitOptions.None).Length - 1 == CompanionService.MaxRecall,
+                "request contains a bounded set of relevant notes");
+
+            // Age one ordinary note directly in an isolated fixture instead of waiting for the wall clock.
+            var state = CompanionService.ReadState(path);
+            var unpinned = state.Character(id).Memories.Single(n => n.Text.Contains("象棋"));
+            unpinned.UpdatedUtc = DateTime.UtcNow.AddDays(-45);
+            var pinned = state.Character(id).Memories.First(n => n.Pinned);
+            pinned.UpdatedUtc = DateTime.UtcNow.AddYears(-10);
+            var json = new JavaScriptSerializer();
+            File.WriteAllText(path, json.Serialize(state), Encoding.UTF8);
+            var fading = restarted.GetMemoryNodes(id).Single(n => n.Id == unpinned.Id);
+            Check(fading.Strength > .49 && fading.Strength < .51, "midlife strength is visible and reproducible across restarts");
+            unpinned.UpdatedUtc = DateTime.UtcNow.AddDays(-91);
+            File.WriteAllText(path, json.Serialize(state), Encoding.UTF8);
+            service.ClearHistory(); // Any subsequent write compacts expired ordinary nodes.
+            var compacted = CompanionService.ReadState(path).Character(id).Memories;
+            Check(compacted.All(n => n.Id != unpinned.Id) && compacted.Any(n => n.Id == pinned.Id), "expired ordinary memories are collected, pinned ones persist");
+        }
+    }
+
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); Console.WriteLine("ServiceTests passed (storage ACL recovery, profiles, DPAPI, loopback chat/probe, memory, limits, errors)."); }
+        try { Run(dir); StorageRecovery(dir); LongTermMemory(Path.Combine(dir, "durable"));
+            Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {
             for (Exception current = ex; current != null; current = current.InnerException)

@@ -137,7 +137,8 @@ namespace ZhihuPet
             NotifyFavoritesSync();
         }
 
-        private async Task<T> Read<T>(Func<Account, string, CancellationToken, Task<T>> fetch, CancellationToken token)
+        private async Task<T> Read<T>(Func<Account, string, CancellationToken, Task<T>> fetch, CancellationToken token,
+            int? expectedRevision = null)
         {
             Account current;
             int binding;
@@ -145,6 +146,8 @@ namespace ZhihuPet
             lock (gate)
             {
                 CheckRunning();
+                if (expectedRevision.HasValue && (revision != expectedRevision.Value || ReadingScope == null))
+                    throw new OperationCanceledException();
                 if (!IsConnected) throw new InvalidOperationException("请先到「设置 → 知乎」连接你的账号。");
                 current = account;
                 binding = revision;

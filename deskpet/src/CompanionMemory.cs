@@ -1,0 +1,293 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace ZhihuPet
+{
+    internal enum MemoryKind { Identity, Interest, Shared, Reading, Letter }
+
+    internal sealed class MemoryNode
+    {
+        public string Id { get; set; }
+        public MemoryKind Kind { get; set; }
+        public string Text { get; set; }
+        public string Source { get; set; }
+        public string Url { get; set; }
+        public string Binding { get; set; }
+        public bool Pinned { get; set; }
+        public DateTime UpdatedUtc { get; set; }
+        [ScriptIgnore]
+        public double Strength { get; set; }
+    }
+
+    internal sealed class ReadingPersonaSnapshot
+    {
+        public PersonaProfile Persona { get; set; }
+        public long Revision { get; set; }
+        public List<MemoryNode> Memory { get; set; }
+    }
+
+    internal sealed class ChatMemoryCommand
+    {
+        public string Action, Target, Replacement;
+        private const string Prefix = @"^(?:请(?:你)?|帮我|麻烦(?:你)?)?\s*";
+        private static readonly Regex Correction = new Regex(Prefix +
+            @"(?:更正(?:记忆)?|修正(?:记忆)?|修改记忆|纠正(?:记忆)?)\s*[：:，,]?\s*(?:把)?(.+?)\s*(?:改(?:成|为)|[→]|->)\s*(.+)$");
+        private static readonly Regex Command = new Regex(Prefix +
+            @"(?<action>记住|记下|别忘了|请牢记|牢记|忘记|忘掉|删除记忆)\s*(?:这(?:件事|一点|条记忆))?\s*[：:，,]?\s*(?<target>.+)$");
+
+        internal static ChatMemoryCommand Parse(string input)
+        {
+            string text = (input ?? "").Trim().TrimEnd('。','！','!').Trim();
+            if (text.EndsWith("?") || text.EndsWith("？") || Regex.IsMatch(text, @"(?:了吗|了么|了没|了吗呀)$")) return null;
+            var match = Correction.Match(text);
+            if (match.Success) return new ChatMemoryCommand { Action = "correct", Target = Clean(match.Groups[1].Value),
+                Replacement = Clean(match.Groups[2].Value) };
+            match = Command.Match(text);
+            if (!match.Success) return null;
+            string verb = match.Groups["action"].Value;
+            string target = Clean(match.Groups["target"].Value);
+            if (target.Length == 0 || target == "了" || target == "吗") return null;
+            bool remove = verb == "忘掉" || verb == "忘记" || verb == "删除记忆";
+            if (remove) target = Regex.Replace(target, @"(?:的那条记忆|这件事|这条记忆)$", "").Trim();
+            return new ChatMemoryCommand { Action = remove ? "forget" : "remember", Target = target };
+        }
+
+        private static string Clean(string text) { return text.Trim(' ', '\t', '「','」','“','”','。'); }
+    }
+
+    public sealed partial class CompanionService
+    {
+        internal const int MaxMemoryText = 320;
+        internal const int MaxRecall = 3;
+        private const int MaxOrdinaryMemories = 120;
+        private static readonly Regex InterestStatement = new Regex(@"^我(?:最近|平时|一直|特别|很|最|比较|也|挺|非常)*" +
+            @"(?:(?:喜欢|热爱).+|对.{1,60}?感兴趣|的?(?:爱好|兴趣)(?:是|包括|有|[：:])?.+)$");
+        private static readonly Regex SharedStatement = new Regex(@"^(?:(?:今天|昨天|刚刚|刚才)[，, ]*)?(?:我们|咱们)(?:刚刚|刚才|终于)?一起.+(?:了|成功|通关|完成|拿到|赢得)");
+        private static readonly Regex QuestionOrHypothesis = new Regex(@"[？?]|(?:吗|么|呢)$|(?:还是|比如说|如果|假如|怎么办|不知道|是不是|要不要|会不会|不代表|才怪|开玩笑)");
+        private static readonly Regex OwnerName = new Regex(@"^(?:我(?:叫|的(?:名字|昵称|小名)是)|(?:以后)?(?:请)?叫我).{1,32}$");
+
+        internal static bool IsPostMemory(MemoryKind kind) { return kind == MemoryKind.Reading || kind == MemoryKind.Letter; }
+
+        private static bool ValidStoredMemory(MemoryNode node)
+        {
+            return node != null && !String.IsNullOrWhiteSpace(node.Id) && node.Id != "identity" &&
+                !String.IsNullOrWhiteSpace(node.Text) && node.Text.Length <= MaxMemoryText &&
+                !String.IsNullOrWhiteSpace(node.Source) && Enum.IsDefined(typeof(MemoryKind), node.Kind) &&
+                node.Kind != MemoryKind.Identity && node.UpdatedUtc != default(DateTime) &&
+                (!IsPostMemory(node.Kind) || (ZhihuOfficialClient.IsPostUrl(node.Url) && !String.IsNullOrEmpty(node.Binding)));
+        }
+
+        internal static double MemoryStrength(MemoryNode node, DateTime now)
+        {
+            if (node.Pinned || node.Kind == MemoryKind.Identity) return 1;
+            double lifetime = node.Kind == MemoryKind.Reading ? 45 : node.Kind == MemoryKind.Interest ? 90 :
+                node.Kind == MemoryKind.Letter ? 180 : 120;
+            double age = Math.Max(0, (now.ToUniversalTime() - node.UpdatedUtc.ToUniversalTime()).TotalDays);
+            return Math.Max(0, 1 - age / lifetime);
+        }
+
+        private static void PruneMemories(StoredPersona owner, DateTime now)
+        {
+            owner.Memories.RemoveAll(n => MemoryStrength(n, now) <= 0);
+            var ordinary = owner.Memories.Where(n => !n.Pinned).ToList();
+            if (ordinary.Count <= MaxOrdinaryMemories) return;
+            foreach (var oldest in ordinary.OrderBy(n => MemoryStrength(n, now)).Take(ordinary.Count - MaxOrdinaryMemories))
+                owner.Memories.Remove(oldest);
+        }
+
+        private static bool VisibleMemory(MemoryNode n, string binding, DateTime now)
+        { return (!IsPostMemory(n.Kind) || n.Binding == binding) && MemoryStrength(n, now) > 0; }
+
+        private static List<MemoryNode> MemorySnapshot(StoredPersona owner, string binding, DateTime now)
+        {
+            var nodes = owner.Memories.Where(n => VisibleMemory(n, binding, now)).OrderByDescending(n => n.UpdatedUtc).ToList();
+            foreach (var node in nodes) node.Strength = MemoryStrength(node, now);
+            nodes.Insert(0, new MemoryNode { Id = "identity", Text = owner.Prompt, Kind = MemoryKind.Identity,
+                Source = "当前启用的人设 · " + owner.Name, Pinned = true, Strength = 1 });
+            return nodes;
+        }
+
+        internal List<MemoryNode> GetMemoryNodes(string personaId)
+        { return Access(s => MemorySnapshot(s.Character(personaId), Zhihu.ReadingScope, DateTime.UtcNow)); }
+
+        internal ReadingPersonaSnapshot GetReadingPersona()
+        {
+            return Access(s => {
+                var owner = s.Character(s.PersonaId);
+                return new ReadingPersonaSnapshot { Persona = owner.Snapshot(), Revision = s.PersonaRevision,
+                    Memory = MemorySnapshot(owner, Zhihu.ReadingScope, DateTime.UtcNow) };
+            });
+        }
+
+        private static bool SameReadingPersona(CompanionState state, ReadingPersonaSnapshot snapshot)
+        { return snapshot != null && snapshot.Persona != null && state.PersonaId == snapshot.Persona.Id && state.PersonaRevision == snapshot.Revision; }
+
+        internal bool IsReadingPersonaCurrent(ReadingPersonaSnapshot snapshot)
+        { return Access(s => SameReadingPersona(s, snapshot)); }
+
+        internal bool RecordPostMemory(ReadingPersonaSnapshot snapshot, MemoryKind kind, ZhihuPost post, string text, string binding)
+        {
+            if (!IsPostMemory(kind)) throw new ArgumentException("请选择阅读记忆或来信。");
+            if (post == null || !ZhihuOfficialClient.IsPostUrl(post.Url) || String.IsNullOrWhiteSpace(post.Title) ||
+                String.IsNullOrWhiteSpace(text) || String.IsNullOrEmpty(binding)) return false;
+            return Access(s => {
+                if (!SameReadingPersona(s, snapshot) || Zhihu.ReadingScope != binding) return false;
+                var owner = s.Character(s.PersonaId);
+                string key = ZhihuOfficialClient.PostKey(post.Url);
+                if (owner.Memories.Any(n => n.Kind == kind && n.Binding == binding && ZhihuOfficialClient.PostKey(n.Url) == key)) return false;
+                owner.Memories.Add(new MemoryNode { Id = Guid.NewGuid().ToString("N"), Kind = kind, Text = Clip(text.Trim(), MaxMemoryText),
+                    Source = (kind == MemoryKind.Letter ? "知乎娘来信 · " : "读到的知乎摘要 · ") + Clip(post.Title, 100), Url = post.Url,
+                    Binding = binding, Pinned = kind == MemoryKind.Letter, UpdatedUtc = DateTime.UtcNow });
+                return true;
+            }, true, inserted => inserted);
+        }
+
+        internal bool RecordPostMemory(string personaId, MemoryKind kind, ZhihuPost post, string text)
+        {
+            var owner = GetReadingPersona();
+            return owner.Persona.Id == personaId && RecordPostMemory(owner, kind, post, text, Zhihu.ReadingScope);
+        }
+
+        private MemoryNode MutableNode(StoredPersona owner, string id)
+        {
+            if (id == "identity") throw new InvalidOperationException("核心人设请在「人设」中编辑。");
+            var node = owner.Memories.Find(n => n.Id == id && VisibleMemory(n, Zhihu.ReadingScope, DateTime.UtcNow));
+            if (node == null) throw new InvalidOperationException("这条记忆已经变化，请刷新星图。");
+            return node;
+        }
+
+        internal void SetMemoryPinned(string personaId, string nodeId, bool pinned)
+        {
+            Access(s => {
+                var node = MutableNode(s.Character(personaId), nodeId);
+                if (node.Pinned != pinned) { node.Pinned = pinned; node.UpdatedUtc = DateTime.UtcNow; }
+                return true;
+            }, true);
+        }
+
+        internal void EditMemory(string personaId, string nodeId, string text)
+        {
+            text = Required(text, "记忆", MaxMemoryText);
+            Access(s => {
+                var owner = s.Character(personaId);
+                var node = MutableNode(owner, nodeId);
+                RetireFromContext(owner, node);
+                node.Text = text; node.UpdatedUtc = DateTime.UtcNow;
+                if (s.PersonaId == personaId) s.ConversationRevision++;
+                return true;
+            }, true);
+        }
+
+        internal void DeleteMemory(string personaId, string nodeId)
+        {
+            Access(s => {
+                var owner = s.Character(personaId);
+                var node = MutableNode(owner, nodeId);
+                RetireFromContext(owner, node);
+                owner.Memories.Remove(node);
+                if (s.PersonaId == personaId) s.ConversationRevision++;
+                return true;
+            }, true);
+        }
+
+        // The transcript is still available to its owner. Stop replaying turns that captured or used a superseded fact.
+        private static void RetireFromContext(StoredPersona owner, MemoryNode node)
+        {
+            foreach (var turn in owner.Turns)
+                if ((turn.MemoryIds != null && turn.MemoryIds.Contains(node.Id)) ||
+                    turn.Content.IndexOf(node.Text, StringComparison.OrdinalIgnoreCase) >= 0)
+                    turn.ExcludeFromContext = true;
+        }
+
+        private static MemoryNode SaveUserNote(StoredPersona owner, MemoryKind kind, string text, bool pinned)
+        {
+            var note = owner.Memories.Find(n => n.Kind == kind && String.Equals(n.Text, text, StringComparison.OrdinalIgnoreCase));
+            if (note == null)
+            {
+                note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Kind = kind, Text = text };
+                owner.Memories.Add(note);
+            }
+            note.Pinned |= pinned;
+            note.Source = note.Pinned ? "主人在聊天中要求记住" : "主人在聊天中提起";
+            note.UpdatedUtc = DateTime.UtcNow;
+            return note;
+        }
+
+        private static bool IsStatedInterest(string text)
+        { return !QuestionOrHypothesis.IsMatch(text) && InterestStatement.IsMatch(text); }
+
+        private static void CaptureConversationMemory(StoredPersona owner, ChatEntry message)
+        {
+            string text = message.Content.TrimEnd('。','！','!');
+            if (text.Length > 100 || QuestionOrHypothesis.IsMatch(text)) return;
+            int boundary = text.IndexOfAny(new[] { '，', ',', '。', '；', ';', '！', '!', '\r', '\n' });
+            string fact = boundary < 0 ? text : text.Substring(0, boundary).Trim();
+            MemoryKind kind;
+            if (IsStatedInterest(fact)) kind = MemoryKind.Interest;
+            else if (SharedStatement.IsMatch(text)) { kind = MemoryKind.Shared; fact = text; }
+            else return;
+            var note = SaveUserNote(owner, kind, fact, false);
+            message.MemoryIds = new List<string> { note.Id };
+        }
+
+        private static string ApplyMemoryCommand(StoredPersona owner, ChatMemoryCommand command, string binding)
+        {
+            if (command.Action == "remember")
+            {
+                string text = Required(command.Target, "要记住的内容", MaxMemoryText);
+                SaveUserNote(owner, IsStatedInterest(text) ? MemoryKind.Interest : MemoryKind.Shared, text, true);
+                return "我记住了。你可以在记忆星图里找到它。";
+            }
+            var visible = owner.Memories.Where(n => VisibleMemory(n, binding, DateTime.UtcNow)).ToList();
+            var matches = visible.Where(n => String.Equals(n.Text, command.Target, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count == 0 && command.Target.Length > 0)
+                matches = visible.Where(n => n.Text.IndexOf(command.Target, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            if (matches.Count == 0) return "我在这份人设的长期记忆里没找到这条。你可以打开记忆星图看看原句。";
+            if (matches.Count > 1) return "这几个字能对上好几条记忆。你可以说得具体一点，或者去星图里选中那颗星。";
+            var note = matches[0];
+            RetireFromContext(owner, note);
+            if (command.Action == "forget") { owner.Memories.Remove(note); return "这条已经从我的长期记忆里移除了。"; }
+            int index = note.Text.IndexOf(command.Target, StringComparison.OrdinalIgnoreCase);
+            string corrected = note.Text.Remove(index, command.Target.Length).Insert(index, command.Replacement);
+            note.Text = Required(corrected, "更正后的记忆", MaxMemoryText);
+            note.UpdatedUtc = DateTime.UtcNow;
+            return "我已经把那条记忆改成了「" + note.Text + "」。";
+        }
+
+        private static HashSet<string> Terms(string text)
+        {
+            var terms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match word in Regex.Matches(text, @"[A-Za-z0-9]+|[\u3400-\u9fff]+"))
+            {
+                if (word.Value[0] < 128) { terms.Add(word.Value); continue; }
+                for (int i = 1; i < word.Length; i++) terms.Add(word.Value.Substring(i - 1, 2));
+            }
+            return terms;
+        }
+
+        private static List<MemoryNode> RecallMemories(StoredPersona owner, string input, string binding, DateTime now)
+        {
+            var terms = Terms(input);
+            var ranked = new List<KeyValuePair<MemoryNode,double>>();
+            bool asksInterest = Regex.IsMatch(input, @"兴趣|爱好|喜欢什么|我喜欢");
+            bool asksLetter = Regex.IsMatch(input, @"来信|写给我|寄给我");
+            bool asksReading = Regex.IsMatch(input, @"读过|读了|看过|读到|阅读笔记");
+            bool asksMemory = Regex.IsMatch(input, @"还记得|记不记得|以前说过|上次|回忆|记得我");
+            bool asksName = Regex.IsMatch(input, @"我是谁|我叫什么|我的(?:名字|昵称|小名)|怎么称呼我|叫我什么|怎么叫我");
+            foreach (var note in owner.Memories.Where(n => VisibleMemory(n, binding, now)))
+            {
+                int matches = Terms(note.Text + (IsPostMemory(note.Kind) ? " " + note.Source : "")).Count(terms.Contains);
+                bool category = (asksInterest && note.Kind == MemoryKind.Interest) || (asksLetter && note.Kind == MemoryKind.Letter) ||
+                    (asksReading && note.Kind == MemoryKind.Reading) || (asksName && note.Kind == MemoryKind.Shared && OwnerName.IsMatch(note.Text));
+                if (!category && !asksMemory && matches == 0) continue;
+                double score = Math.Min(matches, 12) + (category ? 5 : 0) + MemoryStrength(note, now) * 0.8;
+                ranked.Add(new KeyValuePair<MemoryNode,double>(note, score));
+            }
+            return ranked.OrderByDescending(pair => pair.Value).ThenByDescending(pair => pair.Key.UpdatedUtc)
+                .Take(MaxRecall).Select(pair => pair.Key).ToList();
+        }
+    }
+}
