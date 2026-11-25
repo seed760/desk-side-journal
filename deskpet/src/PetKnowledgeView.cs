@@ -21,12 +21,12 @@ namespace ZhihuPet
         readonly DispatcherTimer knowledgeHide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(22) };
         readonly Stopwatch knowledgeTime = Stopwatch.StartNew();
         readonly CancellationTokenSource knowledgeLifetime = new CancellationTokenSource();
-        TimeSpan nextIdleCard = TimeSpan.FromMinutes(1), nextAllowedCard;
+        TimeSpan nextIdleCard, nextRead, nextShare, nextLetter;
         ZhihuKnowledgeService knowledgeService;
         Button originalLink;
-        bool fetchingKnowledge;
+        bool fetchingKnowledge, reading;
         bool accountCardVisible;
-        DateTime retryAccountCardAfter;
+        ReadingShare displayedShare;
 
         void InitializeKnowledge()
         {
@@ -37,6 +37,7 @@ namespace ZhihuPet
             grid.ColumnDefinitions.Add(Paper.Col(true));
             grid.ColumnDefinitions.Add(Paper.Col());
             panel.ZhihuAccount.Changed += AccountSourceChanged;
+            panel.ReadingPreferenceChanged += ReadingPreferenceChanged;
             var stamp = knowledgeHeading;
             stamp.Margin = new Thickness(0, 0, 5, 0);
             knowledgeByline.TextWrapping = TextWrapping.NoWrap;
@@ -60,8 +61,8 @@ namespace ZhihuPet
             var close = Paper.Button("×", HideKnowledge);
             close.Width = 19; close.Height = 18; close.MinHeight = 0; close.Padding = new Thickness(0);
             close.BorderThickness = new Thickness(0); close.Foreground = Paper.Soft; close.Background = Brushes.Transparent;
-            close.ToolTip = "收起小知识";
-            AutomationProperties.SetName(close, "收起小知识");
+            close.ToolTip = "收起卡片";
+            AutomationProperties.SetName(close, "收起卡片");
             Paper.Put(grid, close, 0, 1);
             knowledgeCard.Child = grid; knowledgeCard.Width = 258;
             knowledgeCard.HorizontalAlignment = HorizontalAlignment.Center; knowledgeCard.VerticalAlignment = VerticalAlignment.Top;
@@ -72,20 +73,86 @@ namespace ZhihuPet
             knowledgeCard.MouseLeave += delegate { if (knowledgeCard.IsVisible) knowledgeHide.Start(); };
             scene.Children.Add(knowledgeCard);
             knowledgeHide.Tick += delegate { HideKnowledge(); };
-            knowledgeClock.Tick += delegate {
-                if (!CanShareIdleKnowledge()) { DelayKnowledge(); return; }
-                if (knowledgeTime.Elapsed >= nextIdleCard && knowledgeTime.Elapsed >= nextAllowedCard)
-                    RequestKnowledge(false);
-            };
-            Loaded += delegate { DelayKnowledge(); knowledgeClock.Start(); };
+            knowledgeClock.Tick += delegate { OnReadingClock(); };
+            Loaded += delegate { ResetReadingSchedule(); knowledgeClock.Start(); };
             IsVisibleChanged += delegate { DelayKnowledge(); if (!IsVisible) HideKnowledge(); };
         }
 
         void DelayKnowledge() { nextIdleCard = knowledgeTime.Elapsed.Add(TimeSpan.FromMinutes(1)); }
 
+        TimeSpan AfterMinutes(int min, int max)
+        { return knowledgeTime.Elapsed.Add(TimeSpan.FromSeconds(random.Next(min * 60, max * 60 + 1))); }
+
+        void ResetReadingSchedule()
+        {
+            DelayKnowledge();
+            nextRead = AfterMinutes(2, 5);
+            nextShare = AfterMinutes(6, 14);
+            nextLetter = AfterMinutes(35, 65);
+        }
+
+        void ToggleReading()
+        {
+            try
+            {
+                panel.SetReadingAllowed(!prefs.AllowZhihuReading);
+                if (prefs.AllowZhihuReading && !panel.ZhihuAccount.IsConnected) OpenPage("reading");
+            }
+            catch (Exception ex) { ShowBubble("阅读偏好未能保存：" + ex.Message, 7); }
+        }
+
+        void ReadingPreferenceChanged()
+        {
+            HideKnowledge();
+            ResetReadingSchedule();
+        }
+
+        // A clock tick only checks local deadlines. Actual reading and speaking have separate schedules.
+        internal async void OnReadingClock()
+        {
+            if (cleaned || !prefs.AllowZhihuReading || !panel.ZhihuAccount.IsConnected) return;
+            if (!CanShareIdleKnowledge()) { DelayKnowledge(); return; }
+            var now = knowledgeTime.Elapsed;
+            if (now < nextIdleCard || knowledgeCard.IsVisible || reading || fetchingKnowledge) return;
+            try
+            {
+                if (now >= nextRead)
+                {
+                    nextRead = AfterMinutes(28, 58);
+                    reading = true;
+                    try { await panel.ReadOneAsync(knowledgeLifetime.Token); }
+                    finally { reading = false; }
+                    return;
+                }
+                if (now < nextShare || (prefs.MuteKnowledge && now < nextLetter)) return;
+                nextShare = AfterMinutes(14, 32);
+                ReadingShare share = now >= nextLetter ? panel.Reader.PrepareShare(true) : null;
+                if (share == null && !prefs.MuteKnowledge) share = panel.Reader.PrepareShare(false);
+                if (share != null && PresentShare(share) && share.IsLetter) nextLetter = AfterMinutes(120, 240);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("桌宠自主阅读暂停：" + ex.GetType().Name); }
+        }
+
+        internal bool PresentShare(ReadingShare share)
+        {
+            if (!IsVisible || cleaned || share == null || !panel.Reader.IsCurrent(share)) return false;
+            var entry = share.Entry;
+            DisplayKnowledge(new ZhihuKnowledgeCard { Title = entry.Title, Text = share.Text, Author = entry.Author,
+                Url = entry.Url, SourceLabel = entry.Reason }, true);
+            displayedShare = share;
+            knowledgeHeading.Text = share.IsLetter ? "知乎娘来信" : "看山小知识";
+            knowledgeHeading.Foreground = share.IsLetter ? Paper.Coral : Paper.Blue;
+            knowledgeCard.BorderBrush = share.IsLetter ? Paper.Peach : Paper.Line;
+            knowledgeCopy.ToolTip = share.Text;
+            if (knowledgeCard.IsVisible && panel.Reader.MarkShown(share)) return true;
+            HideKnowledge();
+            return false;
+        }
+
         bool CanShareIdleKnowledge()
         {
-            return IsVisible && !prefs.MuteKnowledge && !prefs.Sleeping && !pressing && !IsMouseOver &&
+            return IsVisible && !prefs.Sleeping && !pressing && !IsMouseOver &&
                 !menuOpen && !panel.IsVisible && !panel.IsMiniChatVisible && !panel.IsPocketVisible && !panel.FocusSessionRunning &&
                 (weather == null || !weather.IsVisible) && bubble.Visibility != Visibility.Visible;
         }
@@ -95,24 +162,24 @@ namespace ZhihuPet
             if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(AccountSourceChanged)); return; }
             if (cleaned) return;
             if (accountCardVisible) HideKnowledge();
-            retryAccountCardAfter = DateTime.MinValue;
+            ResetReadingSchedule();
         }
 
         internal async void RequestKnowledge(bool manual)
         {
-            if (cleaned || fetchingKnowledge) return;
+            if (!manual || cleaned || fetchingKnowledge) return;
             DelayKnowledge();
             fetchingKnowledge = true;
             try
             {
                 var account = panel.ZhihuAccount;
-                if (account.IsConnected && (manual || DateTime.UtcNow >= retryAccountCardAfter))
+                if (account.IsConnected)
                 {
                     int revision = account.Revision;
                     try
                     {
                         var posts = await account.RecommendAsync(null, knowledgeLifetime.Token);
-                        if (cleaned || !IsVisible || revision != account.Revision || (!manual && !CanShareIdleKnowledge())) return;
+                        if (cleaned || !IsVisible || revision != account.Revision) return;
                         var post = account.TakeForCard(posts, revision);
                         if (post != null)
                         {
@@ -122,17 +189,15 @@ namespace ZhihuPet
                             }, true);
                             return;
                         }
-                        retryAccountCardAfter = DateTime.UtcNow.AddMinutes(12);
                     }
                     catch (Exception ex)
                     {
                         if (!(ex is InvalidOperationException || ex is TimeoutException || ex is System.IO.InvalidDataException)) throw;
                         if (revision != account.Revision) return;
-                        retryAccountCardAfter = DateTime.UtcNow.AddMinutes(12);
                     }
                 }
                 var card = await knowledgeService.NextAsync(knowledgeLifetime.Token);
-                if (cleaned || !IsVisible || (!manual && !CanShareIdleKnowledge())) return;
+                if (cleaned || !IsVisible) return;
                 DisplayKnowledge(card);
             }
             catch (OperationCanceledException) { }
@@ -146,7 +211,10 @@ namespace ZhihuPet
         {
             if (card == null || !(fromAccount ? ZhihuOfficialClient.IsPostUrl(card.Url) : ZhihuKnowledgeService.IsOriginalUrl(card.Url))) return;
             accountCardVisible = fromAccount;
+            displayedShare = null;
             knowledgeHeading.Text = fromAccount ? "按收藏推荐" : "看山的小知识";
+            knowledgeHeading.Foreground = Paper.Blue; knowledgeCard.BorderBrush = Paper.Line;
+            knowledgeCopy.ToolTip = card.Text;
             bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden;
             knowledgeCopy.Text = card.Text;
             knowledgeByline.Text = card.Author;
@@ -157,12 +225,13 @@ namespace ZhihuPet
             knowledgeCard.Visibility = Visibility.Visible;
             knowledgeHide.Stop();
             if (!knowledgeCard.IsMouseOver) knowledgeHide.Start();
-            nextAllowedCard = knowledgeTime.Elapsed.Add(TimeSpan.FromMinutes(12));
+            nextShare = AfterMinutes(14, 32);
         }
 
         void OpenKnowledgeOriginal()
         {
             string target = originalLink.Tag as string;
+            if (displayedShare != null && !panel.Reader.IsCurrent(displayedShare)) { HideKnowledge(); return; }
             if (!(accountCardVisible ? ZhihuOfficialClient.IsPostUrl(target) : ZhihuKnowledgeService.IsOriginalUrl(target))) return;
             try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
             catch (Win32Exception) { ShowBubble("请先设置默认浏览器，再打开知乎原帖。", 6); }
@@ -173,12 +242,14 @@ namespace ZhihuPet
             knowledgeHide.Stop();
             knowledgeCard.Visibility = Visibility.Hidden;
             accountCardVisible = false;
+            displayedShare = null;
             originalLink.Tag = null;
         }
 
         void StopKnowledge()
         {
             panel.ZhihuAccount.Changed -= AccountSourceChanged;
+            panel.ReadingPreferenceChanged -= ReadingPreferenceChanged;
             knowledgeClock.Stop(); knowledgeHide.Stop(); knowledgeLifetime.Cancel(); knowledgeLifetime.Dispose();
         }
     }

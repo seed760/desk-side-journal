@@ -37,10 +37,11 @@ namespace ZhihuPet
                 var tab = id;
                 var b = Paper.Button(tab == "api" ? "接口" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : "记忆",
                     delegate { settingsPart = tab; settingsMessage = ""; RefreshStage(); });
-                if (id == settingsPart) { b.Foreground = Paper.Blue; b.Background = Paper.BlueTint; }
+                if (id == settingsPart || (id == "zhihu" && settingsPart == "reading"))
+                { b.Foreground = Paper.Blue; b.Background = Paper.BlueTint; }
                 b.Padding = new Thickness(9, 6, 9, 6); b.Margin = new Thickness(4, 0, 0, 0); tabs.Children.Add(b);
             }
-            head.Children.Add(Paper.Text("设置", 26, Paper.Ink, true)); Paper.Put(page, head);
+            head.Children.Add(Paper.Text(settingsPart == "memory" ? "记忆星图" : "设置", settingsPart == "memory" ? 22 : 26, Paper.Ink, true)); Paper.Put(page, head);
             settingsFeedback = Paper.Text(settingsMessage, 12, settingsError ? Paper.Coral : Paper.Green);
             settingsFeedback.Margin = new Thickness(0, 0, 0, 7);
             if (settingsMessage.Length == 0) settingsFeedback.Visibility = Visibility.Collapsed;
@@ -48,6 +49,7 @@ namespace ZhihuPet
             var form = new StackPanel();
             if (settingsPart == "api") BuildApiSettings(form);
             else if (settingsPart == "zhihu") BuildZhihuSettings(form);
+            else if (settingsPart == "reading") BuildReadingDesk(form);
             else if (settingsPart == "persona") BuildPersonaSettings(form);
             else BuildMemory(form);
             var scroll = Paper.Scroll(form); scroll.Padding = new Thickness(0, 0, 4, 0);
@@ -230,15 +232,20 @@ namespace ZhihuPet
         private void BuildMemory(StackPanel form)
         {
             var who = service.ActivePersona; var history = service.History;
-            form.Children.Add(Paper.Text(who.Name + "的聊天记忆", 20, Paper.Ink, true));
-            var detail = Paper.Text("本机保存了 " + (history.Count / 2) + " 轮完整问答。下次聊天将随当前人设发送最近最多 " +
+            form.Children.Add(new MemoryAtlasView(service, delegate {
+                selectedPersona = who.Id; newPersona = false; settingsPart = "persona";
+                settingsMessage = ""; RefreshStage();
+            }));
+            var journal = Paper.Text("近期聊天", 17, Paper.Ink, true);
+            journal.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(journal);
+            var detail = Paper.Text("本机保存了 " + (history.Count / 2) + " 轮问答。聊天时可带上最近 " +
                 CompanionService.MaxContextRounds + " 轮问答，历史文字合计上限 " +
-                CompanionService.MaxContextCharacters.ToString("N0") + " 字符。切换人设会切换到各自的记录。", 13, Paper.Soft);
+                CompanionService.MaxContextCharacters.ToString("N0") + " 字符。", 12, Paper.Soft);
             detail.Margin = new Thickness(0, 8, 0, 14); form.Children.Add(detail);
             var actions = Paper.Buttons(Paper.Button("查看聊天", delegate { Navigate("chat"); }));
-            var clear = Paper.Button("清除这份记忆", delegate {
+            var clear = Paper.Button("清除聊天记录", delegate {
                 if (Confirm("清除「" + who.Name + "」在这台电脑上的全部聊天记录？清除后无法恢复。"))
-                    SettingAction(delegate { service.ClearHistory(); drafts.Remove(who.Id); }, "这份人设的聊天记忆已清除。");
+                    SettingAction(delegate { service.ClearHistory(); drafts.Remove(who.Id); }, "这份人设的聊天记录已清除。");
             });
             clear.Foreground = Paper.Coral; clear.IsEnabled = history.Count > 0; actions.Children.Add(clear); form.Children.Add(actions);
         }

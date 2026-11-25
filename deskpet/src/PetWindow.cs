@@ -50,7 +50,7 @@ namespace ZhihuPet
         {
             panel = toolPanel;
             dataDir = dataDirectory;
-            prefs = DesktopPreferences.Load(dataDir);
+            prefs = panel.DesktopPrefs;
             Title = "知乎娘 · 桌面伙伴";
             Icon = Art.Portrait;
             WindowStyle = WindowStyle.None;
@@ -262,6 +262,7 @@ namespace ZhihuPet
             menu.Items.Add("三子棋", null, delegate { OpenPage("game"); });
             menu.Items.Add("查天气", null, delegate { OpenWeather(); });
             menu.Items.Add("设置", null, delegate { OpenPage("settings"); });
+            menu.Items.Add("阅读手帐", null, delegate { OpenPage("reading"); });
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("退出桌宠", null, delegate { ExitApp(); });
             tray.ContextMenuStrip = menu;
@@ -325,6 +326,9 @@ namespace ZhihuPet
             Add(menu, "一起下三子棋", delegate { OpenPage("game"); }, null, "G");
             Add(menu, "查天气", OpenWeather, null, "W");
             Add(menu, "看山的小知识", delegate { RequestKnowledge(true); });
+            Add(menu, "允许她自己看知乎", ToggleReading, prefs.AllowZhihuReading);
+            Add(menu, "阅读手帐", delegate { OpenPage("reading"); });
+            Add(menu, "记忆星图", delegate { OpenPage("memory"); });
             Add(menu, "待机时分享小知识", delegate
             {
                 prefs.MuteKnowledge = !prefs.MuteKnowledge;
@@ -515,7 +519,8 @@ namespace ZhihuPet
                 return;
             }
             bool wasVisible = panel.IsVisible;
-            panel.Navigate(route == "journal" ? "agenda" : route == "history" ? "chat" : route);
+            if (route == "reading" || route == "memory") panel.OpenSettingsPart(route);
+            else panel.Navigate(route == "journal" ? "agenda" : route == "history" ? "chat" : route);
             if (!wasVisible)
             {
                 var area = CurrentWorkArea();

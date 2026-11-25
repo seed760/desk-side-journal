@@ -79,6 +79,10 @@ namespace ZhihuPet
             var buttons = Paper.Buttons(login, portal);
             buttons.Margin = new Thickness(0, 10, 0, 0); credentials.Children.Add(buttons);
             form.Children.Add(credentials); form.Children.Add(status);
+            var reading = Paper.Button("阅读手帐", delegate { OpenSettingsPart("reading"); });
+            reading.HorizontalAlignment = HorizontalAlignment.Left;
+            reading.Margin = new Thickness(0, 8, 0, 2);
+            form.Children.Add(reading);
             if (!connected) return;
 
             var picker = Paper.Choice();

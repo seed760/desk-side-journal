@@ -18,6 +18,8 @@ namespace ZhihuPet
         private readonly CompanionService service;
         internal string ChatStoreDirectory { get { return service.ChatDataDirectory; } }
         internal ZhihuAccountService ZhihuAccount { get { return service.Zhihu; } }
+        internal readonly DesktopPreferences DesktopPrefs;
+        internal readonly ZhihuReadingService Reader;
         internal bool FocusSessionRunning { get { return IsFocusRunning; } }
         private readonly AgendaView agenda;
         private readonly VoiceInput voiceInput = new VoiceInput();
@@ -38,6 +40,10 @@ namespace ZhihuPet
         public DeskPanel(CompanionService service)
         {
             this.service = service;
+            DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
+            Reader = new ZhihuReadingService(service);
+            Reader.SetEnabled(DesktopPrefs.AllowZhihuReading);
+            ZhihuAccount.Changed += OnReadingBindingChanged;
             Title = "知乎娘 · 桌边手记  v" + ReleaseInfo.Version;
             FontFamily = Paper.BodyFace;
             Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN");
@@ -117,6 +123,8 @@ namespace ZhihuPet
         {
             if (quitting) return;
             quitting = true;
+            ZhihuAccount.Changed -= OnReadingBindingChanged;
+            Reader.Dispose();
             if (sending != null) sending.Cancel();
             if (miniWindow != null) miniWindow.Close();
             if (pocketWindow != null) pocketWindow.Close();
@@ -252,7 +260,8 @@ namespace ZhihuPet
             EndListening();
             var text = composer.Text.Trim(); if (text.Length == 0) return;
             var active = service.ActiveProfile;
-            if (!active.HasKey && !IsLoopback(active.BaseUrl) && ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected) == null)
+            if (!active.HasKey && !IsLoopback(active.BaseUrl) && ChatMemoryCommand.Parse(text) == null &&
+                ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected) == null)
             { chatError = "请先在「连接设置」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); sending = cts;
             pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;
