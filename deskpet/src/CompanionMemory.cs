@@ -82,7 +82,8 @@ namespace ZhihuPet
                 !String.IsNullOrWhiteSpace(node.Text) && node.Text.Length <= MaxMemoryText &&
                 !String.IsNullOrWhiteSpace(node.Source) && Enum.IsDefined(typeof(MemoryKind), node.Kind) &&
                 node.Kind != MemoryKind.Identity && node.UpdatedUtc != default(DateTime) &&
-                (!IsPostMemory(node.Kind) || (ZhihuOfficialClient.IsPostUrl(node.Url) && !String.IsNullOrEmpty(node.Binding)));
+                (!IsPostMemory(node.Kind) || (ZhihuOfficialClient.IsPostUrl(node.Url) && !String.IsNullOrEmpty(node.Binding)) ||
+                    (node.Kind == MemoryKind.Letter && node.Url == null && node.Binding == null && node.Source == QuietLetterSource));
         }
 
         internal static double MemoryStrength(MemoryNode node, DateTime now)

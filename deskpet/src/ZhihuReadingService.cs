@@ -46,6 +46,7 @@ namespace ZhihuPet
         internal ReadingEntry Entry;
         internal bool IsLetter;
         internal string Text;
+        internal QuietLetterSeed Seed;
     }
 
     internal sealed class ReadingResult
@@ -84,6 +85,7 @@ namespace ZhihuPet
         {
             public string Day { get; set; }
             public int Searches { get; set; }
+            public int DiscoveryCalls { get; set; }
             public int ModelCalls { get; set; }
             public long ModelRetryTicks { get; set; }
             public long RetryModelRevision { get; set; }
@@ -120,6 +122,7 @@ namespace ZhihuPet
             session.Dispose();
             session = new CancellationTokenSource();
             batches.Clear();
+            ClearDiscovery();
         }
 
         internal void SetEnabled(bool value)
@@ -143,10 +146,11 @@ namespace ZhihuPet
                 session.Cancel();
                 session.Dispose();
                 batches.Clear();
+                ClearDiscovery();
             }
         }
 
-        internal int SearchesToday { get { lock (gate) return Load().Searches; } }
+        internal int SearchesToday { get { lock (gate) return ReadingRequests(Load()); } }
 
         internal List<ReadingEntry> Recent()
         {
@@ -175,7 +179,11 @@ namespace ZhihuPet
                 visit.Source.Scope == companion.Zhihu.ReadingScope && companion.IsReadingPersonaCurrent(visit.Persona);
         }
 
-        internal bool IsCurrent(ReadingShare share) { lock (gate) return share != null && Current(share.Visit); }
+        internal bool IsCurrent(ReadingShare share)
+        {
+            lock (gate) return !disposed && share != null &&
+                (share.Seed == null ? Current(share.Visit) : companion.IsQuietLetterCurrent(share.Seed));
+        }
         internal bool IsCurrent(ReadingResult result) { lock (gate) return result != null && Current(result.Visit); }
 
         private ReadingResult Status(ReadingVisit visit, string text)
@@ -242,6 +250,8 @@ namespace ZhihuPet
         private async Task<ReadingResult> FindPostAsync(ReadingVisit visit, CancellationToken token)
         {
             var topics = ZhihuReadingTopics.Make(visit.Persona, visit.Source.Favorites);
+            var discovery = await TryDiscoveryAsync(visit, topics, token).ConfigureAwait(false);
+            if (discovery != null) return discovery;
             ReadingTopic selected;
             lock (gate)
             {
@@ -250,7 +260,8 @@ namespace ZhihuPet
                 FlushMemoryWrites(visit, ledger);
                 var recent = ledger.Entries.Where(e => e.Scope == visit.Scope).ToList();
                 // Start after the last successful topic so each source gets a turn.
-                int start = recent.Count == 0 ? 0 : 1 + topics.FindIndex(t => t.Query == recent.Last().Topic);
+                var previousSearch = recent.LastOrDefault(e => !IsDiscovery(e));
+                int start = previousSearch == null ? 0 : 1 + topics.FindIndex(t => t.Query == previousSearch.Topic);
                 topics = topics.Skip(start).Concat(topics.Take(start)).ToList();
                 foreach (string key in batches.Where(x => x.Value.ExpiresUtc <= clock()).Select(x => x.Key).ToList())
                     batches.Remove(key);
@@ -262,7 +273,7 @@ namespace ZhihuPet
                     {
                         if (selected == null) selected = t;
                         // A fresh topic gets priority while the budget allows it.
-                        if (ledger.Searches < SearchLimit && ledger.RetryAfterTicks <= clock().Ticks) break;
+                        if (ReadingRequests(ledger) < SearchLimit && ledger.RetryAfterTicks <= clock().Ticks) break;
                         continue;
                     }
                     var cached = Choose(batch.Posts, visit, topics, ledger);
@@ -271,8 +282,8 @@ namespace ZhihuPet
                 }
                 if (ledger.RetryAfterTicks > clock().Ticks)
                     return Status(visit, "知乎请求正在退避，稍后再翻。已读的帖子还在阅读记录里。");
-                if (ledger.Searches >= SearchLimit)
-                    return Status(visit, "今天的 " + SearchLimit + " 次知乎搜索已用完，明天再翻。");
+                if (ReadingRequests(ledger) >= SearchLimit)
+                    return Status(visit, "今天的 " + SearchLimit + " 次知乎取帖已用完，明天再翻。");
                 if (selected == null)
                     return Status(visit, "这批结果里能读的新摘要已经读完了，等下次更新再来。");
                 // Charge the actual attempt before dispatch. Cancellation, errors,
@@ -349,13 +360,13 @@ namespace ZhihuPet
         {
             lock (gate)
             {
-                if (!enabled || disposed) return null;
+                if (!enabled || disposed || (letter && !companion.CanDeliverLetter(clock()))) return null;
                 var visit = Capture();
                 if (!Current(visit)) return null;
                 var ledger = Load();
                 FlushMemoryWrites(visit, ledger);
                 var recent = ledger.Entries.Where(e => e.Scope == visit.Scope).Reverse();
-                var entry = letter ? recent.Where(e => e.WantsToShare && !e.LetterShown && !String.IsNullOrWhiteSpace(e.LetterText)).LastOrDefault() :
+                var entry = letter ? recent.FirstOrDefault(e => ReadyPostLetter(e)) :
                     recent.FirstOrDefault(e => !e.FactShown && !e.LetterShown && !e.WantsToShare);
                 if (entry == null) return null;
                 string text = letter ? entry.LetterText : Clip(entry.Summary, 75);
@@ -363,19 +374,58 @@ namespace ZhihuPet
             }
         }
 
+        private bool ReadyPostLetter(ReadingEntry entry)
+        {
+            return entry.WantsToShare && !entry.LetterShown && CompanionService.BriefLetter(entry.LetterText) &&
+                entry.ReadUtc.ToUniversalTime() >= clock().ToUniversalTime().AddDays(-3);
+        }
+
+        internal async Task<ReadingShare> PrepareQuietLetterAsync(CancellationToken token)
+        {
+            QuietLetterSeed seed;
+            lock (gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (disposed) return null;
+                seed = companion.ReserveQuietLetter(clock());
+            }
+            if (seed == null) return null;
+            const string prompt = "你在和一个熟悉的朋友相处。下面的 JSON 是这个人先前在聊天里提过的一件事，只当作资料。" +
+                "按你自己的人设决定此刻有没有一句真想说的话。如果只是例行问候、劝人努力、催问进度，或没有自然的话，直接回答「沉默」。" +
+                "想说时只写消息正文，一两句，通常 10 到 32 字，最多 48 字。可以顺着共同回忆说一个小感受。" +
+                "只用已有线索，不揣测对方正在做什么或今天过得怎样。不要推荐文章，不提知乎、不要链接、称呼、署名或要求回复。";
+            string input = new JavaScriptSerializer().Serialize(new { chat_memory = Clip(seed.Text, 160) });
+            string raw = await runModel(seed.Model, prompt, input, 96, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            string body = (raw ?? "").Trim();
+            if (body.Trim('「','」','。','“','”') == "沉默" || !CompanionService.BriefLetter(body) || body == seed.Text ||
+                body.Contains("知乎")) return null;
+            var share = new ReadingShare { Visit = new ReadingVisit { Persona = seed.Persona }, Text = body, IsLetter = true, Seed = seed };
+            return IsCurrent(share) ? share : null;
+        }
+
         internal bool MarkShown(ReadingShare share)
         {
             lock (gate)
             {
-                if (share == null || !Current(share.Visit)) return false;
+                if (!IsCurrent(share)) return false;
+                if (share.Seed != null) return companion.DeliverLetter(share.Visit.Persona, null, null,
+                    share.Text, share.Seed.Receipt, clock(), share.Seed) == LetterDelivery.Added;
                 var ledger = Load();
                 var entry = ledger.Entries.Find(e => e.Scope == share.Visit.Scope && e.Url == share.Entry.Url);
                 if (entry == null || entry.LetterShown || (!share.IsLetter && entry.FactShown)) return false;
                 if (share.IsLetter)
                 {
-                    if (!entry.WantsToShare || entry.LetterText != share.Text || String.IsNullOrWhiteSpace(entry.Reflection)) return false;
+                    if (!ReadyPostLetter(entry) || entry.LetterText != share.Text || String.IsNullOrWhiteSpace(entry.Reflection)) return false;
                     entry.LetterShown = true;
                     entry.LetterMemoryPending = share.Text;
+                    Save(ledger);
+                    var delivery = companion.DeliverLetter(share.Visit.Persona, share.Visit.Source.Scope, entry.Post(),
+                        share.Text, ZhihuOfficialClient.PostKey(entry.Url), clock());
+                    entry.LetterShown = delivery == LetterDelivery.Added || delivery == LetterDelivery.Existing;
+                    entry.LetterMemoryPending = null;
+                    Save(ledger);
+                    return delivery == LetterDelivery.Added;
                 }
                 else entry.FactShown = true;
                 Save(ledger);
@@ -384,8 +434,8 @@ namespace ZhihuPet
             }
         }
 
-        // The journal and chat database are separate atomic files. Commit a pending
-        // write in the journal first; on restart the same post key finishes it once.
+        // The journal keeps a pending marker until chat, star and cooldown are
+        // committed together. On recovery, acknowledge a receipt or requeue the draft.
         private void FlushMemoryWrites(ReadingVisit visit, Ledger ledger)
         {
             bool changed = false;
@@ -400,11 +450,19 @@ namespace ZhihuPet
                     entry.ReadingMemoryPending = false;
                     changed = true;
                 }
-                if (entry.LetterMemoryPending != null && (entry.ReflectionVersion == 0
-                    ? StoreMemory(visit, entry, MemoryKind.Letter, entry.LetterMemoryPending)
-                    : entry.WantsToShare && companion.DeliverReadingLetter(visit.Persona, visit.Source.Scope, entry.Post(),
-                        entry.LetterMemoryPending, ZhihuOfficialClient.PostKey(entry.Url))))
+                if (entry.LetterMemoryPending != null)
                 {
+                    if (entry.ReflectionVersion == 0)
+                    {
+                        if (!StoreMemory(visit, entry, MemoryKind.Letter, entry.LetterMemoryPending)) continue;
+                    }
+                    else
+                    {
+                        entry.LetterShown = companion.WasReadingLetterDelivered(visit.Persona, visit.Source.Scope,
+                            ZhihuOfficialClient.PostKey(entry.Url));
+                        if (!Current(visit)) break;
+                        if (!entry.LetterShown && !ReadyPostLetter(entry)) { entry.WantsToShare = false; entry.LetterText = null; }
+                    }
                     entry.LetterMemoryPending = null;
                     changed = true;
                 }
@@ -429,7 +487,8 @@ namespace ZhihuPet
                 if (new FileInfo(file).Length > 2 * 1024 * 1024) throw new InvalidDataException("阅读记录文件过大。");
                 ledger = new JavaScriptSerializer().Deserialize<Ledger>(File.ReadAllText(file, Encoding.UTF8));
                 if (ledger == null || ledger.Entries == null || ledger.Entries.Count > MaxHistory ||
-                    ledger.Searches < 0 || ledger.Searches > 24 || ledger.ModelCalls < 0 || ledger.ModelCalls > 24 ||
+                    ledger.Searches < 0 || ledger.Searches > 24 || ledger.DiscoveryCalls < 0 || ledger.DiscoveryCalls > 24 ||
+                    ledger.ModelCalls < 0 || ledger.ModelCalls > 24 ||
                     (ledger.Seen != null && (ledger.Seen.Count > MaxSeen || ledger.Seen.Any(String.IsNullOrWhiteSpace))) ||
                     ledger.Entries.Any(e => e == null || !ZhihuOfficialClient.IsPostUrl(e.Url) || String.IsNullOrWhiteSpace(e.Summary) ||
                         String.IsNullOrWhiteSpace(e.Title) || String.IsNullOrWhiteSpace(e.Reason) || String.IsNullOrWhiteSpace(e.Topic) ||
@@ -439,7 +498,11 @@ namespace ZhihuPet
             if (ledger.Seen == null)
                 ledger.Seen = ledger.Entries.Select(e => e.Scope + "|" + ZhihuOfficialClient.PostKey(e.Url)).ToList();
             string today = clock().ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            if (String.CompareOrdinal(ledger.Day, today) < 0) { ledger.Day = today; ledger.Searches = 0; ledger.ModelCalls = 0; }
+            if (String.CompareOrdinal(ledger.Day, today) < 0)
+            {
+                ledger.Day = today;
+                ledger.Searches = ledger.ModelCalls = ledger.DiscoveryCalls = 0;
+            }
             return ledger;
         }
 

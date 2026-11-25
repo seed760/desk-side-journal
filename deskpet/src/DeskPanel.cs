@@ -20,6 +20,7 @@ namespace ZhihuPet
         internal ZhihuAccountService ZhihuAccount { get { return service.Zhihu; } }
         internal readonly DesktopPreferences DesktopPrefs;
         internal readonly ZhihuReadingService Reader;
+        internal readonly ZhihuKnowledgeService Knowledge;
         internal bool FocusSessionRunning { get { return IsFocusRunning; } }
         private readonly AgendaView agenda;
         private readonly VoiceInput voiceInput = new VoiceInput();
@@ -41,6 +42,7 @@ namespace ZhihuPet
         {
             this.service = service;
             DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
+            Knowledge = new ZhihuKnowledgeService(service.ChatDataDirectory, service.Zhihu);
             Reader = new ZhihuReadingService(service);
             Reader.SetPace(DesktopPrefs.ReadingPace);
             Reader.SetEnabled(DesktopPrefs.AllowZhihuReading);
@@ -130,6 +132,7 @@ namespace ZhihuPet
             ZhihuAccount.Changed -= RefreshChatTimeline;
             service.LetterDelivered -= OnChatLetterDelivered;
             Reader.Dispose();
+            CloseZhihuBrowser();
             if (sending != null) sending.Cancel();
             if (miniWindow != null) miniWindow.Close();
             if (pocketWindow != null) pocketWindow.Close();

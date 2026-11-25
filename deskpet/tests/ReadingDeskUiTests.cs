@@ -27,6 +27,8 @@ namespace ZhihuPet
                 token.ThrowIfCancellationRequested();
                 if (uri.AbsolutePath == "/api/v1/user/favlists" || uri.AbsolutePath == "/api/v1/user/collections")
                     return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
+                if (uri.AbsolutePath == "/api/v1/user/question_recommendations")
+                    return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
                 Check(uri.AbsolutePath == "/api/v1/content/zhihu_search", "Unexpected request: " + uri.AbsolutePath);
                 Searches++;
                 var titles = new[] {"第一次观星，该从哪里开始？","怎样拍摄星空？","为什么星星有不同的颜色？"};
@@ -185,7 +187,9 @@ namespace ZhihuPet
                     Check(prepared != null && !service.GetMemoryNodes(persona).Any(n => n.Kind == MemoryKind.Letter),"Drafting is not delivery.");
                     panel.Navigate("chat"); Pump(panel);
                     Find<TextBox>(panel).Single(t => !t.IsReadOnly).Text = "我正在写的草稿";
-                    PetField("nextLetter").SetValue(pet,TimeSpan.Zero); pet.OnReadingClock(); Pump(panel);
+                    Check((TimeSpan)PetField("nextLetter").GetValue(pet) >= TimeSpan.FromMinutes(45),
+                        "Enabling or speeding up reading must not send a startup letter.");
+                    Check(pet.TryDeliverLetterAsync(false).GetAwaiter().GetResult(), "Dispatch a post during a scheduled post-letter opportunity."); Pump(panel);
                     Check(service.Transcript.Count(t => t.Role == "letter" && t.Content == ReadingModel.Letter) == 1 &&
                         service.GetMemoryNodes(persona).Count(n => n.Kind == MemoryKind.Letter && n.Url == entry.Url) == 1 &&
                         !panel.Reader.MarkShown(prepared),"Automatic silent delivery writes one real chat letter and one memory.");
@@ -207,9 +211,16 @@ namespace ZhihuPet
                     Check(panel.Reader.PrepareShare(true) == null,"A private model reflection creates no letter.");
                     panel.Hide(); Pump(panel);
                     var memories = service.GetMemoryNodes(persona).Select(n => n.Id).ToArray();
+                    var historyCount = service.Transcript.Count;
+                    panel.Knowledge.AcceptHotPage(new[] { new ZhihuKnowledgeCard { Title = "夜空中为什么会有流星？", Author = "看星星",
+                        Text = "流星体进入大气层时，会形成一道可见的光迹。", Url = "https://www.zhihu.com/question/991" } });
+                    panel.SetReadingAllowed(false);
                     Due(pet,false);
-                    Check(Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识") && panel.Reader.Recent().Any(e => e.FactShown) &&
-                        service.GetMemoryNodes(persona).Select(n => n.Id).SequenceEqual(memories),"Idle fact adds no memory.");
+                    Until(pet,() => Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识"), "An idle fact must work with autonomous reading disabled.");
+                    Check(Find<Button>(pet).Any(b => b.IsVisible && Equals(b.Tag,"https://www.zhihu.com/question/991")) &&
+                        service.Transcript.Count == historyCount && service.GetMemoryNodes(persona).Select(n => n.Id).SequenceEqual(memories),
+                        "Kanshan uses the public hot page and never writes letters, chat or memory.");
+                    panel.SetReadingAllowed(true);
                     panel.DesktopPrefs.Sleeping = true;
                     Due(pet,true); Check(panel.Reader.Recent().Count == 2,"Sleep suppresses reading.");
                     panel.DesktopPrefs.Sleeping = false;

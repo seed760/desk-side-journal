@@ -26,6 +26,25 @@ internal static class ServiceTests
         throw new Exception("Expected " + typeof(T).Name);
     }
 
+    private static void TransientStorageLock(string root)
+    {
+        string path = Path.Combine(root, "interrupted-replace.json");
+        File.WriteAllText(path, "first");
+        Task write;
+        bool unchanged;
+        using (var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            write = Task.Factory.StartNew(() => CompanionService.Persist(path, Encoding.UTF8.GetBytes("second")),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            bool started = SpinWait.SpinUntil(() => write.IsCompleted || Directory.GetFiles(root, "interrupted-replace.json.*.tmp").Length == 1, 3000);
+            Thread.Sleep(35);
+            unchanged = started && !write.IsCompleted && File.ReadAllText(path) == "first";
+        }
+        write.GetAwaiter().GetResult();
+        Check(unchanged, "A brief read without delete sharing must leave the old data intact");
+        Check(File.ReadAllText(path) == "second", "A short Windows file lock must not lose the persisted update");
+    }
+
     private sealed class LocalApi : IDisposable
     {
         private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
@@ -489,7 +508,7 @@ internal static class ServiceTests
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner"));
+        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

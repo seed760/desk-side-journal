@@ -42,7 +42,7 @@ namespace ZhihuPet
         SpeechSynthesizer voice;
         Point downScreen, downWindow, lastPoint, velocity;
         DateTime lastMove, nextRoam, lastAttempt;
-        bool pressing, dragged, cleaned, exiting;
+        bool pressing, dragged, cleaned, exiting, shownTrayHint;
         string activity = "idle";
         static readonly string[] ShortNames = { "聊天", "待办", "专注", "下棋", "天气", "休息", "收起" };
 
@@ -78,6 +78,12 @@ namespace ZhihuPet
             };
             IsVisibleChanged += delegate {
                 UpdateStacking();
+                if (!cleaned)
+                {
+                    tray.Text = IsVisible ? Title + "  v" + ReleaseInfo.Version : "知乎娘已收起 · 单击头像叫她回来";
+                    if (IsVisible) roamTimer.Start();
+                    else roamTimer.Stop();
+                }
                 if (!IsVisible) { EndHover(); panel.HideCompacts(); CloseCompactWeather(); }
                 RefreshFigureMotion();
             };
@@ -103,7 +109,6 @@ namespace ZhihuPet
             ScheduleRoam();
             roamTimer.Interval = TimeSpan.FromMilliseconds(75);
             roamTimer.Tick += TickMovement;
-            roamTimer.Start();
             Loaded += delegate
             {
                 RefreshFigureMotion();
@@ -111,7 +116,7 @@ namespace ZhihuPet
             };
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
             {
-                if (!exiting) { e.Cancel = true; Hide(); }
+                if (!exiting) { e.Cancel = true; Dispatcher.BeginInvoke(new Action(HideToTray)); }
             };
         }
 
@@ -266,7 +271,10 @@ namespace ZhihuPet
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("退出桌宠", null, delegate { ExitApp(); });
             tray.ContextMenuStrip = menu;
-            tray.DoubleClick += delegate { Recall(); };
+            tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e) {
+                if (e.Button == Forms.MouseButtons.Left) Recall();
+            };
+            tray.BalloonTipClicked += delegate { if (!IsVisible) Recall(); };
             tray.Visible = true;
         }
 
@@ -275,6 +283,8 @@ namespace ZhihuPet
             if (String.IsNullOrWhiteSpace(text)) return;
             HideKnowledge();
             DelayKnowledge();
+            bubble.Background = Paper.White;
+            bubble.BorderBrush = Paper.Line;
             string compact = String.Join(" ", text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
             int clip = compact.Length > 35 ? 34 : compact.Length;
             if (clip > 0 && char.IsHighSurrogate(compact[clip - 1]) && clip < compact.Length) clip--;
@@ -326,6 +336,7 @@ namespace ZhihuPet
             Add(menu, "一起下三子棋", delegate { OpenPage("game"); }, null, "G");
             Add(menu, "查天气", OpenWeather, null, "W");
             Add(menu, "看山的小知识", delegate { RequestKnowledge(true); });
+            Add(menu, "打开知乎热榜", delegate { panel.OpenZhihuBrowser(ZhihuBrowserWindow.HotUrl); });
             Add(menu, "允许她自己看知乎", ToggleReading, prefs.AllowZhihuReading);
             Add(menu, "阅读手帐", delegate { OpenPage("reading"); });
             Add(menu, "记忆星图", delegate { OpenPage("memory"); });
@@ -350,7 +361,7 @@ namespace ZhihuPet
             Add(menu, "空闲时散步", delegate { prefs.Roam = !prefs.Roam; ScheduleRoam(); Persist(); }, prefs.Roam);
             Add(menu, "朗读聊天回复", delegate { prefs.Speak = !prefs.Speak; if (!prefs.Speak && voice != null) voice.SpeakAsyncCancelAll(); Persist(); }, prefs.Speak);
             Add(menu, prefs.Sleeping ? "叫醒她" : "让她休息", ToggleSleep, null, "Z");
-            Add(menu, "暂时收起到托盘", delegate { Hide(); });
+            Add(menu, "暂时收起到托盘", HideToTray, null, "单击托盘头像唤回");
             Add(menu, "退出桌宠", ExitApp);
             menu.IsOpen = true;
         }
@@ -593,9 +604,25 @@ namespace ZhihuPet
             weather.ShowCompact(CurrentWorkArea(), FigureBounds());
         }
 
+        private void HideToTray()
+        {
+            if (cleaned || exiting || !IsVisible) return;
+            panel.CloseZhihuBrowser();
+            if (panel.IsVisible) panel.Hide();
+            if (weather != null && !weather.IsCompact) weather.Close();
+            Hide();
+            if (!shownTrayHint)
+            {
+                shownTrayHint = true;
+                tray.ShowBalloonTip(4500, "知乎娘已收起", "单击任务栏通知区的知乎娘头像就能叫她回来。头像也可能在小箭头里。", Forms.ToolTipIcon.Info);
+            }
+        }
+
         internal void Recall()
         {
+            if (cleaned || exiting) return;
             if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             ClampTo(CurrentWorkArea());
             Activate();
             ShowBubble(prefs.Sleeping ? "我在这儿。点一下就醒。" : "在呢。", 4);

@@ -54,5 +54,20 @@ namespace ZhihuPet
         {
             return Read((current, secret, cancel) => client.SearchAsync(secret, topic, cancel), token, expectedRevision);
         }
+
+        internal Task<List<ZhihuPost>> HotPostsAsync(int expectedRevision, CancellationToken token)
+        {
+            return Read((current, secret, cancel) => client.HotListAsync(secret, cancel), token, expectedRevision, false);
+        }
+
+        internal Task<List<ZhihuPost>> RecommendedQuestionsAsync(int expectedRevision, CancellationToken token)
+        {
+            return Read((current, secret, cancel) => client.RecommendedQuestionsAsync(secret, cancel), token, expectedRevision, false);
+        }
+
+        internal Task<List<ZhihuPost>> AnswersForReading(int expectedRevision, ZhihuPost question, CancellationToken token)
+        {
+            return Read((current, secret, cancel) => client.AnswersForQuestionAsync(secret, question, cancel), token, expectedRevision, false);
+        }
     }
 }

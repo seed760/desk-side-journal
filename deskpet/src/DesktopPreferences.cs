@@ -14,6 +14,7 @@ namespace ZhihuPet
         public bool Speak { get; set; }
         public bool Sleeping { get; set; }
         public bool MuteKnowledge { get; set; }
+        public bool MuteLetters { get; set; }
         public bool AllowZhihuReading { get; set; }
         public int ReadingPace { get; set; }
         public bool Topmost { get; set; }

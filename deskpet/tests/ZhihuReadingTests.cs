@@ -28,6 +28,7 @@ namespace ZhihuPet
             internal readonly CompanionService Companion;
             internal readonly List<string> Queries = new List<string>();
             internal Func<string, Task<string>> Search;
+            internal Func<string, Task<string>> Discovery;
             internal Func<string, Task<string>> Model;
             internal int ReflectionRequests;
             internal int FavoriteCalls;
@@ -38,6 +39,9 @@ namespace ZhihuPet
                 var client = new ZhihuOfficialClient((uri, key, token) => {
                     if (uri.AbsolutePath.EndsWith("/favlists")) return Task.FromResult(
                         "{\"Code\":0,\"Data\":{\"Items\":[{\"UrlToken\":7,\"Title\":\"图书角\",\"IsPublic\":true}]}}");
+                    if (uri.AbsolutePath.EndsWith("/question_recommendations") || uri.AbsolutePath.EndsWith("/question_answers"))
+                        return Discovery == null ? Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}") :
+                            Discovery(uri.AbsolutePath);
                     if (!uri.AbsolutePath.EndsWith("/zhihu_search"))
                     {
                         FavoriteCalls++;
@@ -371,7 +375,53 @@ namespace ZhihuPet
                 Check((await reader.ReadAsync(token)).Message.Contains("退避") && reader.SearchesToday == 3, "No attempts during the backoff");
                 f.Now = f.Now.AddMinutes(2);
                 f.Search = q => Task.FromResult(Rows(q, 3400));
-                Check((await reader.ReadAsync(token)).Entry != null && reader.SearchesToday == 4, "Network recovery resumes normal discovery");
+                Check((await reader.ReadAsync(token)).Entry != null && f.Queries.Count == 4 && reader.SearchesToday == 5,
+                    "Network recovery tries recommendations and falls back to normal search if they are empty");
+            }
+        }
+
+        private static async Task DiscoverySources(string dir)
+        {
+            var f = new Fixture(dir);
+            var token = CancellationToken.None;
+            await f.Account.ConnectAsync("fake-sources", token);
+            f.Search = q => Task.FromResult(Rows(q, 6500 + f.Queries.Count * 50));
+            f.Model = input => Task.FromResult(Decision(false));
+            var calls = new List<string>();
+            f.Discovery = path => {
+                calls.Add(path);
+                return Task.FromResult(path.EndsWith("/question_recommendations")
+                    ? "{\"Code\":0,\"Data\":{\"Items\":[{\"Title\":\"游戏资料\",\"Url\":\"https://www.zhihu.com/question/86\"}]}}"
+                    : "{\"Code\":0,\"Data\":{\"Items\":[{\"Summary\":\"游戏的做法原本是让读者先自己尝试。\",\"Url\":\"https://www.zhihu.com/question/86/answer/66\"}]}}");
+            };
+            var cards = new[] {
+                new ZhihuKnowledgeCard { Title = "游戏推荐实录", Text = "首页摘要讲的是游戏的调试方法。", Url = "https://zhuanlan.zhihu.com/p/800" },
+                new ZhihuKnowledgeCard { Title = "伪造链接", Text = "跳过不合法的来源。", Url = "https://example.com/question/12/answer/34" }
+            };
+            using (var reader = f.Reader())
+            {
+                reader.SetEnabled(true);
+                reader.SetPageRecommendations(cards, f.Account.Revision);
+                var page = (await reader.ReadAsync(token)).Entry;
+                Check(page != null && page.Url == cards[0].Url && page.Topic == "知乎首页推荐" &&
+                    f.Queries.Count == 0 && calls.Count == 0 && reader.SearchesToday == 0 && reader.ModelCallsToday == 1,
+                    "Homepage excerpt is read directly and only costs the reflection model");
+                Check((await reader.ReadAsync(token)).Entry.Topic == "游戏" && f.Queries.Count == 1, "Search takes a turn after a recommendation");
+                f.Now = f.Now.AddMinutes(30);
+                var recommendation = (await reader.ReadAsync(token)).Entry;
+                Check(recommendation != null && recommendation.Topic == "知乎画像荐题" && recommendation.Title == "游戏资料" &&
+                    recommendation.Url.EndsWith("/answer/66") && recommendation.Summary.StartsWith("游戏的做法") &&
+                    calls.Count == 2 && f.Queries.Count == 1 && reader.SearchesToday == 3 && reader.ModelCallsToday == 3,
+                    "Profile recommendations are genuine answer summaries and both requests charge the fetch budget");
+                int revision = f.Account.Revision;
+                await f.Account.ConnectAsync("fake-second-sources", token);
+                reader.SetPageRecommendations(cards, revision);
+                Check((await reader.ReadAsync(token)).Entry.Topic == "游戏", "A captured home page cannot leak across account bindings");
+                f.Now = f.Now.AddMinutes(30);
+                f.Discovery = path => { calls.Add(path); return Task.FromResult("{\"Code\":20001}"); };
+                var fallback = (await reader.ReadAsync(token)).Entry;
+                Check(fallback != null && fallback.Topic == "游戏" && f.Account.ReadingScope != null && calls.Count == 3,
+                    "Optional recommendation denial still permits search and preserves a working account");
             }
         }
 
@@ -477,6 +527,32 @@ namespace ZhihuPet
             }
         }
 
+        private static async Task BriefLetterDrafts(string dir)
+        {
+            var f = new Fixture(dir);
+            var token = CancellationToken.None;
+            await f.Account.ConnectAsync("fixture-brief-letters", token);
+            f.Search = topic => Task.FromResult(Rows(topic, 5941));
+            string longDraft = new string('长', CompanionService.MaxLetterLength + 1);
+            string reflection = "我想再看看它是怎么得出这个结论的。";
+            var json = new JavaScriptSerializer();
+            f.Model = input => Task.FromResult(json.Serialize(new { reflection = reflection, share = true, letter = longDraft }));
+            using (var reader = f.Reader())
+            {
+                reader.SetEnabled(true);
+                var result = await reader.ReadAsync(token);
+                Check(result.Entry.Reflection == reflection && !result.Entry.WantsToShare && reader.PrepareShare(true) == null &&
+                    reader.ModelCallsToday == 1, "An oversized post draft stays out of the mail queue but keeps the reflection");
+                string path = Path.Combine(dir, "zhihu-reading.json");
+                var ledger = json.Deserialize<InterruptedLedger>(File.ReadAllText(path));
+                ledger.Entries[0].WantsToShare = true;
+                ledger.Entries[0].LetterText = longDraft;
+                File.WriteAllText(path, json.Serialize(ledger));
+                Check(reader.PrepareShare(true) == null && reader.Recent().Single().ReflectionStatusLabel == "留在手帐" &&
+                    !f.Companion.Transcript.Any(t => t.Role == "letter"), "Legacy oversized unsent drafts never resurface");
+            }
+        }
+
         public static void Main()
         {
             string root = Path.Combine(Path.GetTempPath(), "Zhihu-reading-" + Guid.NewGuid().ToString("N"));
@@ -486,8 +562,10 @@ namespace ZhihuPet
                 LimitsAndFailures(Path.Combine(root, "quota")).GetAwaiter().GetResult();
                 StaleReads(Path.Combine(root, "stale")).GetAwaiter().GetResult();
                 RotateOnEmpty(Path.Combine(root, "rotate")).GetAwaiter().GetResult();
+                DiscoverySources(Path.Combine(root, "sources")).GetAwaiter().GetResult();
                 ReadMemoryDiscovery(Path.Combine(root, "discovery")).GetAwaiter().GetResult();
                 ReflectionAndRecovery(Path.Combine(root, "reflections")).GetAwaiter().GetResult();
+                BriefLetterDrafts(Path.Combine(root, "brief")).GetAwaiter().GetResult();
                 UpgradeLedger(Path.Combine(root, "upgrade")).GetAwaiter().GetResult();
                 RealModelTransport(Path.Combine(root, "http")).GetAwaiter().GetResult();
             }

@@ -1,6 +1,4 @@
 using System;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -14,6 +12,23 @@ namespace ZhihuPet
     {
         internal event Action ReadingPreferenceChanged;
         private ReadingResult lastReading;
+        private ZhihuBrowserWindow zhihuBrowser;
+        internal bool IsBrowsingZhihu { get { return zhihuBrowser != null && zhihuBrowser.IsVisible; } }
+
+        internal void OpenZhihuBrowser(string url)
+        {
+            if (quitting || !ZhihuBrowserWindow.Allowed(url)) return;
+            if (zhihuBrowser != null) { zhihuBrowser.Navigate(url); zhihuBrowser.Activate(); return; }
+            int revision = ZhihuAccount.Revision;
+            zhihuBrowser = new ZhihuBrowserWindow(service.ChatDataDirectory, url,
+                cards => Knowledge.AcceptHotPage(cards), cards => {
+                    if (DesktopPrefs.AllowZhihuReading) Reader.SetPageRecommendations(cards, revision);
+                });
+            zhihuBrowser.Closed += delegate { zhihuBrowser = null; };
+            zhihuBrowser.Show();
+        }
+
+        internal void CloseZhihuBrowser() { if (zhihuBrowser != null) zhihuBrowser.Close(); }
 
         private void OnReadingBindingChanged()
         {
@@ -83,10 +98,12 @@ namespace ZhihuPet
         private void BuildReadingDesk(StackPanel form)
         {
             bool allowed = DesktopPrefs.AllowZhihuReading;
-            var heading = new DockPanel();
+            var heading = new StackPanel();
             var back = Paper.Button("知乎连接", delegate { OpenSettingsPart("zhihu"); });
-            DockPanel.SetDock(back, Dock.Right); heading.Children.Add(back);
-            heading.Children.Add(Paper.Text("阅读手帐", 23, Paper.Ink, true)); form.Children.Add(heading);
+            var browser = Paper.Button("打开知乎热榜", delegate { OpenZhihuBrowser(ZhihuBrowserWindow.HotUrl); });
+            heading.Children.Add(Paper.Text("阅读手帐", 23, Paper.Ink, true));
+            heading.Children.Add(Paper.Buttons(browser, back));
+            form.Children.Add(heading);
             var controls = new StackPanel();
             var allow = new CheckBox { Content = "允许她自己看知乎", IsChecked = allowed,
                 FontSize = 16, FontFamily = Paper.Face, Foreground = Paper.Ink, VerticalContentAlignment = VerticalAlignment.Center };
@@ -95,6 +112,15 @@ namespace ZhihuPet
                 catch (Exception ex) { allow.IsChecked = DesktopPrefs.AllowZhihuReading; ReadingFeedback(ex.Message); }
             };
             controls.Children.Add(allow);
+            var letters = new CheckBox { Content = "允许她偶尔来信", IsChecked = !DesktopPrefs.MuteLetters,
+                FontSize = 14, FontFamily = Paper.Face, Foreground = Paper.Ink, Margin = new Thickness(0,6,0,0) };
+            letters.Click += delegate {
+                bool previous = DesktopPrefs.MuteLetters;
+                DesktopPrefs.MuteLetters = letters.IsChecked != true;
+                try { DesktopPrefs.Save(service.DataDirectory); }
+                catch (Exception ex) { DesktopPrefs.MuteLetters = previous; letters.IsChecked = !previous; ReadingFeedback(ex.Message); }
+            };
+            controls.Children.Add(letters);
             var paceRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
             var label = Paper.Text("阅读效率", 13, Paper.Soft); label.Margin = new Thickness(0, 0, 10, 0); paceRow.Children.Add(label);
             var pace = Paper.Choice();
@@ -112,7 +138,7 @@ namespace ZhihuPet
             try
             {
                 history = Reader.Recent();
-                var budget = Paper.Text(String.Format("今天的阅读用量　知乎搜索 {0}/{1} 次 · 模型 {2}/{3} 次",
+                var budget = Paper.Text(String.Format("今天的阅读用量　知乎取帖 {0}/{1} 次 · 心得模型 {2}/{3} 次",
                     Reader.SearchesToday, Reader.SearchLimit, Reader.ModelCallsToday, Reader.ModelLimit), 12, Paper.Green);
                 budget.Margin = new Thickness(0, 7, 0, 0); controls.Children.Add(budget);
             }
@@ -125,7 +151,7 @@ namespace ZhihuPet
             else if (readingInProgress) status = "正在选帖、读摘要和写心得…";
             else if (readingIssue.Length > 0) status = "这次阅读未能完成。" + readingIssue;
             else if (lastReading != null && Reader.IsCurrent(lastReading)) status = lastReading.Message;
-            else status = "已开启。她会自己挑帖子，想和你聊的会寄到聊天里。";
+            else status = "她会翻推荐，也会按兴趣找帖子。读完的心得会收在这里。";
             var state = Paper.Text(status, 12, Paper.Soft); state.Margin = new Thickness(0,8,0,8); form.Children.Add(state);
 
             var recent = Paper.Text(service.ActivePersona.Name + "最近读过", 18, Paper.Ink, true);
@@ -159,8 +185,7 @@ namespace ZhihuPet
         {
             var link = Paper.Button("", delegate {
                 if (!ZhihuOfficialClient.IsPostUrl(url)) return;
-                try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-                catch (Win32Exception) { ReadingFeedback("请先设置默认浏览器，再打开知乎原帖。"); }
+                OpenZhihuBrowser(url);
             });
             link.Content = Paper.Text("↗ " + title, 14, Paper.Blue, true);
             link.HorizontalAlignment = HorizontalAlignment.Left; link.Background = Brushes.Transparent;

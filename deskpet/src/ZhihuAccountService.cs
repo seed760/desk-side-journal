@@ -138,7 +138,7 @@ namespace ZhihuPet
         }
 
         private async Task<T> Read<T>(Func<Account, string, CancellationToken, Task<T>> fetch, CancellationToken token,
-            int? expectedRevision = null)
+            int? expectedRevision = null, bool invalidateAuthorization = true)
         {
             Account current;
             int binding;
@@ -173,7 +173,7 @@ namespace ZhihuPet
                 }
                 catch (ZhihuAuthorizationException error)
                 {
-                    InvalidateCredentials(binding, error);
+                    if (invalidateAuthorization) InvalidateCredentials(binding, error);
                     throw;
                 }
             }

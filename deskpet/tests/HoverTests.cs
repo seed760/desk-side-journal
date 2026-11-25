@@ -87,7 +87,7 @@ namespace ZhihuPet
 
                 var card = ZhihuKnowledgeSeeds.Create().First();
                 pet.DisplayKnowledge(card);
-                var tip = scene.Children.OfType<Border>().Single(b => b.Child is Grid);
+                var tip = scene.Children.OfType<Border>().Single(b => AutomationProperties.GetAutomationId(b) == "KanshanKnowledge");
                 var widgets = ((Grid)tip.Child).Children;
                 Check(tip.Visibility == Visibility.Visible && widgets.OfType<TextBlock>().Any(t => t.Text == card.Text),
                     "Knowledge card renders its complete fact");
@@ -98,13 +98,12 @@ namespace ZhihuPet
                     .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(tip.Visibility == Visibility.Hidden, "Dismiss knowledge card");
 
-                account.ConnectAsync("fixture-key", CancellationToken.None).GetAwaiter().GetResult();
+                var hot = new ZhihuKnowledgeCard { Title = "怎么分辨两种鸟？", Text = "羽色接近时，可以对照鸟的嘴形和尾羽。", Url = "https://www.zhihu.com/question/77", Author = "飞羽" };
+                panel.Knowledge.AcceptHotPage(new[] { hot });
                 pet.RequestKnowledge(true);
-                RunDispatcher(TimeSpan.FromMilliseconds(50));
-                Check(tip.Visibility == Visibility.Visible && (string)arrow.Tag == "https://www.zhihu.com/question/77?utm_source=fixture" &&
-                    widgets.OfType<TextBlock>().Any(t => t.Text == "怎么分辨两种鸟？"), "Personalized card uses search result and original link");
-                account.Disconnect();
-                Check(tip.Visibility == Visibility.Hidden && arrow.Tag == null, "Disconnect hides the previous account's recommendation");
+                for (int i=0; i<40 && !tip.IsVisible; i++) RunDispatcher(TimeSpan.FromMilliseconds(50));
+                Check(tip.Visibility == Visibility.Visible && Object.Equals(arrow.Tag,hot.Url) &&
+                    widgets.OfType<TextBlock>().Any(t => t.Text.Contains("羽")), "Clicking Kanshan shows a public hot topic before connecting or enabling autonomous reading");
 
                 // Exercise Win32 hook creation/teardown on an invisible test HWND. The guard always reports
                 // an editing target, so this test never binds a real user's bare-letter shortcuts.

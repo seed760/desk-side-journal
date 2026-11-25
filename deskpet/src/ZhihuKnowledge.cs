@@ -21,7 +21,7 @@ namespace ZhihuPet
         public string SourceLabel { get; set; }
     }
 
-    internal sealed class ZhihuKnowledgeService
+    internal sealed partial class ZhihuKnowledgeService
     {
         private static readonly Regex Original = new Regex(
             @"\Ahttps://(?:www\.zhihu\.com/question/[1-9][0-9]{0,23}/answer/|zhuanlan\.zhihu\.com/p/)[1-9][0-9]{0,23}\z");
@@ -42,12 +42,16 @@ namespace ZhihuPet
         private Task refresh = Task.FromResult(true);
 
         public ZhihuKnowledgeService(string dataDirectory) : this(dataDirectory, GetJsonAsync, () => DateTime.UtcNow) { }
+        internal ZhihuKnowledgeService(string dataDirectory, ZhihuAccountService account)
+            : this(dataDirectory, GetJsonAsync, () => DateTime.UtcNow, account) { }
 
-        internal ZhihuKnowledgeService(string dataDirectory, Func<string, CancellationToken, Task<string>> get, Func<DateTime> utcNow)
+        internal ZhihuKnowledgeService(string dataDirectory, Func<string, CancellationToken, Task<string>> get,
+            Func<DateTime> utcNow, ZhihuAccountService account = null)
         {
             cachePath = Path.Combine(dataDirectory, "zhihu-knowledge.json");
             this.get = get;
             this.utcNow = utcNow;
+            this.account = account;
         }
 
         public static bool IsOriginalUrl(string url)
@@ -67,6 +71,13 @@ namespace ZhihuPet
                     token.ThrowIfCancellationRequested();
                     if (!loaded) LoadCache();
                     DateTime now = utcNow();
+                    var hot = HotCard(now);
+                    BeginHotRefresh(now, token);
+                    if (hot != null)
+                    {
+                        RememberDisplay(hot.Url);
+                        return hot;
+                    }
                     if (refresh.IsCompleted && now >= retryUtc && now - fetchedUtc >= TimeSpan.FromHours(12))
                     {
                         retryUtc = now.AddMinutes(20);
@@ -78,18 +89,30 @@ namespace ZhihuPet
                     var candidates = new List<ZhihuKnowledgeCard> { seeds[0] };
                     candidates.AddRange(online.Where(card => !curated.Contains(card.Url)));
                     candidates.AddRange(seeds.Skip(1));
-                    ZhihuKnowledgeCard chosen = candidates.OrderBy(card => seen.IndexOf(card.Url)).First();
+                    ZhihuKnowledgeCard chosen = candidates.OrderBy(card => SeenPosition(card.Url)).First();
                     bool fromFeed = !curated.Contains(chosen.Url);
-                    seen.Remove(chosen.Url);
-                    seen.Add(chosen.Url);
-                    if (seen.Count > 40) seen.RemoveAt(0);
-                    SaveCache();
+                    RememberDisplay(chosen.Url);
                     return new ZhihuKnowledgeCard {
                         Title = chosen.Title, Text = chosen.Text, Author = chosen.Author, Url = chosen.Url,
                         SourceLabel = fromFeed ? (liveThisRun ? "知乎日报 · 原文摘句" : "日报缓存 · 原文摘句") : "知乎 · 本地精选"
                     };
                 }
             }, token);
+        }
+
+        private void RememberDisplay(string url)
+        {
+            string key = ZhihuOfficialClient.PostKey(url);
+            seen.RemoveAll(previous => ZhihuOfficialClient.PostKey(previous) == key);
+            seen.Add(url);
+            if (seen.Count > 40) seen.RemoveAt(0);
+            SaveCache();
+        }
+
+        private int SeenPosition(string url)
+        {
+            string key = ZhihuOfficialClient.PostKey(url);
+            return seen.FindIndex(previous => ZhihuOfficialClient.PostKey(previous) == key);
         }
 
         private async Task RefreshAsync(CancellationToken caller)
@@ -214,7 +237,7 @@ namespace ZhihuPet
                 if (!file.Exists || file.Length > 128 * 1024) return;
                 var state = new JavaScriptSerializer().Deserialize<Cache>(File.ReadAllText(cachePath, Encoding.UTF8));
                 if (state == null) return;
-                if (state.Seen != null) seen.AddRange(state.Seen.Where(IsOriginalUrl).Distinct().Take(40));
+                if (state.Seen != null) seen.AddRange(state.Seen.Where(ZhihuOfficialClient.IsPostUrl).Distinct().Take(40));
                 if (state.Cards == null) return;
                 online = state.Cards.Where(card => card != null && IsOriginalUrl(card.Url) &&
                     !String.IsNullOrWhiteSpace(card.Text) && card.Text.Length <= 64 &&

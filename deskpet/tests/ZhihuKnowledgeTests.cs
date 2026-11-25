@@ -24,10 +24,58 @@ namespace ZhihuPet
         {
             string dir = Path.Combine(Path.GetTempPath(), "ZhihuPet-knowledge-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
-            try { Run(dir).GetAwaiter().GetResult(); }
+            try
+            {
+                Run(dir).GetAwaiter().GetResult();
+                HotSources(Path.Combine(dir, "hot")).GetAwaiter().GetResult();
+            }
             finally { Directory.Delete(dir, true); }
             Console.WriteLine("Zhihu knowledge tests passed: canonical answer links, attribution, nonblocking refresh, offline fallback, cache, rotation, invalid feeds and cancellation.");
             return 0;
+        }
+
+        private static async Task HotSources(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            int hotCalls = 0;
+            const string page = "https://www.zhihu.com/question/12";
+            const string official = "https://zhuanlan.zhihu.com/p/516";
+            const string officialExcerpt = "当地研究人员公布了第一次观测到的完整迁徙路径。";
+            var token = CancellationToken.None;
+            var account = new ZhihuAccountService(dir, new ZhihuOfficialClient((url, secret, ct) => {
+                if (!url.AbsolutePath.EndsWith("/hot_list"))
+                    return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
+                hotCalls++;
+                return Task.FromResult(new JavaScriptSerializer().Serialize(new {
+                    Code = 0, Data = new { Items = new[] {
+                        new { Title = "一个热门问题", Url = "https://zhihu.com/question/12?utm_source=hot", Summary = Paragraph },
+                        new { Title = "只有标题也不是知识", Url = "https://www.zhihu.com/question/13", Summary = "" },
+                        new { Title = "城市迁徙观察", Url = official, Summary = officialExcerpt }
+                    } }
+                }));
+            }));
+            await account.ConnectAsync("fixture-hot", token);
+            var now = new DateTime(2026, 11, 25, 9, 0, 0, DateTimeKind.Utc);
+            var service = new ZhihuKnowledgeService(dir, (url, ct) => Task.FromResult("{\"stories\":[]}"), () => now, account);
+            service.AcceptHotPage(new[] {
+                new ZhihuKnowledgeCard { Title = "一个热门问题", Text = Paragraph, Url = page + "?ref=page" },
+                new ZhihuKnowledgeCard { Title = "重复标题", Text = "重复标题", Url = "https://www.zhihu.com/question/222" }
+            });
+            var fromPage = await service.NextAsync(token);
+            Check(fromPage.Url == page && fromPage.Text == Paragraph && fromPage.SourceLabel.Contains("热榜") && hotCalls == 0,
+                "Real page excerpt wins and is available immediately");
+            var fallback = await service.NextAsync(token);
+            Check(fallback.SourceLabel.Contains("本地精选") && hotCalls == 0, "Seen page items and title-only rows are not repeated");
+            now = now.AddHours(4);
+            await service.NextAsync(token);
+            await service.PendingHotRefresh;
+            var fromOfficial = await service.NextAsync(token);
+            Check(fromOfficial.Url == official && fromOfficial.Text == officialExcerpt &&
+                fromOfficial.SourceLabel.Contains("热榜") && hotCalls == 1,
+                "Expired page falls back to official hot content without replaying the same tracked URL");
+            account.Disconnect();
+            Check((await service.NextAsync(token)).SourceLabel.Contains("本地精选") && hotCalls == 1,
+                "Disconnect discards bound hot cache and keeps offline cards available");
         }
 
         private static async Task Run(string dir)

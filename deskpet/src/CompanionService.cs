@@ -82,6 +82,8 @@ namespace ZhihuPet
         public long ConversationRevision { get; set; }
         public long PersonaRevision { get; set; }
         public long ModelRevision { get; set; }
+        public long LastLetterUtcTicks { get; set; }
+        public long QuietLetterAttemptUtcTicks { get; set; }
         public string LearningDay { get; set; }
         public int LearningAttempts { get; set; }
         public long LearningRetryTicks { get; set; }
@@ -411,8 +413,8 @@ namespace ZhihuPet
             var latestLetter = FollowupLetter(persona, scope);
             if (latestLetter != null)
             {
-                usesScopedHistory = true;
-                input = "【你刚发到聊天的知乎娘来信，原帖与个人感受仅供参考】" +
+                usesScopedHistory |= latestLetter.Binding != null;
+                input = "【你刚发给主人的来信，可以接着这句话聊】" +
                     Serializer().Serialize(new { title = latestLetter.Title, letter = Clip(latestLetter.Body, 350) }) +
                     "\n【主人回复】" + input;
             }
@@ -769,6 +771,21 @@ namespace ZhihuPet
         }
 
         private static void RenameIntoPlace(string temporary, string statePath)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try { ReplaceOnce(temporary, statePath); return; }
+                catch (IOException ex)
+                {
+                    int code = ex.HResult & 0xffff;
+                    // These failures leave the original and the staged payload at their original paths.
+                    if (attempt >= 8 || (code != 32 && code != 33 && code != 1175)) throw;
+                    Thread.Sleep(30);
+                }
+            }
+        }
+
+        private static void ReplaceOnce(string temporary, string statePath)
         {
             try { File.Replace(temporary, statePath, null); return; }
             catch (UnauthorizedAccessException) { }

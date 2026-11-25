@@ -107,6 +107,33 @@ namespace ZhihuPet
                 secret, token).ConfigureAwait(false), true);
         }
 
+        internal async Task<List<ZhihuPost>> HotListAsync(string secret, CancellationToken token)
+        {
+            return Posts(await ReadAsync("content/hot_list?Limit=20", secret, token).ConfigureAwait(false), false);
+        }
+
+        internal async Task<List<ZhihuPost>> RecommendedQuestionsAsync(string secret, CancellationToken token)
+        {
+            var questions = Posts(await ReadAsync("user/question_recommendations?Count=8", secret, token).ConfigureAwait(false), false);
+            return questions.FindAll(post => IsQuestionUrl(post.Url));
+        }
+
+        private static bool IsQuestionUrl(string url)
+        {
+            return IsPostUrl(url) && Regex.IsMatch(PostKey(url), @"\Aquestion/[0-9]+\z");
+        }
+
+        internal async Task<List<ZhihuPost>> AnswersForQuestionAsync(string secret, ZhihuPost question, CancellationToken token)
+        {
+            if (question == null || !IsQuestionUrl(question.Url)) throw new ArgumentException("请选择知乎问题。");
+            string path = "content/question_answers?QuestionUrl=" + Uri.EscapeDataString(question.Url) + "&Offset=0&Limit=8";
+            var answers = Posts(await ReadAsync(path, secret, token).ConfigureAwait(false), false);
+            answers.RemoveAll(answer => !PostKey(answer.Url).StartsWith("answer/", StringComparison.Ordinal) ||
+                String.IsNullOrWhiteSpace(answer.Summary));
+            foreach (var answer in answers) answer.Title = question.Title;
+            return answers;
+        }
+
         internal static bool IsPostUrl(string value)
         {
             if (String.IsNullOrEmpty(value) || value.Length > 2048) return false;

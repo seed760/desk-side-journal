@@ -86,6 +86,21 @@ namespace ZhihuPet
                 requests.Last().AbsolutePath == "/api/v1/content/zhihu_search" &&
                 requests.Last().AbsoluteUri.Contains(Uri.EscapeDataString("考研 & AB")), "site search and query encoding");
 
+            const string questionUrl = "https://www.zhihu.com/question/12?utm_source=official";
+            const string questionRow = "{\"Title\":\"真实问题\",\"Url\":\"" + questionUrl + "\"}";
+            response = Page(questionRow + "," + AnswerRow, "");
+            var recommended = (await client.RecommendedQuestionsAsync(Secret, token)).Single();
+            Check(recommended.Url == questionUrl && recommended.Summary == "" &&
+                requests.Last().PathAndQuery == "/api/v1/user/question_recommendations?Count=8", "Profile discovery sends no keyword");
+            var answers = await client.AnswersForQuestionAsync(Secret, recommended, token);
+            Check(answers.Single().Title == recommended.Title && answers[0].Summary == "内容 & 摘要" && answers[0].Url == Answer &&
+                requests.Last().AbsolutePath == "/api/v1/content/question_answers" &&
+                requests.Last().Query == "?QuestionUrl=" + Uri.EscapeDataString(questionUrl) + "&Offset=0&Limit=8",
+                "Recommended question resolved to a real answer summary with its own original link");
+            var hot = await client.HotListAsync(Secret, token);
+            Check(hot.Count == 2 && hot[0].Url == questionUrl && hot[1].Summary == "内容 & 摘要" &&
+                requests.Last().PathAndQuery == "/api/v1/content/hot_list?Limit=20", "Read official hot list and preserve provided summary");
+
             Check(ZhihuOfficialClient.PostKey("https://zhihu.com/answer/34/") == ZhihuOfficialClient.PostKey(Answer) &&
                   ZhihuOfficialClient.PostKey("https://www.zhihu.com/pin/34") != ZhihuOfficialClient.PostKey(Answer),
                   "content type and id define identity");

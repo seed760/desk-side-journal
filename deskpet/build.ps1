@@ -1,6 +1,15 @@
 param([switch]$Test, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
+function Copy-WebViewSdk([string]$target) {
+    $sdk = Join-Path $project 'vendor\webview2'
+    foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll','runtimes')) {
+        Copy-Item -LiteralPath (Join-Path $sdk $name) -Destination $target -Recurse -Force
+    }
+    foreach ($name in @('LICENSE.txt','NOTICE.txt')) {
+        Copy-Item -LiteralPath (Join-Path $sdk $name) -Destination (Join-Path $target ('WebView2-' + $name)) -Force
+    }
+}
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (-not (Test-Path (Join-Path $framework 'csc.exe'))) {
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'
@@ -48,8 +57,9 @@ if ($Release) {
         Copy-Item -LiteralPath $built -Destination $binary
         $fontLicense = Join-Path $package 'ChillRound-LICENSE.txt'
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\chillround\LICENSE.txt') -Destination $fontLicense
-        $hashes = @($binary,$zip,$fontLicense) | ForEach-Object {
-            (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($_)
+        Copy-WebViewSdk $package
+        $hashes = Get-ChildItem -LiteralPath $package -File -Recurse | ForEach-Object {
+            (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + '  ' + $_.FullName.Substring($package.Length + 1).Replace('\','/')
         }
         [IO.File]::WriteAllLines((Join-Path $package 'SHA256SUMS.txt'),[string[]]$hashes)
         if ((Split-Path ([IO.Path]::GetFullPath($package))) -ne $archiveRoot -or
@@ -67,6 +77,10 @@ if ($Release) {
 $outDir = Join-Path $project ('dist\v' + $version)
 $null = New-Item -ItemType Directory -Force -Path $outDir
 $argsBase = @('/nologo','/langversion:5','/utf8output','/codepage:65001','/optimize+','/platform:anycpu')
+Copy-WebViewSdk $outDir
+foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll')) {
+    $argsBase += '/reference:' + (Join-Path $outDir $name)
+}
 foreach ($lib in @('System','System.Core','System.Xaml','System.Drawing','System.Windows.Forms','System.Net.Http','System.Web.Extensions','System.Security','System.Device','System.IO.Compression')) {
     $argsBase += '/reference:' + (Join-Path $framework ($lib + '.dll'))
 }
@@ -103,6 +117,7 @@ if ($Test) {
     $testDir = Join-Path $testTempRoot ('ZhihuDeskPet-tests-' + [Guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $testDir
     try {
+        Copy-WebViewSdk $testDir
         foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
             $testExe = Join-Path $testDir ($suite.BaseName + '.exe')
             $raw = [IO.File]::ReadAllText($suite.FullName)
