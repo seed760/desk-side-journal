@@ -247,7 +247,7 @@ namespace ZhihuPet
                 if (Confirm("清除「" + who.Name + "」在这台电脑上的全部聊天记录？清除后无法恢复。"))
                     SettingAction(delegate { service.ClearHistory(); drafts.Remove(who.Id); }, "这份人设的聊天记录已清除。");
             });
-            clear.Foreground = Paper.Coral; clear.IsEnabled = history.Count > 0; actions.Children.Add(clear); form.Children.Add(actions);
+            clear.Foreground = Paper.Coral; clear.IsEnabled = service.Transcript.Count > 0; actions.Children.Add(clear); form.Children.Add(actions);
         }
     }
 }

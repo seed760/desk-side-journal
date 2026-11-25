@@ -25,13 +25,28 @@ namespace ZhihuPet
             }));
         }
 
+        private bool readingInProgress;
+        private string readingIssue = "";
+        internal event Action ReadingPaceChanged;
+
         internal async Task<ReadingResult> ReadOneAsync(CancellationToken token)
         {
-            var result = await Reader.ReadAsync(token);
-            if (!quitting && Reader.IsCurrent(result)) lastReading = result;
-            return result;
+            readingInProgress = true; readingIssue = ""; RefreshReadingDesk();
+            try
+            {
+                var result = await Reader.ReadAsync(token);
+                if (!quitting && Reader.IsCurrent(result)) lastReading = result;
+                return result;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { readingIssue = ex.Message; throw; }
+            finally { readingInProgress = false; RefreshReadingDesk(); }
         }
 
+        internal void RefreshReadingDesk()
+        {
+            if (!quitting && currentPage == "settings" && settingsPart == "reading") RefreshStage();
+        }
         internal void OpenSettingsPart(string part)
         {
             bool alreadyOpen = currentPage == "settings" && !miniMode;
@@ -52,17 +67,22 @@ namespace ZhihuPet
             if (currentPage == "settings" && settingsPart == "reading") RefreshStage();
         }
 
+        private void SetReadingPace(int pace)
+        {
+            int previous = DesktopPrefs.ReadingPace;
+            if (pace < 0 || pace > 2 || pace == previous) return;
+            DesktopPrefs.ReadingPace = pace;
+            try { DesktopPrefs.Save(service.DataDirectory); }
+            catch { DesktopPrefs.ReadingPace = previous; throw; }
+            Reader.SetPace(pace);
+            var changed = ReadingPaceChanged;
+            if (changed != null) changed();
+            RefreshReadingDesk();
+        }
+
         private void BuildReadingDesk(StackPanel form)
         {
-            var owner = service.ActivePersona;
             bool allowed = DesktopPrefs.AllowZhihuReading;
-            bool connected = ZhihuAccount.ReadingScope != null;
-            int revision = ZhihuAccount.Revision;
-            var page = settingsFeedback;
-            Func<bool> current = () => !quitting && currentPage == "settings" && settingsPart == "reading"
-                && Object.ReferenceEquals(page, settingsFeedback) && revision == ZhihuAccount.Revision
-                && owner.Id == service.ActivePersona.Id;
-
             var heading = new DockPanel();
             var back = Paper.Button("知乎连接", delegate { OpenSettingsPart("zhihu"); });
             DockPanel.SetDock(back, Dock.Right); heading.Children.Add(back);
@@ -75,89 +95,66 @@ namespace ZhihuPet
                 catch (Exception ex) { allow.IsChecked = DesktopPrefs.AllowZhihuReading; ReadingFeedback(ex.Message); }
             };
             controls.Children.Add(allow);
+            var paceRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            var label = Paper.Text("阅读效率", 13, Paper.Soft); label.Margin = new Thickness(0, 0, 10, 0); paceRow.Children.Add(label);
+            var pace = Paper.Choice();
+            AutomationProperties.SetName(pace, "阅读效率");
+            pace.ToolTip = "选项中的时间是两次阅读之间的随机间隔。开启阅读并连接后，她会尽快读第一篇。";
+            pace.Items.Add("慢读 · 40–65 分钟"); pace.Items.Add("日常 · 18–35 分钟"); pace.Items.Add("活跃 · 6–14 分钟");
+            pace.SelectedIndex = DesktopPrefs.ReadingPace;
+            pace.SelectionChanged += delegate {
+                try { SetReadingPace(pace.SelectedIndex); }
+                catch (Exception ex) { pace.SelectedIndex = DesktopPrefs.ReadingPace; ReadingFeedback(ex.Message); }
+            };
+            paceRow.Children.Add(pace); controls.Children.Add(paceRow);
+            form.Children.Add(Paper.Card(controls, new Thickness(12, 9, 12, 9), Paper.Muted));
             System.Collections.Generic.List<ReadingEntry> history;
-            int searches;
-            try { history = Reader.Recent(); searches = Reader.SearchesToday; }
-            catch (Exception ex)
+            try
             {
-                form.Children.Add(controls);
-                form.Children.Add(Paper.Text("阅读手帐暂时打不开。" + ex.Message, 13, Paper.Coral));
-                return;
+                history = Reader.Recent();
+                var budget = Paper.Text(String.Format("今天的阅读用量　知乎搜索 {0}/{1} 次 · 模型 {2}/{3} 次",
+                    Reader.SearchesToday, Reader.SearchLimit, Reader.ModelCallsToday, Reader.ModelLimit), 12, Paper.Green);
+                budget.Margin = new Thickness(0, 7, 0, 0); controls.Children.Add(budget);
             }
-            var budget = Paper.Text(String.Format("今日已用 {0} / {1} 次站内搜索 · 自主阅读消耗 0 个模型 token",
-                searches, ZhihuReadingService.DailySearchLimit), 12, Paper.Green);
-            budget.Margin = new Thickness(0, 7, 0, 3); controls.Children.Add(budget);
-            controls.Children.Add(Paper.Text(!connected ? (ZhihuAccount.IsConnected ?
-                "知乎授权已失效。请到「知乎连接」更新密钥。" : "先连接知乎，她就可以挑选公开帖子。") :
-                allowed ? "她会在桌边安静时读一篇摘要。你也可以现在就让她读。" :
-                "阅读已暂停。之前看过的帖子仍收在下面。", 12, Paper.Soft));
-            var box = Paper.Card(controls, new Thickness(13, 11, 13, 11), Paper.Muted);
-            box.Margin = new Thickness(0, 9, 0, 8); form.Children.Add(box);
+            catch (Exception ex) { form.Children.Add(Paper.Text("阅读手帐暂时打不开。" + ex.Message, 13, Paper.Coral)); return; }
 
-            var read = Paper.Button("现在读一篇", null, true);
-            var letter = Paper.Button("收一封来信", null);
-            read.IsEnabled = allowed && connected;
-            letter.IsEnabled = allowed && connected && Reader.PrepareShare(true) != null;
-            var actions = new WrapPanel(); actions.Children.Add(read); actions.Children.Add(letter);
-            var atlas = Paper.Button("记忆星图", delegate { OpenSettingsPart("memory"); });
-            read.Margin = letter.Margin = new Thickness(0, 0, 7, 3);
-            actions.Children.Add(atlas); form.Children.Add(actions);
-            if (lastReading != null && Reader.IsCurrent(lastReading))
-                form.Children.Add(Paper.Text(lastReading.Message, 12, Paper.Soft));
-            var response = new StackPanel(); form.Children.Add(response);
-            CancellationTokenSource pending = null;
-            form.Unloaded += delegate { if (pending != null) pending.Cancel(); };
-            read.Click += async delegate {
-                if (pending != null || !current()) return;
-                var request = new CancellationTokenSource(); pending = request; read.IsEnabled = false;
-                read.Content = "正在翻阅…";
-                try
-                {
-                    var result = await ReadOneAsync(request.Token);
-                    if (request.IsCancellationRequested || !current() || !Reader.IsCurrent(result)) return;
-                    RefreshStage();
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception ex) { if (current()) ReadingFeedback(ex.Message); }
-                finally { pending = null; request.Dispose(); read.Content = "现在读一篇"; read.IsEnabled = true; }
-            };
-            letter.Click += delegate {
-                if (!current() || !IsVisible) return;
-                try
-                {
-                    var share = Reader.PrepareShare(true);
-                    if (share == null || !Reader.IsCurrent(share)) return;
-                    response.Children.Clear();
-                    var note = new StackPanel();
-                    note.Children.Add(Paper.Text("知乎娘来信", 17, Paper.Coral, true));
-                    var body = Paper.Text(share.Text, 14); body.Margin = new Thickness(0, 6, 0, 5);
-                    note.Children.Add(body); note.Children.Add(ReadingLink(share.Entry.Title, share.Entry.Url));
-                    var envelope = Paper.Card(note, new Thickness(13), Paper.Cream, Paper.Peach);
-                    envelope.Margin = new Thickness(0, 8, 0, 0); response.Children.Add(envelope);
-                    envelope.BringIntoView();
-                    if (!Reader.MarkShown(share)) response.Children.Clear();
-                    letter.IsEnabled = Reader.PrepareShare(true) != null;
-                }
-                catch (Exception ex) { ReadingFeedback(ex.Message); }
-            };
-            var recent = Paper.Text(owner.Name + "最近读过", 18, Paper.Ink, true);
-            recent.Margin = new Thickness(0, 14, 0, 5); form.Children.Add(recent);
+            string status;
+            if (!allowed) status = "自主阅读已暂停。";
+            else if (ZhihuAccount.ReadingScope == null) status = ZhihuAccount.IsConnected ? "请更新知乎授权后继续阅读。" : "请先在「知乎连接」绑定账号。";
+            else if (!Reader.ModelAvailable) status = "请在「接口」配置聊天模型，她会用它写阅读心得。";
+            else if (readingInProgress) status = "正在选帖、读摘要和写心得…";
+            else if (readingIssue.Length > 0) status = "这次阅读未能完成。" + readingIssue;
+            else if (lastReading != null && Reader.IsCurrent(lastReading)) status = lastReading.Message;
+            else status = "已开启。她会自己挑帖子，想和你聊的会寄到聊天里。";
+            var state = Paper.Text(status, 12, Paper.Soft); state.Margin = new Thickness(0,8,0,8); form.Children.Add(state);
+
+            var recent = Paper.Text(service.ActivePersona.Name + "最近读过", 18, Paper.Ink, true);
+            recent.Margin = new Thickness(0, 5, 0, 4); form.Children.Add(recent);
             if (history.Count == 0)
-                form.Children.Add(Paper.Text("手帐还是空的。她读完第一篇后，这里会留下选题缘由、摘要和原帖。", 13, Paper.Soft));
+                form.Children.Add(Paper.Text("她读完的第一篇帖子和心得会出现在这里。", 13, Paper.Soft));
             foreach (var entry in history)
             {
                 var item = new StackPanel();
                 item.Children.Add(ReadingLink(entry.Title, entry.Url));
-                if (!String.IsNullOrWhiteSpace(entry.Summary)) item.Children.Add(Paper.Text(entry.Summary, 13));
-                var why = Paper.Text(entry.ReadUtc.ToLocalTime().ToString("MM/dd HH:mm") + "  ·  " +
-                    (String.IsNullOrWhiteSpace(entry.Author) ? "" : entry.Author + "  ·  ") + entry.Reason +
-                    (entry.LetterShown ? "  ·  已寄过来信" : ""), 12, Paper.Soft);
-                why.Margin = new Thickness(0, 4, 0, 0); item.Children.Add(why);
-                var row = Paper.Card(item, new Thickness(10, 7, 10, 8), Paper.White);
-                row.Margin = new Thickness(0, 3, 0, 3); form.Children.Add(row);
+                if (!String.IsNullOrWhiteSpace(entry.Reflection))
+                {
+                    var headingText = Paper.Text("她的心得", 12, Paper.Green, true);
+                    headingText.Margin = new Thickness(0,5,0,2); item.Children.Add(headingText);
+                    item.Children.Add(Paper.Text(entry.Reflection, 14, Paper.Ink));
+                }
+                var why = Paper.Text(entry.ReadUtc.ToLocalTime().ToString("MM/dd HH:mm") + "  ·  " + entry.Reason +
+                    "  ·  " + entry.ReflectionStatusLabel, 12, Paper.Soft);
+                why.Margin = new Thickness(0,4,0,2); item.Children.Add(why);
+                if (!String.IsNullOrWhiteSpace(entry.Summary))
+                {
+                    var excerpt = new Expander { Header = String.IsNullOrWhiteSpace(entry.Author) ? "原帖摘要" : "原帖摘要 · " + entry.Author,
+                        FontSize = 12, Foreground = Paper.Soft, IsExpanded = false };
+                    var copy = Paper.Text(entry.Summary, 13); copy.Margin = new Thickness(3,5,3,2); excerpt.Content = copy; item.Children.Add(excerpt);
+                }
+                var row = Paper.Card(item, new Thickness(10,7,10,8), Paper.White);
+                row.Margin = new Thickness(0,3,0,3); form.Children.Add(row);
             }
         }
-
         private Button ReadingLink(string title, string url)
         {
             var link = Paper.Button("", delegate {

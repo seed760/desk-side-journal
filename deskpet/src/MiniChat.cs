@@ -14,6 +14,7 @@ namespace ZhihuPet
     {
         private Window miniWindow;
         private bool miniMode;
+        private StackPanel miniSources;
         private Rect miniArea, miniAnchor;
         private TextBlock miniStatus;
         private static readonly FontFamily GlyphFont = new FontFamily("Segoe MDL2 Assets");
@@ -194,11 +195,7 @@ namespace ZhihuPet
             miniStatus = Paper.Text("", 11, Paper.Soft);
             miniStatus.Margin = new Thickness(2, 3, 0, 1);
             stack.Children.Add(miniStatus);
-            if (sending == null && String.IsNullOrEmpty(chatError))
-            {
-                var last = service.History.LastOrDefault();
-                if (last != null && last.Role == "assistant") AddSourceLinks(stack, last.Sources);
-            }
+            miniSources = new StackPanel(); stack.Children.Add(miniSources); UpdateMiniSources();
             var rail = new Grid { Margin = new Thickness(0, 5, 0, 0) };
             rail.ColumnDefinitions.Add(Paper.Col(true)); rail.ColumnDefinitions.Add(Paper.Col());
             var tools = new StackPanel { Orientation = Orientation.Horizontal };
@@ -243,6 +240,26 @@ namespace ZhihuPet
                 AutomationProperties.SetName(voiceButton, (string)voiceButton.ToolTip);
             }
             else voiceButton.Content = listening ? "停止" : "语音";
+        }
+
+        private void UpdateMiniSources()
+        {
+            if (miniSources == null) return;
+            miniSources.Children.Clear();
+            var last = service.Transcript.LastOrDefault();
+            if (last == null) return;
+            if (last.Role == "letter")
+            {
+                var button = Paper.Button("", delegate { ExpandMiniChat("chat"); });
+                var label = Paper.Text("来信 · " + last.Content.Replace('\n', ' '), 12, Paper.Coral);
+                label.TextWrapping = TextWrapping.NoWrap;
+                label.TextTrimming = TextTrimming.CharacterEllipsis;
+                button.Content = label; button.ToolTip = last.Content;
+                button.MinHeight = 24; button.Padding = new Thickness(6, 2, 6, 2);
+                AutomationProperties.SetName(button, "查看知乎娘来信"); miniSources.Children.Add(button);
+            }
+            else if (last.Role == "assistant" && sending == null && String.IsNullOrEmpty(chatError))
+                AddSourceLinks(miniSources, last.Sources);
         }
 
         private void UpdateMiniStatus()

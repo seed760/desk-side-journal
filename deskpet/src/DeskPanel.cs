@@ -42,8 +42,11 @@ namespace ZhihuPet
             this.service = service;
             DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
             Reader = new ZhihuReadingService(service);
+            Reader.SetPace(DesktopPrefs.ReadingPace);
             Reader.SetEnabled(DesktopPrefs.AllowZhihuReading);
             ZhihuAccount.Changed += OnReadingBindingChanged;
+            service.LetterDelivered += OnChatLetterDelivered;
+            ZhihuAccount.Changed += RefreshChatTimeline;
             Title = "知乎娘 · 桌边手记  v" + ReleaseInfo.Version;
             FontFamily = Paper.BodyFace;
             Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN");
@@ -124,6 +127,8 @@ namespace ZhihuPet
             if (quitting) return;
             quitting = true;
             ZhihuAccount.Changed -= OnReadingBindingChanged;
+            ZhihuAccount.Changed -= RefreshChatTimeline;
+            service.LetterDelivered -= OnChatLetterDelivered;
             Reader.Dispose();
             if (sending != null) sending.Cancel();
             if (miniWindow != null) miniWindow.Close();
@@ -158,13 +163,26 @@ namespace ZhihuPet
             FillConversation();
             return grid;
         }
+        private void OnChatLetterDelivered(string id)
+        { RefreshChatTimeline(); }
+
+        private void RefreshChatTimeline()
+        {
+            if (Dispatcher.HasShutdownStarted) return;
+            Dispatcher.BeginInvoke(new Action(delegate {
+                if (quitting || currentPage != "chat") return;
+                if (miniMode) UpdateMiniSources();
+                else FillConversation();
+            }));
+        }
+
         private void FillConversation()
         {
             if (miniMode) { UpdateMiniStatus(); return; }
             var list = conversationList; var scroll = chatScroll;
             if (list == null) return;
             list.Children.Clear();
-            var history = service.History; string persona = service.ActivePersona.Name;
+            var history = service.Transcript; string persona = service.ActivePersona.Name;
             if (history.Count == 0 && pendingText.Length == 0)
             {
                 var blank = new StackPanel { Margin = new Thickness(10, 30, 10, 22), HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 320 };
@@ -176,7 +194,8 @@ namespace ZhihuPet
                 var tip = Paper.Text("从今天想聊的一件小事开始。", 13, Paper.Soft);
                 tip.TextAlignment = TextAlignment.Center; blank.Children.Add(tip); list.Children.Add(blank);
             }
-            foreach (var turn in history) AddBubble(list, turn.Role == "user", turn.Content, persona, turn.Sources);
+            foreach (var turn in history)
+                AddBubble(list, turn.Role == "user", turn.Content, persona, turn.Sources, turn.Role == "letter");
             if (sending != null && pendingPersona == service.ActivePersona.Id && pendingText.Length > 0)
                 AddBubble(list, true, pendingText, persona);
             var profile = service.ActiveProfile;
@@ -214,18 +233,18 @@ namespace ZhihuPet
                 listening = false; ShowVoiceButtonState(); chatError = failure; FillConversation();
             });
         }
-        private void AddBubble(StackPanel list, bool mine, string text, string persona, List<ChatSource> sources = null)
+        private void AddBubble(StackPanel list, bool mine, string text, string persona, List<ChatSource> sources = null, bool letter = false)
         {
             var stack = new StackPanel { HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left,
                 Margin = new Thickness(mine ? 35 : 0, 0, mine ? 0 : 35, 10) };
-            var label = Paper.Text(mine ? "你" : persona, 11, Paper.Soft);
+            var label = Paper.Text(mine ? "你" : letter ? persona + "来信" : persona, 11, letter ? Paper.Coral : Paper.Soft, letter);
             label.HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             label.Margin = new Thickness(3, 0, 3, 4); stack.Children.Add(label);
             var message = new TextBox { Text = text, IsReadOnly = true, IsTabStop = false, FontFamily = Paper.BodyFace,
                 FontSize = 14, TextWrapping = TextWrapping.Wrap, Background = Brushes.Transparent, Foreground = Paper.Ink,
                 BorderThickness = new Thickness(0), Padding = new Thickness(0), VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-            var fill = mine ? Paper.BlueTint : Paper.Muted;
+            var fill = mine ? Paper.BlueTint : letter ? Paper.Cream : Paper.Muted;
             stack.Children.Add(Paper.Card(message, new Thickness(12, 8, 12, 8), fill, fill, 10));
             if (!mine) AddSourceLinks(stack, sources);
             list.Children.Add(stack);

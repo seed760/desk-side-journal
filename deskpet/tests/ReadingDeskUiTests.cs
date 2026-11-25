@@ -36,6 +36,57 @@ namespace ZhihuPet
                 return Task.FromResult(new JavaScriptSerializer().Serialize(new { Code = 0, Data = new { Items = rows } }));
             }
         }
+        private sealed class ReadingModel : IDisposable
+        {
+            private readonly System.Net.Sockets.TcpListener listener =
+                new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+            internal const string Thought = "她教我先认月亮旁边的亮星，比一下子背一张星图亲切多了。";
+            internal const string Letter = "今晚要不要试着认一颗星？我刚读到一个从月亮旁边开始的小办法。";
+            internal string Url { get; private set; }
+            internal ReadingModel()
+            {
+                listener.Start();
+                Url = "http://127.0.0.1:" + ((System.Net.IPEndPoint)listener.LocalEndpoint).Port + "/v1";
+            }
+            internal Task Reply(bool share)
+            {
+                return Task.Run(delegate {
+                    using (var socket = listener.AcceptTcpClient())
+                    using (var stream = socket.GetStream())
+                    {
+                        stream.ReadTimeout = 8000;
+                        var bytes = new List<byte>();
+                        string ending = "\r\n\r\n";
+                        for (int matched = 0; matched < ending.Length;)
+                        {
+                            int next = stream.ReadByte();
+                            Check(next >= 0 && bytes.Count < 16384,"Incomplete request headers.");
+                            bytes.Add((byte)next);
+                            matched = next == ending[matched] ? matched + 1 : next == '\r' ? 1 : 0;
+                        }
+                        string headers = System.Text.Encoding.ASCII.GetString(bytes.ToArray());
+                        if (headers.IndexOf("Expect: 100-continue",StringComparison.OrdinalIgnoreCase) >= 0)
+                            Write(stream,"HTTP/1.1 100 Continue\r\n\r\n");
+                        string field = headers.Split('\n').First(x => x.StartsWith("Content-Length:",StringComparison.OrdinalIgnoreCase));
+                        int length = Int32.Parse(field.Substring(field.IndexOf(':')+1));
+                        Check(length > 0 && length < 100000,"Expected a bounded model request.");
+                        using (var payload = new BinaryReader(stream,System.Text.Encoding.UTF8,true))
+                            Check(payload.ReadBytes(length).Length == length,"Incomplete request.");
+                        var serializer = new JavaScriptSerializer();
+                        var content = serializer.Serialize(new { reflection = Thought, share = share, letter = share ? Letter : "" });
+                        var body = serializer.Serialize(new { choices = new[] { new { message = new { content = content } } } });
+                        Write(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\nContent-Length: " +
+                            System.Text.Encoding.UTF8.GetByteCount(body) + "\r\n\r\n" + body);
+                    }
+                });
+            }
+            private static void Write(Stream stream,string message)
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(message);
+                stream.Write(bytes,0,bytes.Length);
+            }
+            public void Dispose() { listener.Stop(); }
+        }
         private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
         {
             if (root is T) yield return (T)root;
@@ -105,44 +156,70 @@ namespace ZhihuPet
                 input.Text = "记住：我喜欢天文学"; Click(panel,"发送");
                 Until(panel,() => service.GetMemoryNodes(persona).Any(n => n.Kind == MemoryKind.Interest),"No-key chat did not store the explicit memory.");
                 panel.Navigate("settings"); Pump(panel); Click(panel,"知乎"); Click(panel,"阅读手帐");
-                Check(!Button(panel,"现在读一篇").IsEnabled && !Button(panel,"收一封来信").IsEnabled &&
-                    !DesktopPreferences.Load(temp).AllowZhihuReading && OfficialFixture.Searches == 0,"Fresh installation starts paused.");
-                Toggle(panel);
-                Check(DesktopPreferences.Load(temp).AllowZhihuReading && Button(panel,"现在读一篇").IsEnabled,"Reading consent persisted.");
-                Click(panel,"现在读一篇");
-                Until(panel,() => Button(panel,"收一封来信").IsEnabled,"No letter became available after the first completed read.");
-                Check(panel.Reader.Recent().Count == 1 && OfficialFixture.Searches == 1,"Read once through official search.");
-                var post = panel.Reader.Recent().Single();
-                var prepared = panel.Reader.PrepareShare(true);
-                Check(prepared != null && !service.GetMemoryNodes(persona).Any(n => n.Kind == MemoryKind.Letter),"Preparing a letter does not deliver it.");
-                Click(panel,"收一封来信");
-                Check(Find<TextBlock>(panel).Any(t => t.IsVisible && t.Text == prepared.Text) &&
-                    Find<Button>(panel).Any(b => AutomationProperties.GetName(b) == "打开知乎原帖：" + post.Title),
-                    "Rendered letter must match prepared body and source.");
-                Check(!Button(panel,"收一封来信").IsEnabled && !panel.Reader.MarkShown(prepared) &&
-                    service.GetMemoryNodes(persona).Count(n => n.Kind == MemoryKind.Letter && n.Url == post.Url) == 1,"One delivered letter maps to one memory.");
-                Snapshot(panel);
-
-                pet = new PetWindow(panel,temp) { Opacity = 0,IsHitTestVisible = false,ShowActivated = false };
-                pet.Show(); Pump(pet);
-                ((Border)PetField("bubble").GetValue(pet)).Visibility = Visibility.Hidden;
-                Due(pet,true); Check(panel.Reader.Recent().Count == 1,"Opening the panel suppresses scheduled browsing.");
-                panel.Navigate("focus"); Pump(panel); Click(panel,"开始专注"); panel.Hide(); Pump(panel);
-                Check(panel.FocusSessionRunning,"Focus session should actually run.");
-                Due(pet,true); Check(panel.Reader.Recent().Count == 1,"An active focus session suppresses browsing after the panel closes.");
-                panel.Show(); Pump(panel); Click(panel,"暂停"); panel.Hide(); Pump(panel);
-                Due(pet,true); Until(pet,() => panel.Reader.Recent().Count == 2,"Quiet idle deadline did not read another post.");
-                var memories = service.GetMemoryNodes(persona).Select(n => n.Id).ToArray();
-                Due(pet,false);
-                Check(Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识") && panel.Reader.Recent().Any(e => e.FactShown) &&
-                    service.GetMemoryNodes(persona).Select(n => n.Id).SequenceEqual(memories),"A visible fact must mark exposure without adding a memory.");
-                var waiting = panel.Reader.PrepareShare(true); Check(waiting != null,"Unread letter can still follow a fact.");
-                panel.Show(); panel.OpenSettingsPart("reading"); Pump(panel); Toggle(panel); panel.Hide(); Pump(panel);
-                Check(!DesktopPreferences.Load(temp).AllowZhihuReading && !pet.PresentShare(waiting) &&
-                    !Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识"),"Disabling hides the open card and invalidates previously prepared shares.");
-                Due(pet,true); Check(panel.Reader.Recent().Count == 2 && service.GetMemoryNodes(persona).Count(n => n.Kind == MemoryKind.Letter) == 1,
-                    "Disabled scheduler must neither browse nor deliver.");
-                Console.WriteLine("Reading desk UI tests passed (keyless chat, opt-in/out, manual reading and letters, real idle clock, focus, knowledge-only sharing)."); return 0;
+                Check(!Find<Button>(panel).Any(b => Equals(b.Content,"现在读一篇") || Equals(b.Content,"收一封来信")) &&
+                    !DesktopPreferences.Load(temp).AllowZhihuReading && OfficialFixture.Searches == 0,"Starts paused, without manual read or claim actions.");
+                using (var model = new ReadingModel())
+                {
+                    service.SaveProfile(null,"阅读测试",model.Url,"test-reader","",true);
+                    pet = new PetWindow(panel,temp) { Opacity = 0, IsHitTestVisible = false, ShowActivated = false };
+                    pet.Show(); Pump(pet);
+                    ((Border)PetField("bubble").GetValue(pet)).Visibility = Visibility.Hidden;
+                    Toggle(panel);
+                    Check(DesktopPreferences.Load(temp).AllowZhihuReading,"Opt-in persists.");
+                    var pace = Find<ComboBox>(panel).Single(c => AutomationProperties.GetName(c) == "阅读效率");
+                    pace.SelectedIndex = 2; Pump(panel);
+                    Check(DesktopPreferences.Load(temp).ReadingPace == 2 && panel.Reader.ModelLimit == 24,"Changing pace updates persisted budget.");
+                    var server = model.Reply(true);
+                    Until(panel,() => Find<TextBlock>(panel).Any(t => t.Text == ReadingModel.Thought),
+                        "Normal timer must read and render a reflection while the reading desk stays open.");
+                    server.GetAwaiter().GetResult();
+                    var entry = panel.Reader.Recent().Single();
+                    Check(entry.WantsToShare && OfficialFixture.Searches == 1 && panel.Reader.ModelCallsToday == 1,"Model decided on first letter.");
+                    var span = (TimeSpan)PetField("nextRead").GetValue(pet) - ((Stopwatch)PetField("knowledgeTime").GetValue(pet)).Elapsed;
+                    Check(span.TotalMinutes > 5 && span.TotalMinutes <= 14,"Fast mode actually changes reading time.");
+                    pace = Find<ComboBox>(panel).Single(c => AutomationProperties.GetName(c) == "阅读效率");
+                    pace.SelectedIndex = 0; Pump(panel);
+                    span = (TimeSpan)PetField("nextRead").GetValue(pet) - ((Stopwatch)PetField("knowledgeTime").GetValue(pet)).Elapsed;
+                    Check(span.TotalMinutes > 39 && span.TotalMinutes <= 65 && panel.Reader.SearchLimit == 6,"Slow mode reschedules and changes budget.");
+                    var prepared = panel.Reader.PrepareShare(true);
+                    Check(prepared != null && !service.GetMemoryNodes(persona).Any(n => n.Kind == MemoryKind.Letter),"Drafting is not delivery.");
+                    panel.Navigate("chat"); Pump(panel);
+                    Find<TextBox>(panel).Single(t => !t.IsReadOnly).Text = "我正在写的草稿";
+                    PetField("nextLetter").SetValue(pet,TimeSpan.Zero); pet.OnReadingClock(); Pump(panel);
+                    Check(service.Transcript.Count(t => t.Role == "letter" && t.Content == ReadingModel.Letter) == 1 &&
+                        service.GetMemoryNodes(persona).Count(n => n.Kind == MemoryKind.Letter && n.Url == entry.Url) == 1 &&
+                        !panel.Reader.MarkShown(prepared),"Automatic silent delivery writes one real chat letter and one memory.");
+                    Until(panel,() => Find<TextBox>(panel).Any(t => t.IsReadOnly && t.IsVisible && t.Text == ReadingModel.Letter),
+                        "An already-open chat didn't receive the independently delivered letter.");
+                    Check(Find<TextBox>(panel).Single(t => !t.IsReadOnly).Text == "我正在写的草稿" &&
+                        Find<Button>(panel).Any(b => b.IsVisible && AutomationProperties.GetName(b) == "打开知乎原帖：" + entry.Title),
+                        "Live delivery keeps the draft and includes the actual source link.");
+                    panel.OpenSettingsPart("reading"); Pump(panel);
+                    Snapshot(panel);
+                    panel.Navigate("focus"); Pump(panel); Click(panel,"开始专注"); panel.Hide(); Pump(panel);
+                    Due(pet,true); Check(panel.Reader.Recent().Count == 1,"Focus protects the reading budget.");
+                    panel.Show(); Pump(panel); Click(panel,"暂停");
+                    panel.Navigate("chat"); Pump(panel);
+                    server = model.Reply(false);
+                    Due(pet,true); Until(panel,() => panel.Reader.Recent().Any(e => e.Url != entry.Url && e.Reflection == ReadingModel.Thought),
+                        "Second reflection was not written while chatting.");
+                    server.GetAwaiter().GetResult();
+                    Check(panel.Reader.PrepareShare(true) == null,"A private model reflection creates no letter.");
+                    panel.Hide(); Pump(panel);
+                    var memories = service.GetMemoryNodes(persona).Select(n => n.Id).ToArray();
+                    Due(pet,false);
+                    Check(Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识") && panel.Reader.Recent().Any(e => e.FactShown) &&
+                        service.GetMemoryNodes(persona).Select(n => n.Id).SequenceEqual(memories),"Idle fact adds no memory.");
+                    panel.DesktopPrefs.Sleeping = true;
+                    Due(pet,true); Check(panel.Reader.Recent().Count == 2,"Sleep suppresses reading.");
+                    panel.DesktopPrefs.Sleeping = false;
+                    pet.Hide(); Due(pet,true); Check(panel.Reader.Recent().Count == 2,"Hidden pet stays quiet.");
+                    pet.Show(); panel.Show(); panel.OpenSettingsPart("reading"); Pump(panel); Toggle(panel);
+                    Check(!DesktopPreferences.Load(temp).AllowZhihuReading && !pet.PresentShare(prepared),"Disabling invalidates prepared share.");
+                    Due(pet,true); Check(panel.Reader.Recent().Count == 2 && service.Transcript.Count(t => t.Role == "letter" && t.Content == ReadingModel.Letter) == 1,
+                        "No more reading or letters after opt-out.");
+                }
+                Console.WriteLine("Reading desk UI passed (autonomous model reflection, pace, silent chat delivery, personal notes, focus and sleep)."); return 0;
             }
             catch (Exception e) { Console.Error.WriteLine(e); return 1; }
             finally

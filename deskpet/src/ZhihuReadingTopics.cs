@@ -23,6 +23,7 @@ namespace ZhihuPet
             new[] {"园艺", "园艺", "植物", "种花", "种菜"}, new[] {"音乐", "音乐", "吉他", "钢琴", "唱歌"},
             new[] {"数学", "数学", "几何", "数论"}, new[] {"物理", "物理", "力学", "量子"},
             new[] {"编程", "编程", "写代码", "程序设计"}, new[] {"人工智能", "人工智能", "机器学习", "大模型"},
+            new[] {"AI创作", "AI创作", "AI 创作", "AI编程", "AI 编程", "GPT", "Claude", "生成式AI", "生成式 AI"},
             new[] {"手工", "手工", "编织", "陶艺"}, new[] {"文学", "文学", "诗歌", "小说"},
             new[] {"历史", "历史", "考古", "文物"}, new[] {"电影", "电影", "影评", "导演"},
             new[] {"运动", "运动", "跑步", "骑行", "健身"}, new[] {"登山", "登山", "远足", "徒步"},
@@ -41,8 +42,20 @@ namespace ZhihuPet
             foreach (string line in Regex.Split(prompt, @"[。！？\n]"))
                 if (Regex.IsMatch(line, @"喜欢|热爱|兴趣|爱好|痴迷|擅长|着迷|研究|很在意"))
                     AddInterests(personal, line, "我的人设", true);
-            foreach (var node in persona.Memory.Where(n => n.Kind == MemoryKind.Interest).OrderByDescending(n => n.Strength).Take(12))
-                AddInterests(memories, node.Text, "主人的兴趣", true);
+            foreach (var node in persona.Memory.Where(n => n.Kind == MemoryKind.Interest || n.LearningKind == "focus")
+                .OrderByDescending(n => n.Strength).Take(12))
+            {
+                string source = node.LearningKind == "focus" ? "主人的近期关注" : "主人的兴趣";
+                string term = (node.Topic ?? "").Trim();
+                if (term.Length >= 2 && term.Length <= 12 && Regex.IsMatch(term, @"\A[\u3400-\u9fffA-Za-z][\u3400-\u9fffA-Za-z0-9 +#.-]*\z") &&
+                    !Regex.IsMatch(term, @"\d{4,}") &&
+                    !Regex.IsMatch(term, "电话|住址|账号|密码|密钥|邮箱|身份证|家庭地址"))
+                    Add(memories, term, source, true);
+                else if (term.Length == 0)
+                    AddInterests(memories, node.Text, source, true);
+                else
+                    AddInterests(memories, term, source, false);
+            }
             foreach (var p in favorites.Take(16))
             {
                 int before = saved.Count;
@@ -66,7 +79,7 @@ namespace ZhihuPet
                 n.Source != null && n.Source.StartsWith(prefix, StringComparison.Ordinal)).OrderByDescending(n => n.Strength).Take(6))
             {
                 string title = node.Source.Substring(prefix.Length);
-                var topic = Vocabulary.FirstOrDefault(g => g.Skip(1).Any(title.Contains) &&
+                var topic = Vocabulary.FirstOrDefault(g => g.Skip(1).Any(word => title.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0) &&
                     !result.Any(t => String.Equals(t.Query, g[0], StringComparison.OrdinalIgnoreCase)));
                 if (topic == null) continue;
                 Add(result, topic[0], "我记过的帖子", false);
@@ -79,7 +92,7 @@ namespace ZhihuPet
         {
             if (String.IsNullOrWhiteSpace(text)) return;
             foreach (var group in Vocabulary)
-                if (group.Skip(1).Any(word => text.Contains(word)) &&
+                if (group.Skip(1).Any(word => text.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0) &&
                     !group.Skip(1).Any(word => Regex.IsMatch(text, "(?:不喜欢|不爱|讨厌|对.{0,2}没兴趣).{0,3}" + Regex.Escape(word))))
                     Add(list, group[0], source, personal);
             if (!personal) return;

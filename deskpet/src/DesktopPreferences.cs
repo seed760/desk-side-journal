@@ -15,8 +15,9 @@ namespace ZhihuPet
         public bool Sleeping { get; set; }
         public bool MuteKnowledge { get; set; }
         public bool AllowZhihuReading { get; set; }
+        public int ReadingPace { get; set; }
         public bool Topmost { get; set; }
-        public DesktopPreferences() { Size = 1; Topmost = true; }
+        public DesktopPreferences() { Size = 1; Topmost = true; ReadingPace = 1; }
 
         public static DesktopPreferences Load(string dir)
         {
@@ -27,6 +28,7 @@ namespace ZhihuPet
                 var result = new JavaScriptSerializer().Deserialize<DesktopPreferences>(File.ReadAllText(file));
                 if (result == null) return new DesktopPreferences();
                 if (result.Size != 0.80 && result.Size != 1.25) result.Size = 1;
+                if (result.ReadingPace < 0 || result.ReadingPace > 2) result.ReadingPace = 1;
                 return result;
             }
             catch (IOException) { return new DesktopPreferences(); }

@@ -38,6 +38,7 @@ namespace ZhihuPet
             grid.ColumnDefinitions.Add(Paper.Col());
             panel.ZhihuAccount.Changed += AccountSourceChanged;
             panel.ReadingPreferenceChanged += ReadingPreferenceChanged;
+            panel.ReadingPaceChanged += ReadingPaceChanged;
             var stamp = knowledgeHeading;
             stamp.Margin = new Thickness(0, 0, 5, 0);
             knowledgeByline.TextWrapping = TextWrapping.NoWrap;
@@ -86,9 +87,25 @@ namespace ZhihuPet
         void ResetReadingSchedule()
         {
             DelayKnowledge();
-            nextRead = AfterMinutes(2, 5);
+            nextRead = knowledgeTime.Elapsed.Add(TimeSpan.FromSeconds(1));
             nextShare = AfterMinutes(6, 14);
-            nextLetter = AfterMinutes(35, 65);
+            nextLetter = knowledgeTime.Elapsed.Add(TimeSpan.FromSeconds(random.Next(18, 76)));
+        }
+
+        TimeSpan NextReading()
+        {
+            switch (prefs.ReadingPace)
+            {
+                case 0: return AfterMinutes(40,65);
+                case 2: return AfterMinutes(6,14);
+                default: return AfterMinutes(18,35);
+            }
+        }
+
+        void ReadingPaceChanged()
+        {
+            // A pace change adjusts the next interval without bypassing a budget or starting another first read.
+            if (nextRead > knowledgeTime.Elapsed.Add(TimeSpan.FromSeconds(3))) nextRead = NextReading();
         }
 
         void ToggleReading()
@@ -110,25 +127,35 @@ namespace ZhihuPet
         // A clock tick only checks local deadlines. Actual reading and speaking have separate schedules.
         internal async void OnReadingClock()
         {
-            if (cleaned || !prefs.AllowZhihuReading || !panel.ZhihuAccount.IsConnected) return;
-            if (!CanShareIdleKnowledge()) { DelayKnowledge(); return; }
+            if (cleaned || !prefs.AllowZhihuReading || !IsVisible || prefs.Sleeping || panel.FocusSessionRunning ||
+                panel.ZhihuAccount.ReadingScope == null) return;
             var now = knowledgeTime.Elapsed;
-            if (now < nextIdleCard || knowledgeCard.IsVisible || reading || fetchingKnowledge) return;
+            if (reading || fetchingKnowledge) return;
             try
             {
                 if (now >= nextRead)
                 {
-                    nextRead = AfterMinutes(28, 58);
-                    reading = true;
-                    try { await panel.ReadOneAsync(knowledgeLifetime.Token); }
-                    finally { reading = false; }
-                    return;
+                    if (panel.Reader.ModelAvailable)
+                    {
+                        nextRead = NextReading();
+                        reading = true;
+                        try { await panel.ReadOneAsync(knowledgeLifetime.Token); }
+                        finally { reading = false; }
+                        return;
+                    }
+                    nextRead = now.Add(TimeSpan.FromSeconds(15));
                 }
-                if (now < nextShare || (prefs.MuteKnowledge && now < nextLetter)) return;
-                nextShare = AfterMinutes(14, 32);
-                ReadingShare share = now >= nextLetter ? panel.Reader.PrepareShare(true) : null;
-                if (share == null && !prefs.MuteKnowledge) share = panel.Reader.PrepareShare(false);
-                if (share != null && PresentShare(share) && share.IsLetter) nextLetter = AfterMinutes(120, 240);
+                if (now >= nextLetter)
+                {
+                    // An open journal or chat receives the letter silently. The desktop notice is optional.
+                    nextLetter = AfterMinutes(2,5);
+                    var letter = panel.Reader.PrepareShare(true);
+                    if (letter != null && PresentShare(letter)) { nextLetter = AfterMinutes(90,180); return; }
+                }
+                if (now < nextShare || now < nextIdleCard || !CanShareIdleKnowledge() || knowledgeCard.IsVisible || prefs.MuteKnowledge) return;
+                nextShare = AfterMinutes(14,32);
+                var fact = panel.Reader.PrepareShare(false);
+                if (fact != null) PresentShare(fact);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("桌宠自主阅读暂停：" + ex.GetType().Name); }
@@ -136,7 +163,13 @@ namespace ZhihuPet
 
         internal bool PresentShare(ReadingShare share)
         {
-            if (!IsVisible || cleaned || share == null || !panel.Reader.IsCurrent(share)) return false;
+            if (!IsVisible || cleaned || prefs.Sleeping || panel.FocusSessionRunning || share == null || !panel.Reader.IsCurrent(share)) return false;
+            if (share.IsLetter)
+            {
+                if (!panel.Reader.MarkShown(share)) return false;
+                panel.RefreshReadingDesk();
+                if (knowledgeTime.Elapsed < nextIdleCard || !CanShareIdleKnowledge() || knowledgeCard.IsVisible) return true;
+            }
             var entry = share.Entry;
             DisplayKnowledge(new ZhihuKnowledgeCard { Title = entry.Title, Text = share.Text, Author = entry.Author,
                 Url = entry.Url, SourceLabel = entry.Reason }, true);
@@ -145,7 +178,7 @@ namespace ZhihuPet
             knowledgeHeading.Foreground = share.IsLetter ? Paper.Coral : Paper.Blue;
             knowledgeCard.BorderBrush = share.IsLetter ? Paper.Peach : Paper.Line;
             knowledgeCopy.ToolTip = share.Text;
-            if (knowledgeCard.IsVisible && panel.Reader.MarkShown(share)) return true;
+            if (share.IsLetter || (knowledgeCard.IsVisible && panel.Reader.MarkShown(share))) return true;
             HideKnowledge();
             return false;
         }
@@ -250,6 +283,7 @@ namespace ZhihuPet
         {
             panel.ZhihuAccount.Changed -= AccountSourceChanged;
             panel.ReadingPreferenceChanged -= ReadingPreferenceChanged;
+            panel.ReadingPaceChanged -= ReadingPaceChanged;
             knowledgeClock.Stop(); knowledgeHide.Stop(); knowledgeLifetime.Cancel(); knowledgeLifetime.Dispose();
         }
     }

@@ -39,6 +39,8 @@ namespace ZhihuPet
         public bool ExcludeFromContext { get; set; }
         public List<string> MemoryIds { get; set; }
         public string ReadingScope { get; set; }
+        public string LearningId { get; set; }
+        public bool LearningReviewed { get; set; }
     }
 
     internal sealed class StoredApi
@@ -58,10 +60,13 @@ namespace ZhihuPet
 
     internal sealed class StoredPersona : PersonaProfile
     {
+        public long CompletedRounds { get; set; }
+        public List<ChatLetter> Letters { get; set; }
         public List<ChatEntry> Turns { get; set; }
         public List<MemoryNode> Memories { get; set; }
+        public List<string> RemovedLearningTopics { get; set; }
 
-        public StoredPersona() { Memories = new List<MemoryNode>(); }
+        public StoredPersona() { Memories = new List<MemoryNode>(); RemovedLearningTopics = new List<string>(); }
 
         public PersonaProfile Snapshot()
         {
@@ -76,6 +81,10 @@ namespace ZhihuPet
         public string PersonaId { get; set; }
         public long ConversationRevision { get; set; }
         public long PersonaRevision { get; set; }
+        public long ModelRevision { get; set; }
+        public string LearningDay { get; set; }
+        public int LearningAttempts { get; set; }
+        public long LearningRetryTicks { get; set; }
         public bool DeepSeekDefaultsApplied { get; set; }
         public List<StoredApi> Apis { get; set; }
         public List<StoredPersona> Characters { get; set; }
@@ -152,7 +161,7 @@ namespace ZhihuPet
             model = Required(model, "模型名", 160);
             Uri endpoint = ParseEndpoint(baseUrl);
             CheckProviderModel(endpoint, model);
-            return Access(s => {
+            string saved = Access(s => {
                 StoredApi api;
                 if (id == null)
                 {
@@ -170,9 +179,11 @@ namespace ZhihuPet
                 api.Model = model;
                 api.BaseUrl = endpoint.AbsoluteUri.TrimEnd('/');
                 if (activate) s.ApiId = api.Id;
-                if (api.Id == s.ApiId) s.ConversationRevision++;
+                if (api.Id == s.ApiId) { s.ConversationRevision++; s.ModelRevision++; s.LearningRetryTicks = 0; }
                 return api.Id;
             }, true);
+            ScheduleMemoryLearning();
+            return saved;
         }
 
         private static void CheckKeyDestination(StoredApi api, Uri endpoint, string newKey)
@@ -206,10 +217,11 @@ namespace ZhihuPet
         public void SelectProfile(string id)
         {
             Access(s => {
-                if (s.ApiId != id) s.ConversationRevision++;
+                if (s.ApiId != id) { s.ConversationRevision++; s.ModelRevision++; s.LearningRetryTicks = 0; }
                 s.ApiId = s.Api(id).Id;
                 return true;
             }, true);
+            ScheduleMemoryLearning();
         }
 
         public void SelectPersona(string id)
@@ -219,6 +231,7 @@ namespace ZhihuPet
                 s.PersonaId = s.Character(id).Id;
                 return true;
             }, true);
+            ScheduleMemoryLearning();
         }
 
         public void DeleteProfile(string id)
@@ -226,9 +239,10 @@ namespace ZhihuPet
             Access(s => {
                 if (s.Apis.Count < 2) throw new InvalidOperationException("请至少保留一份接口配置。");
                 s.Apis.Remove(s.Api(id));
-                if (s.ApiId == id) { s.ApiId = s.Apis[0].Id; s.ConversationRevision++; }
+                if (s.ApiId == id) { s.ApiId = s.Apis[0].Id; s.ConversationRevision++; s.ModelRevision++; s.LearningRetryTicks = 0; }
                 return true;
             }, true);
+            ScheduleMemoryLearning();
         }
 
         public void DeletePersona(string id)
@@ -244,7 +258,9 @@ namespace ZhihuPet
         public void ClearHistory()
         {
             Access(s => {
-                s.Character(s.PersonaId).Turns.Clear();
+                var persona = s.Character(s.PersonaId);
+                persona.Turns.Clear();
+                ClearChatLetters(persona);
                 s.ConversationRevision++;
                 return true;
             }, true);
@@ -292,11 +308,14 @@ namespace ZhihuPet
                     recalled = RecallMemories(persona, userText, scope, DateTime.UtcNow);
                     bool usesScopedHistory;
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory);
+                    var letter = FollowupLetter(persona, scope);
+                    var usedIds = recalled.Select(n => n.Id).ToList();
+                    if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
                     string reply = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey),
                         context, cancellation).ConfigureAwait(false);
                     answer = new ChatEntry { Role = "assistant", Content = reply,
-                        ReadingScope = usesScopedHistory || recalled.Any(n => IsPostMemory(n.Kind)) ? scope : null,
-                        MemoryIds = recalled.Count == 0 ? null : recalled.Select(n => n.Id).ToList() };
+                        ReadingScope = usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
+                        MemoryIds = usedIds.Count == 0 ? null : usedIds };
                 }
                 cancellation.ThrowIfCancellationRequested();
                 Access(s => {
@@ -309,18 +328,23 @@ namespace ZhihuPet
                     var owner = s.Character(atStart.PersonaId);
                     var question = new ChatEntry { Role = "user", Content = userText };
                     if (lookup == null) CaptureConversationMemory(owner, question);
+                    else question.LearningReviewed = true;
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
                     return true;
                 }, true);
+                ScheduleMemoryLearning();
                 return answer.Content;
             }
             finally { sendGate.Release(); }
         }
 
+        partial void ScheduleMemoryLearning();
+
         private static void AppendTurns(StoredPersona owner, ChatEntry user, ChatEntry assistant)
         {
             var history = owner.Turns;
+            owner.CompletedRounds = Math.Max(owner.CompletedRounds, history.Count / 2) + 1;
             history.Add(user); history.Add(assistant);
             int count = history.Sum(entry => entry.Content.Length);
             while (history.Count > MaxLocalMessages || count > MaxLocalCharacters)
@@ -384,6 +408,14 @@ namespace ZhihuPet
                 messages.Add(Message("user", pair.Key));
                 messages.Add(Message("assistant", pair.Value));
             }
+            var latestLetter = FollowupLetter(persona, scope);
+            if (latestLetter != null)
+            {
+                usesScopedHistory = true;
+                input = "【你刚发到聊天的知乎娘来信，原帖与个人感受仅供参考】" +
+                    Serializer().Serialize(new { title = latestLetter.Title, letter = Clip(latestLetter.Body, 350) }) +
+                    "\n【主人回复】" + input;
+            }
             if (recalled.Count > 0)
             {
                 var notes = recalled.Select(n => new { source = Clip(n.Source, 44), text = Clip(n.Text, 140) }).ToArray();
@@ -419,7 +451,7 @@ namespace ZhihuPet
         }
 
         private static async Task<string> RequestReply(Uri endpoint, string model, string key,
-            List<Dictionary<string,string>> messages, CancellationToken cancellation)
+            List<Dictionary<string,string>> messages, CancellationToken cancellation, int? maxTokens = null)
         {
             if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
             {
@@ -427,7 +459,14 @@ namespace ZhihuPet
                     ? "知乎直答使用 Access Secret。" : "当前服务：" + endpoint.Host + "。";
                 throw new InvalidOperationException("请填写当前接口的 API Key。" + hint);
             }
-            string json = Serializer().Serialize(new { model = model, messages = messages, stream = false });
+            var payload = new Dictionary<string,object> { { "model", model }, { "messages", messages }, { "stream", false } };
+            if (maxTokens.HasValue)
+            {
+                payload.Add("max_tokens", maxTokens.Value);
+                if (endpoint.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase))
+                    payload.Add("thinking", new { type = "disabled" });
+            }
+            string json = Serializer().Serialize(payload);
             using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))
             {
                 if (!String.IsNullOrEmpty(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
@@ -685,7 +724,7 @@ namespace ZhihuPet
                 || !state.Characters.Any(p => p != null && p.Id == state.PersonaId)
                 || state.Apis.Any(a => a == null || String.IsNullOrWhiteSpace(a.Id))
                 || state.Characters.Any(p => p == null || p.Memories == null || p.Memories.Any(n => !ValidStoredMemory(n)) ||
-                    p.Turns == null || p.Turns.Count % 2 != 0 ||
+                    !ValidLetters(p) || p.Turns == null || p.Turns.Count % 2 != 0 ||
                     p.Turns.Where((turn, index) => turn == null || String.IsNullOrEmpty(turn.Content)
                         || turn.Role != (index % 2 == 0 ? "user" : "assistant")).Any()))
                 throw new InvalidDataException("桌宠本地数据格式异常，已保留原文件：" + statePath);

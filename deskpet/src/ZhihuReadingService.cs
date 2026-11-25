@@ -10,7 +10,7 @@ using System.Web.Script.Serialization;
 
 namespace ZhihuPet
 {
-    internal sealed class ReadingEntry
+    internal sealed partial class ReadingEntry
     {
         public string Scope { get; set; }
         public string Title { get; set; }
@@ -55,12 +55,18 @@ namespace ZhihuPet
         internal string Message;
     }
 
-    internal sealed class ZhihuReadingService : IDisposable
+    internal sealed partial class ZhihuReadingService : IDisposable
     {
-        internal const int DailySearchLimit = 6;
-        private const int HistoryPerScope = 48, MaxHistory = 192;
+        private int pace = 1;
+        internal void SetPace(int value) { lock (gate) pace = Math.Max(0, Math.Min(2, value)); }
+        internal int SearchLimit { get { lock (gate) return 6 << pace; } }
+        internal int ModelLimit { get { return SearchLimit; } }
+        internal bool ModelAvailable { get { return companion.GetModelTaskProfile() != null; } }
+        internal int ModelCallsToday { get { lock (gate) return Load().ModelCalls; } }
+        private const int HistoryPerScope = 48, MaxHistory = 192, MaxSeen = 2048;
         private readonly object gate = new object();
         private readonly CompanionService companion;
+        private readonly Func<ModelTaskProfile, string, string, int, CancellationToken, Task<string>> runModel;
         private readonly string file;
         private readonly Func<DateTime> clock;
         private readonly Dictionary<string, Batch> batches = new Dictionary<string, Batch>(StringComparer.Ordinal);
@@ -78,16 +84,42 @@ namespace ZhihuPet
         {
             public string Day { get; set; }
             public int Searches { get; set; }
+            public int ModelCalls { get; set; }
+            public long ModelRetryTicks { get; set; }
+            public long RetryModelRevision { get; set; }
             public long RetryAfterTicks { get; set; }
             public List<ReadingEntry> Entries { get; set; }
+            public List<string> Seen { get; set; }
         }
 
         internal ZhihuReadingService(CompanionService companion) : this(companion, () => DateTime.UtcNow) { }
-        internal ZhihuReadingService(CompanionService companion, Func<DateTime> clock)
+        internal ZhihuReadingService(CompanionService companion, Func<DateTime> clock,
+            Func<ModelTaskProfile, string, string, int, CancellationToken, Task<string>> runModel = null)
         {
             this.companion = companion;
             this.clock = clock;
+            this.runModel = runModel ?? ((profile, system, user, budget, token) =>
+                companion.RunModelTaskAsync(profile, system, user, budget, token, true));
             file = Path.Combine(companion.DataDirectory, "zhihu-reading.json");
+            companion.Zhihu.Changed += AccountChanged;
+        }
+
+        private void AccountChanged()
+        {
+            lock (gate)
+            {
+                if (disposed) return;
+                CancelVisit();
+            }
+        }
+
+        private void CancelVisit()
+        {
+            ++generation;
+            session.Cancel();
+            session.Dispose();
+            session = new CancellationTokenSource();
+            batches.Clear();
         }
 
         internal void SetEnabled(bool value)
@@ -96,11 +128,7 @@ namespace ZhihuPet
             {
                 if (disposed || enabled == value) return;
                 enabled = value;
-                ++generation;
-                session.Cancel();
-                session.Dispose();
-                session = new CancellationTokenSource();
-                batches.Clear();
+                CancelVisit();
             }
         }
 
@@ -111,6 +139,7 @@ namespace ZhihuPet
                 if (disposed) return;
                 disposed = true;
                 enabled = false;
+                companion.Zhihu.Changed -= AccountChanged;
                 session.Cancel();
                 session.Dispose();
                 batches.Clear();
@@ -154,10 +183,20 @@ namespace ZhihuPet
             return new ReadingResult { Visit = visit, Message = text };
         }
 
-        internal async Task<ReadingResult> ReadAsync(CancellationToken token)
+        internal Task<ReadingResult> ReadAsync(CancellationToken token) { return RunCycle(null, token); }
+
+        internal Task<ReadingResult> ReflectAsync(string url, CancellationToken token)
+        {
+            if (!ZhihuOfficialClient.IsPostUrl(url)) throw new ArgumentException("请选择手帐里的知乎原帖。");
+            return RunCycle(url, token);
+        }
+
+        private async Task<ReadingResult> RunCycle(string url, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             ReadingVisit visit;
+            ModelTaskProfile model;
+            ReadingEntry pending;
             CancellationTokenSource request;
             lock (gate)
             {
@@ -165,6 +204,20 @@ namespace ZhihuPet
                 visit = Capture();
                 if (visit.Source.Scope == null) return Status(visit, "请先到「设置 → 知乎」连接有效账号。");
                 if (busy) return Status(visit, "我正在翻这篇，等我一下。");
+                model = companion.GetModelTaskProfile();
+                var ledger = Load();
+                var entries = ledger.Entries.Where(e => e.Scope == visit.Scope);
+                pending = url == null ? entries.LastOrDefault(e => e.ReflectionVersion == 1 && e.Reflection == null &&
+                    (e.Failures < 2 || (model != null && e.FailureModelRevision != model.Revision))) :
+                    entries.LastOrDefault(e => ZhihuOfficialClient.PostKey(e.Url) == ZhihuOfficialClient.PostKey(url));
+                if (url != null && pending == null) return Status(visit, "当前手帐里没有这篇。");
+                if (pending != null && (pending.Reflection != null || (pending.Failures >= 2 &&
+                    (model == null || pending.FailureModelRevision == model.Revision))))
+                    return new ReadingResult { Entry = pending, Visit = visit, Message = pending.ReflectionStatusLabel };
+                if (model == null) return Status(visit, "等待可用的聊天模型，配置好接口后她会继续阅读。");
+                if (ledger.ModelCalls >= ModelLimit) return Status(visit, "今日心得模型次数已用完，明天再读。");
+                if (ledger.RetryModelRevision == model.Revision && ledger.ModelRetryTicks > clock().Ticks)
+                    return Status(visit, "心得模型暂时不可用，稍后会再试。");
                 request = CancellationTokenSource.CreateLinkedTokenSource(token, session.Token);
                 busy = true;
             }
@@ -172,78 +225,91 @@ namespace ZhihuPet
             {
                 using (request)
                 {
-                    var topics = ZhihuReadingTopics.Make(visit.Persona, visit.Source.Favorites);
-                    ReadingTopic selected;
-                    lock (gate)
+                    if (model.PersonaId != visit.Persona.Persona.Id || model.PersonaRevision != visit.Persona.Revision)
+                        throw new OperationCanceledException();
+                    if (pending == null)
                     {
-                        if (!Current(visit)) throw new OperationCanceledException();
-                        var ledger = Load();
-                        FlushMemoryWrites(visit, ledger);
-                        var recent = ledger.Entries.Where(e => e.Scope == visit.Scope).ToList();
-                        // Start after the last successful topic so each source gets a turn.
-                        int start = recent.Count == 0 ? 0 : 1 + topics.FindIndex(t => t.Query == recent.Last().Topic);
-                        topics = topics.Skip(start).Concat(topics.Take(start)).ToList();
-                        foreach (string key in batches.Where(x => x.Value.ExpiresUtc <= clock()).Select(x => x.Key).ToList())
-                            batches.Remove(key);
-                        selected = null;
-                        foreach (var t in topics)
-                        {
-                            Batch batch;
-                            if (!batches.TryGetValue(BatchKey(visit, t), out batch))
-                            {
-                                if (selected == null) selected = t;
-                                // A fresh topic gets priority while the budget allows it.
-                                if (ledger.Searches < DailySearchLimit && ledger.RetryAfterTicks <= clock().Ticks) break;
-                                continue;
-                            }
-                            var cached = Choose(batch.Posts, visit, topics, recent);
-                            if (cached != null)
-                                return Record(visit, ledger, recent, t, topics, cached);
-                        }
-                        if (ledger.RetryAfterTicks > clock().Ticks)
-                            return Status(visit, "知乎请求正在退避，稍后再翻。已读的帖子还在阅读记录里。");
-                        if (ledger.Searches >= DailySearchLimit)
-                            return Status(visit, "今天的 6 次知乎搜索已用完，明天再翻。");
-                        if (selected == null)
-                            return Status(visit, "这批结果里能读的新摘要已经读完了，等下次更新再来。");
-                        // Charge the actual attempt before dispatch. Cancellation, errors,
-                        // restart and switching characters cannot reset the daily budget.
-                        request.Token.ThrowIfCancellationRequested();
-                        ledger.Searches++;
-                        Save(ledger);
+                        var read = await FindPostAsync(visit, request.Token).ConfigureAwait(false);
+                        if (read.Entry == null) return read;
+                        pending = read.Entry;
                     }
-                    List<ZhihuPost> posts;
-                    try { posts = await companion.Zhihu.SearchForReading(visit.Source.Revision, selected.Query, request.Token).ConfigureAwait(false); }
-                    catch (Exception ex)
-                    {
-                        if (!(ex is InvalidOperationException || ex is TimeoutException || ex is IOException ||
-                              ex is System.Net.Http.HttpRequestException || ex is System.Net.WebException)) throw;
-                        lock (gate)
-                        {
-                            if (!Current(visit)) throw new OperationCanceledException();
-                            var failed = Load();
-                            failed.RetryAfterTicks = clock().AddMinutes(ex is ZhihuQuotaException ? 60 : 12).Ticks;
-                            Save(failed);
-                            return Status(visit, ex is ZhihuQuotaException ? "知乎提示已触及额度，一小时后再试。" :
-                                "这次没能从知乎读到内容，十二分钟后再试。");
-                        }
-                    }
-                    lock (gate)
-                    {
-                        request.Token.ThrowIfCancellationRequested();
-                        if (!Current(visit)) throw new OperationCanceledException();
-                        var ledger = Load();
-                        var recent = ledger.Entries.Where(e => e.Scope == visit.Scope).ToList();
-                        if (batches.Count >= 24)
-                            batches.Remove(batches.OrderBy(x => x.Value.ExpiresUtc).First().Key);
-                        batches[BatchKey(visit, selected)] = new Batch { Posts = posts, ExpiresUtc = clock().AddHours(3) };
-                        var post = Choose(posts, visit, topics, recent);
-                        if (post == null) return Status(visit, "这次没有找到带新摘要的相关原帖。");
-                        return Record(visit, ledger, recent, selected, topics, post);
-                    }
+                    return await WriteReflectionAsync(visit, model, pending.Url, request.Token).ConfigureAwait(false);
                 }
             }
             finally { lock (gate) busy = false; }
+        }
+
+        private async Task<ReadingResult> FindPostAsync(ReadingVisit visit, CancellationToken token)
+        {
+            var topics = ZhihuReadingTopics.Make(visit.Persona, visit.Source.Favorites);
+            ReadingTopic selected;
+            lock (gate)
+            {
+                if (!Current(visit)) throw new OperationCanceledException();
+                var ledger = Load();
+                FlushMemoryWrites(visit, ledger);
+                var recent = ledger.Entries.Where(e => e.Scope == visit.Scope).ToList();
+                // Start after the last successful topic so each source gets a turn.
+                int start = recent.Count == 0 ? 0 : 1 + topics.FindIndex(t => t.Query == recent.Last().Topic);
+                topics = topics.Skip(start).Concat(topics.Take(start)).ToList();
+                foreach (string key in batches.Where(x => x.Value.ExpiresUtc <= clock()).Select(x => x.Key).ToList())
+                    batches.Remove(key);
+                selected = null;
+                foreach (var t in topics)
+                {
+                    Batch batch;
+                    if (!batches.TryGetValue(BatchKey(visit, t), out batch))
+                    {
+                        if (selected == null) selected = t;
+                        // A fresh topic gets priority while the budget allows it.
+                        if (ledger.Searches < SearchLimit && ledger.RetryAfterTicks <= clock().Ticks) break;
+                        continue;
+                    }
+                    var cached = Choose(batch.Posts, visit, topics, ledger);
+                    if (cached != null)
+                        return Record(visit, ledger, recent, t, topics, cached);
+                }
+                if (ledger.RetryAfterTicks > clock().Ticks)
+                    return Status(visit, "知乎请求正在退避，稍后再翻。已读的帖子还在阅读记录里。");
+                if (ledger.Searches >= SearchLimit)
+                    return Status(visit, "今天的 " + SearchLimit + " 次知乎搜索已用完，明天再翻。");
+                if (selected == null)
+                    return Status(visit, "这批结果里能读的新摘要已经读完了，等下次更新再来。");
+                // Charge the actual attempt before dispatch. Cancellation, errors,
+                // restart and switching characters cannot reset the daily budget.
+                token.ThrowIfCancellationRequested();
+                ledger.Searches++;
+                Save(ledger);
+            }
+            List<ZhihuPost> posts;
+            try { posts = await companion.Zhihu.SearchForReading(visit.Source.Revision, selected.Query, token).ConfigureAwait(false); }
+            catch (Exception ex)
+            {
+                if (!(ex is InvalidOperationException || ex is TimeoutException || ex is IOException ||
+                      ex is System.Net.Http.HttpRequestException || ex is System.Net.WebException)) throw;
+                lock (gate)
+                {
+                    if (!Current(visit)) throw new OperationCanceledException();
+                    var failed = Load();
+                    failed.RetryAfterTicks = clock().AddMinutes(ex is ZhihuQuotaException ? 60 : 12).Ticks;
+                    Save(failed);
+                    return Status(visit, ex is ZhihuQuotaException ? "知乎提示已触及额度，一小时后再试。" :
+                        "这次没能从知乎读到内容，十二分钟后再试。");
+                }
+            }
+            lock (gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!Current(visit)) throw new OperationCanceledException();
+                var ledger = Load();
+                var recent = ledger.Entries.Where(e => e.Scope == visit.Scope).ToList();
+                if (batches.Count >= 24)
+                    batches.Remove(batches.OrderBy(x => x.Value.ExpiresUtc).First().Key);
+                batches[BatchKey(visit, selected)] = new Batch { Posts = posts, ExpiresUtc = clock().AddHours(3) };
+                var post = Choose(posts, visit, topics, ledger);
+                if (post == null) return Status(visit, "这次没有找到带新摘要的相关原帖。");
+                return Record(visit, ledger, recent, selected, topics, post);
+            }
         }
 
         private static string BatchKey(ReadingVisit visit, ReadingTopic t)
@@ -251,9 +317,11 @@ namespace ZhihuPet
             return visit.Scope + "|" + visit.Persona.Revision.ToString(CultureInfo.InvariantCulture) + "|" + t.Query;
         }
 
-        private static ZhihuPost Choose(List<ZhihuPost> posts, ReadingVisit visit, List<ReadingTopic> topics, List<ReadingEntry> recent)
+        private static ZhihuPost Choose(List<ZhihuPost> posts, ReadingVisit visit, List<ReadingTopic> topics, Ledger ledger)
         {
-            var excluded = new HashSet<string>(recent.Select(e => ZhihuOfficialClient.PostKey(e.Url)), StringComparer.OrdinalIgnoreCase);
+            string prefix = visit.Scope + "|";
+            var excluded = new HashSet<string>(ledger.Seen.Where(key => key.StartsWith(prefix, StringComparison.Ordinal))
+                .Select(key => key.Substring(prefix.Length)), StringComparer.OrdinalIgnoreCase);
             excluded.UnionWith(visit.Source.Favorites.Select(p => ZhihuOfficialClient.PostKey(p.Url)));
             return posts.Where(p => !String.IsNullOrWhiteSpace(p.Summary) && !excluded.Contains(ZhihuOfficialClient.PostKey(p.Url)))
                 .OrderByDescending(p => ZhihuReadingTopics.Affinity(p, topics)).FirstOrDefault();
@@ -264,12 +332,14 @@ namespace ZhihuPet
         {
             bool favorite = ZhihuReadingTopics.Affinity(post, topics) >= 3 && !recent.AsEnumerable().Reverse().Take(2).Any(e => e.Remembered);
             var entry = new ReadingEntry { Scope = visit.Scope, Title = post.Title, Url = post.Url, Author = post.Author,
-                Summary = Clip(post.Summary, 320), Topic = topic.Query, Reason = topic.Reason, ReadUtc = clock() };
+                Summary = Clip(post.Summary, 1200), Topic = topic.Query, Reason = topic.Reason, ReadUtc = clock(),
+                ReflectionVersion = 1, MayRemember = favorite };
             if (!Current(visit)) throw new OperationCanceledException();
             if (recent.Count >= HistoryPerScope) ledger.Entries.Remove(recent.First());
-            entry.ReadingMemoryPending = favorite;
             ledger.Entries.Add(entry);
             if (ledger.Entries.Count > MaxHistory) ledger.Entries.RemoveAt(0);
+            ledger.Seen.Add(entry.Scope + "|" + ZhihuOfficialClient.PostKey(entry.Url));
+            if (ledger.Seen.Count > MaxSeen) ledger.Seen.RemoveAt(0);
             Save(ledger);
             FlushMemoryWrites(visit, ledger);
             return new ReadingResult { Visit = visit, Entry = entry, Message = "读完《" + post.Title + "》的摘要了。" };
@@ -285,22 +355,10 @@ namespace ZhihuPet
                 var ledger = Load();
                 FlushMemoryWrites(visit, ledger);
                 var recent = ledger.Entries.Where(e => e.Scope == visit.Scope).Reverse();
-                var entry = letter ? recent.Where(e => !e.LetterShown).OrderByDescending(e => e.Remembered).FirstOrDefault() :
-                    recent.FirstOrDefault(e => !e.FactShown && !e.LetterShown);
+                var entry = letter ? recent.Where(e => e.WantsToShare && !e.LetterShown && !String.IsNullOrWhiteSpace(e.LetterText)).LastOrDefault() :
+                    recent.FirstOrDefault(e => !e.FactShown && !e.LetterShown && !e.WantsToShare);
                 if (entry == null) return null;
-                string text = Clip(entry.Summary, letter ? 110 : 75);
-                if (letter)
-                {
-                    string title = "《" + Clip(entry.Title, 48) + "》";
-                    string opening = entry.Reason.StartsWith("主人的兴趣", StringComparison.Ordinal) ?
-                        "你说过喜欢" + entry.Topic + "。我翻到" + title + "，想把这段摘要留给你。" :
-                        entry.Reason.StartsWith("主人的收藏", StringComparison.Ordinal) ?
-                        "我顺着你收藏的内容翻到了" + title + "。给你留一段它的摘要。" :
-                        entry.Reason.StartsWith("我记过的帖子", StringComparison.Ordinal) ?
-                        "以前记过一篇和" + entry.Topic + "有关的帖子，我顺着它找到了" + title + "。给你留一段摘要。" :
-                        "我自己挑了" + title + "。读摘要时，我想把这段带给你。";
-                    text = opening + "\n“" + text + "”";
-                }
+                string text = letter ? entry.LetterText : Clip(entry.Summary, 75);
                 return new ReadingShare { Visit = visit, Entry = entry, IsLetter = letter, Text = text };
             }
         }
@@ -315,6 +373,7 @@ namespace ZhihuPet
                 if (entry == null || entry.LetterShown || (!share.IsLetter && entry.FactShown)) return false;
                 if (share.IsLetter)
                 {
+                    if (!entry.WantsToShare || entry.LetterText != share.Text || String.IsNullOrWhiteSpace(entry.Reflection)) return false;
                     entry.LetterShown = true;
                     entry.LetterMemoryPending = share.Text;
                 }
@@ -334,13 +393,17 @@ namespace ZhihuPet
             {
                 if (!Current(visit)) break;
                 if (entry.ReadingMemoryPending && StoreMemory(visit, entry, MemoryKind.Reading,
-                    "读过《" + entry.Title + "》的摘要。摘录：" + Clip(entry.Summary, 85)))
+                    String.IsNullOrWhiteSpace(entry.Reflection) ? "读过《" + entry.Title + "》的摘要。摘录：" + Clip(entry.Summary, 85) :
+                    "读《" + Clip(entry.Title, 66) + "》摘要时，我记下：" + Clip(entry.Reflection, 210)))
                 {
                     entry.Remembered = true;
                     entry.ReadingMemoryPending = false;
                     changed = true;
                 }
-                if (entry.LetterMemoryPending != null && StoreMemory(visit, entry, MemoryKind.Letter, entry.LetterMemoryPending))
+                if (entry.LetterMemoryPending != null && (entry.ReflectionVersion == 0
+                    ? StoreMemory(visit, entry, MemoryKind.Letter, entry.LetterMemoryPending)
+                    : entry.WantsToShare && companion.DeliverReadingLetter(visit.Persona, visit.Source.Scope, entry.Post(),
+                        entry.LetterMemoryPending, ZhihuOfficialClient.PostKey(entry.Url))))
                 {
                     entry.LetterMemoryPending = null;
                     changed = true;
@@ -366,14 +429,17 @@ namespace ZhihuPet
                 if (new FileInfo(file).Length > 2 * 1024 * 1024) throw new InvalidDataException("阅读记录文件过大。");
                 ledger = new JavaScriptSerializer().Deserialize<Ledger>(File.ReadAllText(file, Encoding.UTF8));
                 if (ledger == null || ledger.Entries == null || ledger.Entries.Count > MaxHistory ||
-                    ledger.Searches < 0 || ledger.Searches > DailySearchLimit ||
+                    ledger.Searches < 0 || ledger.Searches > 24 || ledger.ModelCalls < 0 || ledger.ModelCalls > 24 ||
+                    (ledger.Seen != null && (ledger.Seen.Count > MaxSeen || ledger.Seen.Any(String.IsNullOrWhiteSpace))) ||
                     ledger.Entries.Any(e => e == null || !ZhihuOfficialClient.IsPostUrl(e.Url) || String.IsNullOrWhiteSpace(e.Summary) ||
                         String.IsNullOrWhiteSpace(e.Title) || String.IsNullOrWhiteSpace(e.Reason) || String.IsNullOrWhiteSpace(e.Topic) ||
                         String.IsNullOrWhiteSpace(e.Scope)))
                     throw new InvalidDataException("本地阅读记录格式异常。");
             }
+            if (ledger.Seen == null)
+                ledger.Seen = ledger.Entries.Select(e => e.Scope + "|" + ZhihuOfficialClient.PostKey(e.Url)).ToList();
             string today = clock().ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            if (String.CompareOrdinal(ledger.Day, today) < 0) { ledger.Day = today; ledger.Searches = 0; }
+            if (String.CompareOrdinal(ledger.Day, today) < 0) { ledger.Day = today; ledger.Searches = 0; ledger.ModelCalls = 0; }
             return ledger;
         }
 

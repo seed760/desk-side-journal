@@ -72,6 +72,7 @@ namespace ZhihuPet
                     RegisteredWaitHandle listener = null;
                     RegisteredWaitHandle legacyListener = null;
                     ZhihuAccountService zhihu = null;
+                    CompanionService service = null;
                     try
                     {
                         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -82,7 +83,7 @@ namespace ZhihuPet
                                 "\n选择「否」将退出，修复旧文件后可再次启动导入。", "知乎娘 · 导入旧数据",
                                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
                         if (data == null) return;
-                        var service = new CompanionService(Art.ReadPersona(), data);
+                        service = new CompanionService(Art.ReadPersona(), data);
                         zhihu = service.Zhihu;
                         var panel = new DeskPanel(service);
                         var pet = new PetWindow(panel, service.DataDirectory);
@@ -98,6 +99,7 @@ namespace ZhihuPet
                         app.Exit += delegate { pet.Cleanup(); };
                         pet.Show();
                         zhihu.StartFavoritesSync();
+                        service.StartMemoryLearning();
                         app.Run();
                     }
                     catch (Exception ex)
@@ -107,6 +109,7 @@ namespace ZhihuPet
                     }
                     finally
                     {
+                        if (service != null) service.StopMemoryLearning();
                         if (zhihu != null) zhihu.StopFavoritesSync();
                         if (listener != null) listener.Unregister(null);
                         if (legacyListener != null) legacyListener.Unregister(null);

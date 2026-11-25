@@ -18,6 +18,11 @@ namespace ZhihuPet
         public string Binding { get; set; }
         public bool Pinned { get; set; }
         public DateTime UpdatedUtc { get; set; }
+        public string LearningKind { get; set; }
+        public string Topic { get; set; }
+        public string LearnedWith { get; set; }
+        public string LearnedProfileId { get; set; }
+        public string[] Evidence { get; set; }
         [ScriptIgnore]
         public double Strength { get; set; }
     }
@@ -83,7 +88,7 @@ namespace ZhihuPet
         internal static double MemoryStrength(MemoryNode node, DateTime now)
         {
             if (node.Pinned || node.Kind == MemoryKind.Identity) return 1;
-            double lifetime = node.Kind == MemoryKind.Reading ? 45 : node.Kind == MemoryKind.Interest ? 90 :
+            double lifetime = node.LearningKind == "focus" ? 30 : node.Kind == MemoryKind.Reading ? 45 : node.Kind == MemoryKind.Interest ? 90 :
                 node.Kind == MemoryKind.Letter ? 180 : 120;
             double age = Math.Max(0, (now.ToUniversalTime() - node.UpdatedUtc.ToUniversalTime()).TotalDays);
             return Math.Max(0, 1 - age / lifetime);
@@ -99,7 +104,7 @@ namespace ZhihuPet
         }
 
         private static bool VisibleMemory(MemoryNode n, string binding, DateTime now)
-        { return (!IsPostMemory(n.Kind) || n.Binding == binding) && MemoryStrength(n, now) > 0; }
+        { return (String.IsNullOrEmpty(n.Binding) || n.Binding == binding) && MemoryStrength(n, now) > 0; }
 
         private static List<MemoryNode> MemorySnapshot(StoredPersona owner, string binding, DateTime now)
         {
@@ -175,7 +180,7 @@ namespace ZhihuPet
                 var owner = s.Character(personaId);
                 var node = MutableNode(owner, nodeId);
                 RetireFromContext(owner, node);
-                node.Text = text; node.UpdatedUtc = DateTime.UtcNow;
+                ApplyCorrection(node, text);
                 if (s.PersonaId == personaId) s.ConversationRevision++;
                 return true;
             }, true);
@@ -196,9 +201,12 @@ namespace ZhihuPet
         // The transcript is still available to its owner. Stop replaying turns that captured or used a superseded fact.
         private static void RetireFromContext(StoredPersona owner, MemoryNode node)
         {
+            if (node.LearningKind != null && !String.IsNullOrWhiteSpace(node.Topic)) RememberRemovedLearningTopic(owner, node.Topic);
             foreach (var turn in owner.Turns)
                 if ((turn.MemoryIds != null && turn.MemoryIds.Contains(node.Id)) ||
-                    turn.Content.IndexOf(node.Text, StringComparison.OrdinalIgnoreCase) >= 0)
+                    turn.Content.IndexOf(node.Text, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    (node.Evidence != null && node.Evidence.Any(q => turn.Content.IndexOf(q, StringComparison.Ordinal) >= 0)) ||
+                    (node.Topic != null && turn.Role == "user" && turn.Content.IndexOf(node.Topic, StringComparison.OrdinalIgnoreCase) >= 0))
                     turn.ExcludeFromContext = true;
         }
 
@@ -252,9 +260,17 @@ namespace ZhihuPet
             if (command.Action == "forget") { owner.Memories.Remove(note); return "这条已经从我的长期记忆里移除了。"; }
             int index = note.Text.IndexOf(command.Target, StringComparison.OrdinalIgnoreCase);
             string corrected = note.Text.Remove(index, command.Target.Length).Insert(index, command.Replacement);
-            note.Text = Required(corrected, "更正后的记忆", MaxMemoryText);
-            note.UpdatedUtc = DateTime.UtcNow;
+            ApplyCorrection(note, Required(corrected, "更正后的记忆", MaxMemoryText));
             return "我已经把那条记忆改成了「" + note.Text + "」。";
+        }
+
+        private static void ApplyCorrection(MemoryNode node, string corrected)
+        {
+            node.Text = corrected; node.UpdatedUtc = DateTime.UtcNow;
+            if (node.LearningKind == null) return;
+            node.Source = "主人更正的聊天记忆";
+            node.Evidence = null; node.Topic = null;
+            node.LearnedWith = null; node.LearnedProfileId = null;
         }
 
         private static HashSet<string> Terms(string text)
@@ -279,7 +295,7 @@ namespace ZhihuPet
             bool asksName = Regex.IsMatch(input, @"我是谁|我叫什么|我的(?:名字|昵称|小名)|怎么称呼我|叫我什么|怎么叫我");
             foreach (var note in owner.Memories.Where(n => VisibleMemory(n, binding, now)))
             {
-                int matches = Terms(note.Text + (IsPostMemory(note.Kind) ? " " + note.Source : "")).Count(terms.Contains);
+                int matches = Terms(note.Text + " " + note.Topic + (IsPostMemory(note.Kind) ? " " + note.Source : "")).Count(terms.Contains);
                 bool category = (asksInterest && note.Kind == MemoryKind.Interest) || (asksLetter && note.Kind == MemoryKind.Letter) ||
                     (asksReading && note.Kind == MemoryKind.Reading) || (asksName && note.Kind == MemoryKind.Shared && OwnerName.IsMatch(note.Text));
                 if (!category && !asksMemory && matches == 0) continue;

@@ -56,7 +56,17 @@ namespace ZhihuPet
             Children.Add(Paper.Card(detail, new Thickness(12,9,12,9), Paper.Muted, Paper.Line, 10));
             filter.SelectionChanged += delegate { page = 0; Project(true); };
             sky.SizeChanged += delegate { DrawSky(); };
+            Loaded += delegate { service.MemoriesLearned += OnMemoriesLearned; };
+            Unloaded += delegate { service.MemoriesLearned -= OnMemoriesLearned; };
             Reload(null);
+        }
+        private void OnMemoriesLearned(string owner)
+        {
+            if (owner != personaId || Dispatcher.HasShutdownStarted) return;
+            Dispatcher.BeginInvoke(new Action(delegate {
+                // Preserve the draft of a correction being typed; saving/cancelling refreshes it.
+                if (IsLoaded && !detail.Children.OfType<TextBox>().Any()) Reload(selected.Id);
+            }));
         }
 
         private static string Label(MemoryKind kind)
@@ -70,6 +80,8 @@ namespace ZhihuPet
                 default: return "人设";
             }
         }
+        private static string NodeLabel(MemoryNode node)
+        { return node.LearningKind == "focus" ? "近期关注" : Label(node.Kind); }
         private static string OneLine(string value)
         { return String.Join(" ", (value ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries)); }
         private static void SetName(DependencyObject element, string text)
@@ -137,7 +149,7 @@ namespace ZhihuPet
             AddStar(identity, center, Math.Min(124, width*.245));
             if (visible.Count == 0)
             {
-                string hint = filter.SelectedIndex == 0 ? "试着对她说「记住：我喜欢天文学」。" : "这个分类还没有记忆。";
+                string hint = filter.SelectedIndex == 0 ? "聊过的兴趣和经历，会慢慢变成星点。" : "这个分类还没有记忆。";
                 var label = Paper.Text(hint, 12, Paper.ColorOf("#D3E1E8")); label.Width = width-12;
                 label.TextAlignment = TextAlignment.Center; Canvas.SetLeft(label,6); Canvas.SetTop(label,height*.77); sky.Children.Add(label);
             }
@@ -149,10 +161,10 @@ namespace ZhihuPet
                 var active = sky.Children.OfType<Button>().FirstOrDefault(x => Equals(x.Tag, node.Id));
                 if (active != null) active.Focus();
             });
-            string title = identity ? "我是谁" : OneLine(node.Text);
+            string title = identity ? "我是谁" : String.IsNullOrWhiteSpace(node.Topic) ? OneLine(node.Text) : node.Topic;
             b.Tag = node.Id; b.Width = maxWidth; b.MinHeight = 44; b.Padding = new Thickness(0); b.Background = Brushes.Transparent;
             b.BorderBrush = Brushes.Transparent; b.BorderThickness = new Thickness(0);
-            SetName(b, "星点 · " + Label(node.Kind) + " · " + title);
+            SetName(b, "星点 · " + NodeLabel(node) + " · " + title);
             AutomationProperties.SetItemStatus(b, current ? "已选中" : ""); b.ToolTip = identity ? personaName + "的人设" : title;
             var stack = new StackPanel { Width = maxWidth };
             Brush color = Colors[identity ? 0 : 1 + Array.IndexOf(Categories,node.Kind)];
@@ -165,7 +177,7 @@ namespace ZhihuPet
             var caption = Paper.Text(title, identity ? 13 : 12, color, current);
             caption.TextWrapping = TextWrapping.NoWrap; caption.TextTrimming = TextTrimming.CharacterEllipsis; caption.TextAlignment = TextAlignment.Center;
             stack.Children.Add(caption);
-            var category = Paper.Text(identity ? "常驻人设" : Label(node.Kind), 10, Paper.ColorOf("#DFE8EE"));
+            var category = Paper.Text(identity ? "常驻人设" : NodeLabel(node), 10, Paper.ColorOf("#DFE8EE"));
             category.TextAlignment = TextAlignment.Center; stack.Children.Add(category); b.Content = stack;
             Canvas.SetLeft(b, center.X-maxWidth/2); Canvas.SetTop(b, center.Y-12); sky.Children.Add(b);
         }
@@ -178,7 +190,7 @@ namespace ZhihuPet
                 (node.Pinned ? "已固定 · 长期保留" : "记忆强度 " + node.Strength.ToString("P0")) +
                 "  ·  " + node.UpdatedUtc.ToLocalTime().ToString("MM.dd");
             var heading = new WrapPanel();
-            var kind = Paper.Text(Label(node.Kind), 15, Paper.Ink, true); kind.Margin = new Thickness(0,0,9,1); heading.Children.Add(kind);
+            var kind = Paper.Text(NodeLabel(node), 15, Paper.Ink, true); kind.Margin = new Thickness(0,0,9,1); heading.Children.Add(kind);
             heading.Children.Add(Paper.Text(meta, 11, Paper.Soft)); detail.Children.Add(heading);
             string body = node.Text;
             if (node.Kind == MemoryKind.Identity)
@@ -191,7 +203,20 @@ namespace ZhihuPet
             var content = Paper.Text(body,13,Paper.Ink); content.Margin = new Thickness(0,5,0,5); detail.Children.Add(content);
             if (node.Kind == MemoryKind.Identity)
             { var edit = SmallButton("查看或编辑人设", openPersona); edit.HorizontalAlignment = HorizontalAlignment.Left; detail.Children.Add(edit); return; }
-            if (!String.IsNullOrWhiteSpace(node.Source)) detail.Children.Add(Paper.Text("来源 · " + node.Source, 11, Paper.Soft));
+            if (!String.IsNullOrWhiteSpace(node.Source)) detail.Children.Add(Paper.Text("来源 · " + node.Source +
+                (String.IsNullOrWhiteSpace(node.LearnedWith) ? "" : "  ·  " + node.LearnedWith), 11, Paper.Soft));
+            if (node.Evidence != null && node.Evidence.Length > 0)
+            {
+                var excerpts = new StackPanel();
+                foreach (string quote in node.Evidence.Where(q => !String.IsNullOrWhiteSpace(q)))
+                {
+                    var line = Paper.Text("「" + quote + "」", 12, Paper.Ink);
+                    line.Margin = new Thickness(4,3,0,0); excerpts.Children.Add(line);
+                }
+                var evidence = new Expander { Header = "查看聊天原句", Content = excerpts,
+                    Foreground = Paper.Soft, FontSize = 12, Margin = new Thickness(0,4,0,0) };
+                SetName(evidence,"查看聊天原句"); detail.Children.Add(evidence);
+            }
             var actions = new WrapPanel { Margin = new Thickness(0,6,0,0) };
             if (ZhihuOfficialClient.IsPostUrl(node.Url))
                 AddAction(actions, "打开原帖 ↗", delegate {
@@ -222,7 +247,7 @@ namespace ZhihuPet
             var actions = new WrapPanel { Margin = new Thickness(0,6,0,0) };
             var save = AddAction(actions,"保存更正", delegate { Change(delegate { service.EditMemory(personaId,node.Id,input.Text); },node.Id); });
             input.TextChanged += delegate { save.IsEnabled = !String.IsNullOrWhiteSpace(input.Text); };
-            AddAction(actions,"取消",ShowDetail); detail.Children.Add(actions); input.Focus();
+            AddAction(actions,"取消",delegate { Reload(node.Id); }); detail.Children.Add(actions); input.Focus();
         }
         private void Change(Action write, string selectId)
         {

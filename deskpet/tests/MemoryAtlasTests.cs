@@ -68,7 +68,7 @@ namespace ZhihuPet
                 string persona = service.ActivePersona.Id;
                 panel = new DeskPanel(service) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
                 panel.Show(); panel.Navigate("settings"); Layout(panel); Click(panel,"记忆");
-                Check(Stars(panel).Length == 1 && Find<TextBlock>(panel).Any(t => t.Text.Contains("试着对她说")), "Empty sky must contain only real identity.");
+                Check(Stars(panel).Length == 1 && Find<TextBlock>(panel).Any(t => t.Text.Contains("变成星点")), "Empty sky must contain only real identity.");
                 Click(panel,"查看或编辑人设");
                 Check(Find<TextBox>(panel).Any(x => x.Text.Contains("我喜欢抬头看星星")), "Identity opens the real persona editor.");
                 Click(panel,"记忆");
@@ -111,6 +111,22 @@ namespace ZhihuPet
                 filter.SelectedIndex = 0; Layout(panel);
                 account.Disconnect(); Layout(panel);
                 Check(!Stars(panel).Any(x => AutomationProperties.GetName(x).Contains("流星雨")),"Disconnect removes account-scoped stars from the open atlas.");
+                // Reopen an existing learned note. The learning service has separate end-to-end extraction tests.
+                var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+                string file = Path.Combine(temp,"companion.json");
+                var stored = json.Deserialize<CompanionState>(File.ReadAllText(file));
+                var learned = new MemoryNode { Id = "ui-focus-fixture", Kind = MemoryKind.Interest, LearningKind = "focus",
+                    Topic = "观星计划", Text = "主人安排了一次和朋友去看星星的周末旅行。", Source = "聊天中学到",
+                    LearnedWith = "测试模型", UpdatedUtc = DateTime.UtcNow, Evidence = new[]{"这周末和阿宁去山上","我们想一起拍星轨"} };
+                stored.Character(persona).Memories.Add(learned);
+                File.WriteAllText(file,json.Serialize(stored));
+                Click(panel,"刷新星图"); Click(panel,Stars(panel).Single(b => AutomationProperties.GetName(b).Contains("近期关注 · 观星计划")));
+                Check(Find<TextBlock>(panel).Any(t => t.Text == learned.Text) && Find<TextBlock>(panel).Any(t => t.Text.Contains("测试模型")),
+                    "An inferred topic shows its synthesized summary and attribution.");
+                var evidence = Find<Expander>(panel).Single(x => AutomationProperties.GetName(x) == "查看聊天原句");
+                evidence.IsExpanded = true; Layout(panel);
+                Check(learned.Evidence.All(quote => Find<TextBlock>(evidence).Any(t => t.IsVisible && t.Text.Contains(quote))),
+                    "The selected learned star exposes separate original quotes from both turns.");
                 Click(panel,"查看聊天"); Check(Find<TextBlock>(panel).Any(t => t.Text == "桌边聊天"),"Recent conversation remains accessible.");
                 Console.WriteLine("Memory atlas tests passed (real settings navigation, empty and paged sky, narrow layout, filter, pin, edit, forget).");
                 return 0;

@@ -366,10 +366,130 @@ internal static class ServiceTests
         }
     }
 
+    private static string WrapModel(object result)
+    {
+        var json = new JavaScriptSerializer();
+        return json.Serialize(new { choices = new[] { new { message = new { content = json.Serialize(result) } } } });
+    }
+
+    private static void ResetLearningTime(string dir)
+    {
+        string path = Path.Combine(dir, "companion.json");
+        var state = CompanionService.ReadState(path); state.LearningRetryTicks = 0;
+        File.WriteAllText(path, new JavaScriptSerializer().Serialize(state), Encoding.UTF8);
+    }
+
+    private static void ModelLearning(string dir)
+    {
+        var pet = new CompanionService("不应发送给记忆提取器的人设", dir);
+        string owner = pet.ActivePersona.Id;
+        var ct = CancellationToken.None;
+        string[] questions = { "你觉得是gpt聪明还是claude聪明啊", "直接说出你的判断就好", "你说说两者的优缺点吧",
+            "如果我是想让他帮忙剪辑或者制作视频呢", "我想见一个桌宠程序的展示视频" };
+        using (var api = new LocalApi())
+        {
+            string model = pet.SaveProfile(null, "临时模型", api.Url, "model-v1", "", true);
+            api.Body = "{\"choices\":[{\"message\":{\"content\":\"我选GPT，录屏加字幕。\"}}]}";
+            foreach (var question in questions) Send(api, pet, question);
+            Say(pet, "记住我喜欢看动漫吧");
+            // Write the equivalent of a v0.6.0 transcript: no learning IDs, cursors or extracted nodes.
+            string path = Path.Combine(dir, "companion.json");
+            var old = CompanionService.ReadState(path);
+            var persona = old.Character(owner);
+            var legacy = new { old.Version, old.ApiId, old.PersonaId, old.DeepSeekDefaultsApplied, old.Apis, Characters = new[] {
+                new { persona.Id, persona.Name, persona.Prompt, persona.Memories, Turns = persona.Turns.Select(t =>
+                    new { t.Content, t.Role, t.MemoryIds, t.ExcludeFromContext, t.ReadingScope }) } } };
+            File.WriteAllText(path, new JavaScriptSerializer().Serialize(legacy), Encoding.UTF8);
+            var upgraded = new CompanionService("另一份默认", dir);
+            api.Body = WrapModel(new { notes = new[] {
+                new { kind = "interest", topic = "AI 工具", summary="最近在比较 GPT 和 Claude 的优缺点。",
+                    evidence = new[] { new {turn=1, quote=questions[0]}, new {turn=3, quote=questions[2]} } },
+                new { kind = "focus", topic = "AI 视频制作", summary="最近在比较 AI 工具，想用它们制作桌宠展示视频。",
+                    evidence = new[] { new {turn=1,quote=questions[0]},new {turn=4, quote=questions[3]}, new {turn=5, quote=questions[4]} } },
+                new { kind = "shared", topic = "录屏", summary="主人采纳了录屏加字幕的建议。",
+                    evidence = new[] { new {turn=1, quote=questions[0]} } }
+            } });
+            var signal = new TaskCompletionSource<string>();
+            upgraded.MemoriesLearned += id => signal.TrySetResult(id);
+            var server = api.AcceptOne();
+            upgraded.StartMemoryLearning();
+            Check(server.Wait(7000) && signal.Task.Wait(5000) && signal.Task.Result == owner, "startup automatically extracts existing user transcript");
+            upgraded.StopMemoryLearning();
+            var learned = upgraded.GetMemoryNodes(owner).Where(n => n.LearnedWith != null).ToList();
+            Check(learned.Count == 2 && learned.All(n => n.LearningKind == "focus" && !n.Pinned && n.LearnedWith == "model-v1" &&
+                n.Evidence.Length >= 2) && learned.All(n => !n.Text.Contains("录屏")) &&
+                learned.Any(n => n.Topic == "AI 视频制作" && n.Text == "最近在比较 AI 工具，想用它们制作桌宠展示视频。" &&
+                    n.Evidence.Length == 3 && !n.Evidence.Contains(n.Text)) &&
+                !api.LastRequest.Contains("不应发送给记忆提取器") && api.LastRequest.Contains("\"max_tokens\":650") &&
+                !api.LastRequest.Contains("记住我喜欢看动漫吧"), "follow-up and assistant attribution, traceable quotes and bounded task payload");
+            var fresh = new CompanionService("default", dir);
+            var gpt = learned.Single(n => n.Topic == "AI 工具");
+            var video = learned.Single(n => n.Topic == "AI 视频制作");
+            fresh.EditMemory(owner, gpt.Id, "主人在比较两种 AI 工具。");
+            fresh.DeleteMemory(owner, video.Id);
+            ResetLearningTime(dir);
+            Check(fresh.LearnPendingMemoriesAsync(ct).Result == 0 && fresh.GetMemoryNodes(owner).All(n => n.Id != video.Id) &&
+                fresh.GetMemoryNodes(owner).Single(n => n.Id == gpt.Id).Text == "主人在比较两种 AI 工具。" &&
+                fresh.GetMemoryNodes(owner).Single(n => n.Id == gpt.Id).Topic == null &&
+                fresh.GetMemoryNodes(owner).Single(n => n.Id == gpt.Id).LearnedWith == null,
+                "restart preserves corrections and doesn't re-extract forgotten old turns");
+            var before = fresh.GetModelTaskProfile();
+            string other = fresh.SavePersona(null, "另一个人", "独立人设"); fresh.SelectPersona(other); fresh.SelectPersona(owner);
+            Check(!fresh.IsModelTaskCurrent(before), "persona switch and return invalidates background model tasks");
+            before = fresh.GetModelTaskProfile(); fresh.SelectProfile("deepseek"); fresh.SelectProfile(model);
+            Check(!fresh.IsModelTaskCurrent(before), "model switch and return invalidates prior model ticket");
+
+            // New messages trigger asynchronous learning through the normal chat path after startup.
+            fresh.StartMemoryLearning();
+            api.Body = "{\"choices\":[{\"message\":{\"content\":\"确实挺费劲。\"}}]}";
+            Send(api, fresh, "这周末打算参加第一次陶艺体验课。");
+            api.Body = WrapModel(new { notes = new[] { new {kind="shared", topic="陶艺体验",summary="计划周末第一次去上陶艺体验课。",
+                evidence=new[] { new {turn=1, quote="这周末打算参加第一次陶艺体验课"} } } } });
+            var done = new TaskCompletionSource<bool>(); fresh.MemoriesLearned += id => done.TrySetResult(true);
+            server = api.AcceptOne();
+            Check(server.Wait(7000) && done.Task.Wait(5000) && fresh.GetMemoryNodes(owner).Any(n => n.Topic == "陶艺体验"),
+                "fresh ordinary chat schedules extraction after reply is already delivered");
+            fresh.StopMemoryLearning();
+            var last = new CompanionService("default", dir);
+            ResetLearningTime(dir);
+            api.Body = "{\"choices\":[{\"message\":{\"content\":\"听上去不错。\"}}]}";
+            Send(api, last, "正好是给家人做陶杯。");
+            string priorId = last.GetMemoryNodes(owner).Single(n => n.Topic == "陶艺体验").Id;
+            api.Body = WrapModel(new { notes = new[] { new {kind="shared", prior=1, topic="陶艺体验",summary="计划周末参加陶艺体验，想亲手给家人做一个陶杯。",
+                evidence=new[] {new {turn=1,quote="参加第一次陶艺体验课"},new {turn=2,quote="给家人做陶杯"} } } } });
+            server = api.AcceptOne();
+            Check(last.LearnPendingMemoriesAsync(ct).Result == 1 && server.Wait(3000) && api.LastRequest.Contains("参加第一次陶艺体验课") &&
+                last.GetMemoryNodes(owner).Single(n => n.Topic == "陶艺体验").Id == priorId &&
+                last.GetMemoryNodes(owner).Single(n => n.Id == priorId).Text.Contains("给家人") &&
+                last.GetMemoryNodes(owner).Single(n => n.Id == priorId).Evidence.Length >= 2,
+                "later grounded context refines the same note with earlier and fresh evidence");
+            ResetLearningTime(dir);
+            api.Body = "{\"choices\":[{\"message\":{\"content\":\"记下来了。\"}}]}";
+            Send(api, last, "之前还说过现在想系统学视频制作");
+            api.BeforeReply = delegate { last.DeleteMemory(owner, priorId); };
+            api.Body = WrapModel(new { notes = new[] { new {kind="focus", topic="AI 视频制作",summary="最近在考虑学习视频制作。",
+                evidence=new[] {new {turn=3,quote="想系统学视频制作"} } } } });
+            server = api.AcceptOne();
+            Check(last.LearnPendingMemoriesAsync(ct).Result == 0 && server.Wait(3000) && !last.GetMemoryNodes(owner).Any(n => n.Topic == "AI 视频制作"),
+                "in-flight extraction respects intervening deletion and cannot resurrect a forgotten topic");
+            api.BeforeReply = null;
+            ResetLearningTime(dir);
+            api.Body = "{\"choices\":[{\"message\":{\"content\":\"下次一起聊。\"}}]}";
+            Send(api, last, "之后还想去看看榫卯展览");
+            api.Body = "invalid";
+            server = api.AcceptOne();
+            Check(last.LearnPendingMemoriesAsync(ct).Result == 0 && server.Wait(3000) && !last.History[last.History.Count - 2].LearningReviewed &&
+                CompanionService.ReadState(path).LearningRetryTicks > DateTime.UtcNow.Ticks, "invalid response reserves budget without consuming evidence");
+            var state = CompanionService.ReadState(path); state.LearningRetryTicks = 0; state.LearningAttempts = CompanionService.DailyLearningLimit;
+            File.WriteAllText(path, new JavaScriptSerializer().Serialize(state), Encoding.UTF8);
+            Check(last.LearnPendingMemoriesAsync(ct).Result == 0 && last.MemoryLearningStatus.Contains("6 次"), "daily limit survives restart and API failures");
+        }
+    }
+
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); LongTermMemory(Path.Combine(dir, "durable"));
+        try { Run(dir); StorageRecovery(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {
