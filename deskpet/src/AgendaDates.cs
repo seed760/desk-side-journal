@@ -10,9 +10,36 @@ namespace ZhihuPet
         private static readonly Regex Calendar = new Regex(@"(?<!\d)(?:(?<y>\d{4})[-/.年])?(?<m>\d{1,2})(?:[-/.月])(?<d>\d{1,2})(?:日|号)?(?!\d)");
         private static readonly Regex Relative = new Regex(@"大后天|后天|明天|明早|明晚|明晨|今天|今晚|今早|今日|明日|(?<week>下下|下个|下|这|本)?(?:周|星期|礼拜)(?<w>[一二三四五六日天])");
         private static readonly Regex Clock = new Regex(@"(?<period>凌晨|早上|上午|中午|下午|傍晚|晚上|晚间|今晚|明晚|明早)?\s*(?:(?<h>\d{1,2})[:：](?<min>\d{2})|(?<h>" + Number + @")[点时](?:(?<half>半)|(?<min>" + Number + @")分?)?)");
+        private const string ElapsedPart = @"(?<n>\d{1,4}|[零〇一二两三四五六七八九十]{1,3}|半)\s*(?:个(?<half>半)?)?\s*(?<unit>小时|钟头|分钟|秒钟|星期|周|天|秒)";
+        private static readonly Regex Elapsed = new Regex(@"^(?:(?:请|麻烦|帮我|帮忙|你|在|再过|过|从现在起|从现在开始|提醒我|提醒一下我)\s*)*(?<amount>(?:" + ElapsedPart + @"\s*){1,3})(?:以|之)?后\s*[，,、]?\s*(?:提醒(?:我|一下我)?\s*)?");
+        private static readonly Regex Part = new Regex(ElapsedPart);
+
+        internal static bool ElapsedReminder(string text, DateTimeOffset reference, out DateTimeOffset due, out string action)
+        {
+            due = reference; action = null;
+            var elapsed = Elapsed.Match(text.Trim());
+            if (!elapsed.Success) return false;
+            double seconds = 0;
+            foreach (Match part in Part.Matches(elapsed.Groups["amount"].Value))
+            {
+                string number = part.Groups["n"].Value;
+                double amount = number == "半" ? .5 : Numeric(number);
+                if (amount < 0) return false;
+                if (part.Groups["half"].Success) amount += .5;
+                string unit = part.Groups["unit"].Value;
+                double scale = unit == "分钟" ? 60 : unit == "小时" || unit == "钟头" ? 3600 :
+                    unit == "天" ? 86400 : unit == "周" || unit == "星期" ? 604800 : 1;
+                seconds += amount * scale;
+            }
+            if (seconds <= 0 || seconds > (DateTimeOffset.MaxValue - reference).TotalSeconds - 86400) return false;
+            due = reference.AddSeconds(seconds);
+            if (reference.Offset == TimeZoneInfo.Local.GetUtcOffset(reference)) due = due.ToLocalTime();
+            action = text.Trim().Substring(elapsed.Length).Trim(' ', '，', ',', '。', '！', '!');
+            return true;
+        }
 
         internal static bool MentionsTime(string text)
-        { return Calendar.IsMatch(text) || Relative.IsMatch(text) || Clock.IsMatch(text) || text.Contains("下班前"); }
+        { return Elapsed.IsMatch(text.Trim()) || Calendar.IsMatch(text) || Relative.IsMatch(text) || Clock.IsMatch(text) || text.Contains("下班前"); }
 
         private static int Numeric(string s)
         {
@@ -28,6 +55,8 @@ namespace ZhihuPet
 
         internal static DateTimeOffset? Read(string text, DateTimeOffset reference)
         {
+            DateTimeOffset elapsed; string action;
+            if (ElapsedReminder(text, reference, out elapsed, out action)) return elapsed;
             DateTime day = reference.Date;
             var date = Calendar.Match(text);
             var relative = Relative.Match(text);

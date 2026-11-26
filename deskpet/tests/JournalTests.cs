@@ -52,9 +52,13 @@ namespace ZhihuPet
             {
                 var store = new AgendaStore(data);
                 DateTimeOffset now = DateTimeOffset.Now;
-                store.Add("读完第二章", now.AddDays(1), now);
-                store.Add("整理读书笔记", null, now);
-                var completed = store.Add("把书放进背包", null, now).Single(t => t.Title == "把书放进背包");
+                var rows = store.AddRange(new[] {
+                    new AgendaDraft { Title = "读完第二章", Category = "学习", Project = "读书会", Due = now.Date.AddDays(1).AddHours(18),
+                        Location = "图书馆" },
+                    new AgendaDraft { Title = "整理读书笔记", Category = "学习", Project = "读书会" },
+                    new AgendaDraft { Title = "把书放进背包", Category = "生活" }
+                }, now);
+                var completed = rows.Single(t => t.Title == "把书放进背包");
                 store.SetDone(completed.Id, true);
                 panel = new DeskPanel(new CompanionService("示例人设", data));
                 var root = (FrameworkElement)panel.Content;

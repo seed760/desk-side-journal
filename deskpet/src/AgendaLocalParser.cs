@@ -42,7 +42,9 @@ namespace ZhihuPet
                 string key = signal.Groups["slides"].Success ? "slides" : signal.Groups["bug"].Success ? "bug" : signal.Groups["art"].Success ? "art" : null;
                 if (key == null && project != null && clause.EndsWith(project, StringComparison.Ordinal) && clause.Length <= project.Length + 5)
                 { pendingHeading = true; continue; }
-                bool continuation = FollowUp.IsMatch(clause) || (AgendaDates.MentionsTime(clause) && !Objective.IsMatch(clause) && !signal.Success);
+                DateTimeOffset elapsed; string action;
+                bool timedAction = AgendaDates.ElapsedReminder(clause, reference, out elapsed, out action) && action.Length > 0;
+                bool continuation = !timedAction && (FollowUp.IsMatch(clause) || (AgendaDates.MentionsTime(clause) && !Objective.IsMatch(clause) && !signal.Success));
                 if (key != null)
                 {
                     if (current == null || current.Key != key || (!ContinuationTopic(clause) && AgendaDates.MentionsTime(clause)))
@@ -52,7 +54,7 @@ namespace ZhihuPet
                         if (current == null) { current = new Group { Key = key }; groups.Add(current); }
                     }
                 }
-                else if (current == null || (!continuation && !TimePrefix(current) && (Objective.IsMatch(clause) || IsNewSentence(part, source))))
+                else if (current == null || (!continuation && (timedAction || (!TimePrefix(current) && (Objective.IsMatch(clause) || IsNewSentence(part, source))))))
                 { current = new Group(); groups.Add(current); }
                 if (pendingHeading || (project != null && clause.Contains(project))) current.Project = project;
                 else if (key == "art" && current.Project == null && groups.Any(g => g.Project == project)) current.Project = project;
@@ -102,7 +104,11 @@ namespace ZhihuPet
                     string steps = review && handoff ? "制作、审核并交付" : review ? "制作并审核" : handoff ? "制作并交付" : "制作";
                     title = steps + "美术素材";
                     break;
-                default: title = original.Length > 110 ? original.Substring(0, 110) + "…" : original; break;
+                default:
+                    DateTimeOffset elapsed; string action;
+                    title = AgendaDates.ElapsedReminder(original, reference, out elapsed, out action) && action.Length > 0 ? action : original;
+                    if (title.Length > 110) title = title.Substring(0,110) + "…";
+                    break;
             }
             var people = Names.Matches(original).Cast<Match>().Select(m => m.Value).Distinct().ToList();
             if (owner.Length > 0 && !people.Contains(owner)) people.Insert(0, owner);

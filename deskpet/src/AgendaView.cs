@@ -113,13 +113,24 @@ namespace ZhihuPet
         private void SwitchPage(bool showNotices)
         {
             notices = showNotices;
+            CloseCardDialog();
+            bulkMode = false; selected.Clear();
             SetError(null);
             center.Children.Clear(); footer.Children.Clear();
             if (reviewing && !notices) { ShowReview(); return; }
             var body = new Grid(); body.RowDefinitions.Add(Paper.Row()); body.RowDefinitions.Add(Paper.Row(true));
+            var toolbar = new StackPanel();
             counts.Margin = new Thickness(2, 0, 0, 7);
             if (counts.Parent is Panel) ((Panel)counts.Parent).Children.Remove(counts);
-            body.Children.Add(counts);
+            var summary = new DockPanel();
+            var manage = SmallButton("批量管理", delegate {
+                bulkMode = !bulkMode; selected.Clear(); Render();
+            });
+            manage.Visibility = notices ? Visibility.Collapsed : Visibility.Visible;
+            manage.Margin = new Thickness(4, 0, 2, 4);
+            manageButton = manage; DockPanel.SetDock(manage, Dock.Right); summary.Children.Add(manage);
+            summary.Children.Add(counts); toolbar.Children.Add(summary);
+            bulkHost = new Grid(); toolbar.Children.Add(bulkHost); body.Children.Add(toolbar);
             if (list.Parent is ScrollViewer) ((ScrollViewer)list.Parent).Content = null;
             Paper.Put(body, Paper.Scroll(list), 1); center.Children.Add(body);
             if (notices) BuildRetention(); else footer.Children.Add(composerPanel);
@@ -149,14 +160,25 @@ namespace ZhihuPet
                 return;
             }
             int done = items.Count(i => i.Done);
+            selected.IntersectWith(items.Select(i => i.Id));
+            if (manageButton != null)
+            {
+                manageButton.Content = bulkMode ? "退出批量" : "批量管理";
+                manageButton.IsEnabled = items.Count > 0 || bulkMode;
+            }
             counts.Text = (items.Count - done) + " 项待办  ·  " + done + " 项已划掉";
+            if (bulkHost != null)
+            {
+                bulkHost.Children.Clear();
+                if (bulkMode) bulkHost.Children.Add(BulkActions());
+            }
             if (items.Count == 0)
             {
                 var empty = Paper.Text("还没有待办", 16, Paper.Soft, true);
                 empty.HorizontalAlignment = HorizontalAlignment.Center; empty.Margin = new Thickness(0, 24, 0, 24);
                 list.Children.Add(empty); return;
             }
-            foreach (var group in OrderedItems.GroupBy(t => String.IsNullOrWhiteSpace(t.Category) ? "未分类" : t.Category))
+            foreach (var group in OrderedItems.GroupBy(AgendaStore.CategoryOf))
             {
                 var sections = new StackPanel();
                 foreach (var project in group.GroupBy(t => t.Project ?? ""))
@@ -164,55 +186,84 @@ namespace ZhihuPet
                     var rows = new StackPanel();
                     foreach (var item in project) rows.Children.Add(TaskRow(item));
                     if (String.IsNullOrWhiteSpace(project.Key)) sections.Children.Add(rows);
-                    else sections.Children.Add(GroupHeading(project.Key, project.Count(), group.Key + "\n" + project.Key, rows, false));
+                    else sections.Children.Add(FolderCard(project.Key, project.Count(), group.Key, project.Key, rows));
                 }
-                var section = GroupHeading(group.Key, group.Count(), group.Key, sections, true);
-                var card = Paper.Card(section, new Thickness(9, 4, 9, 3), Paper.White, Paper.Line, 9);
-                card.Margin = new Thickness(0, 0, 2, 6); list.Children.Add(card);
+                list.Children.Add(FolderCard(group.Key, group.Count(), group.Key, null, sections));
             }
         }
 
-        private Expander GroupHeading(string label, int number, string key, Panel content, bool category)
+        private Border FolderCard(string label, int number, string category, string project, Panel content)
         {
+            bool top = project == null;
+            string key = top ? category : category + "\n" + project;
             var title = new DockPanel { LastChildFill = true };
-            var count = Paper.Text(number.ToString(CultureInfo.InvariantCulture), 11, Paper.Soft);
-            count.Margin = new Thickness(7, 1, 3, 0); DockPanel.SetDock(count, Dock.Right); title.Children.Add(count);
-            var caption = Paper.Text(label, category ? 15 : 13, category ? Paper.Ink : Paper.Blue, true);
+            var count = Paper.Text(number.ToString(CultureInfo.InvariantCulture), 11, top ? Paper.Green : Paper.Blue);
+            var badge = Paper.Card(count, new Thickness(5, 0, 5, 0), Paper.White, Brushes.Transparent, 6);
+            badge.Margin = new Thickness(7, 0, 1, 0); DockPanel.SetDock(badge, Dock.Right); title.Children.Add(badge);
+            var caption = Paper.Text(label, top ? 15 : 13, top ? Paper.Green : Paper.Blue, true);
             caption.TextTrimming = TextTrimming.CharacterEllipsis; caption.ToolTip = label; title.Children.Add(caption);
             var group = new Expander { Header = title, Content = content, IsExpanded = !folded.Contains(key),
-                Margin = category ? new Thickness(0) : new Thickness(10, 0, 0, 2), Padding = new Thickness(2) };
-            AutomationProperties.SetName(group, (category ? "分类：" : "项目：") + label);
+                Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetName(group, (top ? "分类：" : "项目：") + label);
             group.Expanded += delegate(object sender, RoutedEventArgs e) { if (e.OriginalSource == group) folded.Remove(key); };
             group.Collapsed += delegate(object sender, RoutedEventArgs e) { if (e.OriginalSource == group) folded.Add(key); };
-            return group;
+            var card = Paper.Card(group, top ? new Thickness(7, 5, 7, 1) : new Thickness(5, 4, 5, 1),
+                top ? Paper.Muted : ProjectFill, top ? Paper.Line : ProjectLine, top ? 12 : 9);
+            card.Margin = top ? new Thickness(0, 0, 2, 8) : new Thickness(0, 3, 0, 5);
+            AttachDrop(card, category, project, null);
+            return card;
         }
 
         private UIElement TaskRow(AgendaItem item)
         {
-            var row = new Grid { Margin = new Thickness(3, 4, 0, 4) };
-            row.ColumnDefinitions.Add(Paper.Col()); row.ColumnDefinitions.Add(Paper.Col(true)); row.ColumnDefinitions.Add(Paper.Col());
-            var check = new CheckBox { Template = Paper.TaskTick, IsChecked = item.Done, Margin = new Thickness(0, 3, 8, 0),
-                VerticalAlignment = VerticalAlignment.Top };
-            string toggle = (item.Done ? "重新打开：" : "标为完成：") + item.Title;
+            var body = new StackPanel();
+            var row = new Grid();
+            row.ColumnDefinitions.Add(Paper.Col()); row.ColumnDefinitions.Add(Paper.Col(true));
+            row.ColumnDefinitions.Add(Paper.Col()); row.ColumnDefinitions.Add(Paper.Col());
+            var check = new CheckBox { Template = Paper.TaskTick, IsChecked = bulkMode ? selected.Contains(item.Id) : item.Done,
+                Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+            string toggle = (bulkMode ? "选择：" : item.Done ? "重新打开：" : "标为完成：") + item.Title;
             check.ToolTip = toggle; AutomationProperties.SetName(check, toggle);
-            check.Click += delegate { TogglePocketItem(item.Id, check.IsChecked == true); }; Paper.Put(row, check);
-            var content = new StackPanel();
-            var title = Paper.Text(item.Title, 14, item.Done ? Paper.Soft : Paper.Ink);
+            check.Click += delegate {
+                if (bulkMode)
+                {
+                    if (check.IsChecked == true) selected.Add(item.Id); else selected.Remove(item.Id);
+                    UpdateBulkActions();
+                }
+                else TogglePocketItem(item.Id, check.IsChecked == true);
+            };
+            Paper.Put(row, check);
+            var time = SmallButton(DueLabel(item), delegate { ChangeDeadline(item); });
+            time.HorizontalAlignment = HorizontalAlignment.Left; time.FontFamily = Paper.BodyFace;
+            time.FontSize = 14; time.MinHeight = 27; time.Padding = new Thickness(7, 1, 7, 1);
+            time.Background = item.DueUtc == null ? Paper.Muted : Paper.BlueTint;
+            time.Foreground = item.DueUtc == null ? Paper.Soft : Paper.Blue;
+            time.BorderThickness = new Thickness(0); time.ToolTip = "修改截止时间";
+            AutomationProperties.SetName(time, "修改截止：" + item.Title); Paper.Put(row, time, 0, 1);
+            Paper.Put(row, CardIcon("编辑：" + item.Title, false, delegate { EditItem(item); }), 0, 2);
+            Paper.Put(row, CardIcon("删除：" + item.Title, true, delegate { ConfirmDelete(new[] { item.Id }); }), 0, 3);
+            body.Children.Add(row);
+            var title = Paper.Text(item.Title, 15, item.Done ? Paper.Soft : Paper.Ink, true);
+            title.Margin = new Thickness(0, 5, 0, 1);
             if (item.Done) title.TextDecorations = TextDecorations.Strikethrough;
-            content.Children.Add(title);
+            var textLine = new DockPanel();
+            var grip = Paper.Text("⠿", 14, Paper.Soft);
+            grip.FontFamily = new FontFamily("Segoe UI Symbol"); grip.Opacity = .7;
+            grip.Cursor = Cursors.SizeAll; grip.Margin = new Thickness(6, 4, 5, 0);
+            grip.ToolTip = "拖动到另一张卡片或目录"; grip.Visibility = bulkMode ? Visibility.Collapsed : Visibility.Visible;
+            DockPanel.SetDock(grip, Dock.Right); textLine.Children.Add(grip); textLine.Children.Add(title);
+            body.Children.Add(textLine);
             var meta = new List<string>();
             if (item.AutoClosed) meta.Add("已到期");
-            meta.Add(DueLabel(item));
             if (!String.IsNullOrWhiteSpace(item.People)) meta.Add(item.People);
             if (!String.IsNullOrWhiteSpace(item.Location)) meta.Add(item.Location);
-            content.Children.Add(Paper.Text(String.Join(" · ", meta), 11, Paper.Soft));
-            if (!String.IsNullOrWhiteSpace(item.Notes)) content.Children.Add(Paper.Text(item.Notes, 12, Paper.Soft));
-            Paper.Put(row, content, 0, 1);
-            var edit = SmallButton("编辑", delegate { EditItem(item); }); edit.ToolTip = "编辑或删除";
-            edit.MinHeight = 24; edit.Padding = new Thickness(5, 1, 5, 1); edit.FontSize = 11;
-            edit.Margin = new Thickness(4, 0, 0, 0); edit.VerticalAlignment = VerticalAlignment.Top;
-            AutomationProperties.SetName(edit, "编辑：" + item.Title); Paper.Put(row, edit, 0, 2);
-            return new Border { BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = Paper.Line, Child = row };
+            if (meta.Count != 0) body.Children.Add(Paper.Text(String.Join(" · ", meta), 12, Paper.Soft));
+            if (!String.IsNullOrWhiteSpace(item.Notes)) body.Children.Add(Paper.Text(item.Notes, 12, Paper.Soft));
+            var card = Paper.Card(body, new Thickness(9, 6, 7, 7), Paper.White, CardLine, 9);
+            card.Margin = new Thickness(0, 3, 0, 3);
+            AutomationProperties.SetName(card, "待办卡片：" + item.Title);
+            AttachDrag(card, item.Id); AttachDrop(card, AgendaStore.CategoryOf(item), item.Project, item.Id);
+            return card;
         }
 
         private static string DueLabel(AgendaItem item)

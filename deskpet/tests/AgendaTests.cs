@@ -27,6 +27,39 @@ namespace ZhihuPet
             }
         }
 
+        private static void VerifyCardStore(string directory, DateTimeOffset now)
+        {
+            var store = new AgendaStore(directory);
+            string pending = store.Add("未定", null, now)[0].Id;
+            string later = store.Add("后到", now.AddDays(8), now).Single(i => i.Title == "后到").Id;
+            string first = store.Add("先到", now.AddHours(2), now).Single(i => i.Title == "先到").Id;
+            // The previous release had no manual sort metadata.
+            string path = Path.Combine(directory, "agenda.json");
+            File.WriteAllText(path, File.ReadAllText(path).Replace(",\"ManualOrder\":null", ""));
+            var ordered = AgendaStore.InDisplayOrder(store.Read()).Select(i => i.Id);
+            Verify(ordered.SequenceEqual(new[] { first, later, pending }), "Legacy rows sort by deadline, then undated");
+            var notices = new List<AgendaItem>();
+            store.Advance(now.AddHours(1), notices);
+            Verify(notices.Single().Id == first, "Reminder exists before quick rescheduling");
+            var revised = store.Reschedule(first, now.AddDays(12), now.AddHours(1)).Single(i => i.Id == first);
+            Verify(revised.LastNoticeHours == null && revised.NoticeHours == null && !revised.Reminded,
+                "Quick rescheduling clears the earlier reminder stage and receipt");
+            store.Move(pending, null, null, later, false);
+            var newStore = new AgendaStore(directory);
+            Verify(AgendaStore.InDisplayOrder(newStore.Read()).Select(i => i.Id).SequenceEqual(new[] { pending, later, first }),
+                "Manually arranged order persists after a new store instance");
+            store.Move(later, "学习", "阅读", null, true);
+            store.Move(first, "学习", "阅读", later, false);
+            var saved = newStore.Read();
+            Verify(saved.Single(i => i.Id == first).DueUtc == revised.DueUtc &&
+                AgendaStore.InDisplayOrder(saved).Where(i => i.Project == "阅读").Select(i => i.Id).SequenceEqual(new[] { first, later }),
+                "Cross-folder moves retain deadlines and the requested insertion point");
+            store.SetDone(new[] { first, pending, "missing" }, true);
+            Verify(newStore.Read().Where(i => i.Done).Count() == 2 && !newStore.Read().Single(i => i.Id == later).Done,
+                "Batch completion ignores missing IDs and preserves unselected tasks");
+            Verify(store.Delete(new[] { first, later, "missing" }).Single().Id == pending, "Batch delete preserves the unselected task");
+        }
+
         [STAThread]
         public static int Main()
         {
@@ -38,6 +71,7 @@ namespace ZhihuPet
                 Verify(store.Read().Count == 0, "New agenda");
                 string first = store.Add("  第一章  ", now.AddMinutes(1), now)[0].Id;
                 string second = store.Add("第二章", null, now).Single(i => i.Id != first).Id;
+                VerifyCardStore(Path.Combine(temp, "cards"), now);
                 Verify(new AgendaStore(temp).Read()[0].Title == "第一章", "Trim and restart");
                 var due = new List<AgendaItem>();
                 store.Advance(now, due);
@@ -92,8 +126,7 @@ namespace ZhihuPet
             {
                 if (Directory.Exists(temp))
                 {
-                    foreach (string file in Directory.GetFiles(temp)) File.Delete(file);
-                    Directory.Delete(temp);
+                    Directory.Delete(temp, true);
                 }
             }
         }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -36,6 +37,70 @@ namespace ZhihuPet
             var ctl = Find<Button>(window).Single(b => b.IsVisible &&
                 (Equals(b.Content, label) || AutomationProperties.GetName(b) == label));
             ctl.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); Layout(window);
+        }
+
+        private static void SelectTask(Window window, string title)
+        {
+            var check = Named<CheckBox>(window, "选择：" + title);
+            check.IsChecked = true;
+            check.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); Layout(window);
+        }
+
+        private static void Drop(AgendaView view, Border target, string id, bool after)
+        {
+            // WPF exposes drag events publicly but constructs their arguments inside its OLE message pump.
+            var drag = typeof(AgendaView).GetField("dragging", BindingFlags.Instance | BindingFlags.NonPublic);
+            drag.SetValue(view, id);
+            try {
+                var e = (DragEventArgs)Activator.CreateInstance(typeof(DragEventArgs), BindingFlags.Instance | BindingFlags.NonPublic,
+                    null, new object[] { new DataObject("ZhihuPet.Agenda.TaskId", id), DragDropKeyStates.LeftMouseButton,
+                        DragDropEffects.Move, target, new Point(5, after ? target.ActualHeight - 1 : 1) }, CultureInfo.InvariantCulture);
+                e.RoutedEvent = DragDrop.DropEvent; target.RaiseEvent(e);
+                Check(e.Handled && e.Effects == DragDropEffects.Move, "WPF routed drop reaches card/folder handler");
+            }
+            finally { drag.SetValue(view, null); }
+        }
+
+        private static void CardActions(Window window, AgendaView view, AgendaStore store, DateTimeOffset now)
+        {
+            var draft = store.Read().Single(i => i.Title == "整理错题");
+            var poster = store.Read().Single(i => i.Title == "定稿");
+            Click(window, "修改截止：整理错题");
+            Named<DatePicker>(window, "截止日期").SelectedDate = now.AddDays(2).Date;
+            Named<TextBox>(window, "截止时分").Text = "25:90"; Click(window, "保存时间");
+            Check(!store.Read().Single(i => i.Id == draft.Id).Done && store.Read().Single(i => i.Id == draft.Id).DueUtc == null,
+                "Invalid shortcut date keeps editor open and storage unchanged");
+            Named<TextBox>(window, "截止时分").Text = "17:45"; Click(window, "保存时间");
+            Check(AgendaStore.Parse(store.Read().Single(i => i.Id == draft.Id).DueUtc).LocalDateTime == now.AddDays(2).Date.AddHours(17).AddMinutes(45),
+                "Deadline chip saves calendar date and time");
+            Click(window, "修改截止：整理错题"); Click(window, "设为未定");
+            Check(store.Read().Single(i => i.Id == draft.Id).DueUtc == null, "Clearing the shortcut deadline persists");
+            Click(window, "删除：整理错题"); Click(window, "取消");
+            Check(store.Read().Count == 3, "Cancel single deletion keeps original");
+
+            Drop(view, Named<Border>(window, "待办卡片：定稿"), draft.Id, false); Layout(window);
+            var moved = store.Read().Single(i => i.Id == draft.Id);
+            Check(moved.Category == "工作" && moved.Project == "海报" &&
+                AgendaStore.InDisplayOrder(store.Read()).Where(i => i.Project == "海报").First().Id == draft.Id,
+                "Dropping above a card persists membership and order");
+            Drop(view, Named<Border>(window, "待办卡片：定稿"), draft.Id, true); Layout(window);
+            Check(AgendaStore.InDisplayOrder(store.Read()).Where(i => i.Project == "海报").First().Id == poster.Id,
+                "Dropping on bottom half inserts after the target");
+            var folder = Named<Expander>(window, "项目：终稿"); folder.IsExpanded = false; Layout(window);
+            Drop(view, (Border)folder.Parent, draft.Id, true); Layout(window);
+            Check(store.Read().Single(i => i.Id == draft.Id).Project == "终稿", "Drop on collapsed folder");
+            var category = Named<Expander>(window, "分类：工作");
+            Drop(view, (Border)category.Parent, draft.Id, true); Layout(window);
+            Check(store.Read().Single(i => i.Id == draft.Id).Project == null, "Category header supports moving out of a project");
+
+            Click(window, "批量管理"); SelectTask(window, "整理错题"); SelectTask(window, "定稿"); Click(window, "批量划去");
+            Check(store.Read().Count(i => i.Done) == 2 && !store.Read().Single(i => i.Title == "检查稿件").Done,
+                "Batch strike touches only selected tasks");
+            SelectTask(window, "整理错题"); Click(window, "批量删除"); Click(window, "取消");
+            SelectTask(window, "定稿"); Click(window, "批量删除"); Click(window, "确认删除"); Click(window, "退出批量");
+            Check(store.Read().Single().Title == "检查稿件", "Batch deletion requires confirmation and preserves unselected tasks");
+            Named<Expander>(window, "项目：终稿").IsExpanded = true; Layout(window);
+            Click(window, "删除：检查稿件"); Click(window, "确认删除"); Check(store.Read().Count == 0, "Single delete confirms");
         }
 
         [STAThread]
@@ -97,7 +162,24 @@ namespace ZhihuPet
                 Click(window, "确认加入待办");
                 Check(store.Read().Count == 3 && store.Read().Any(i => i.Title == "整理错题" && i.Project == "几何") &&
                     Find<ScrollViewer>(window).All(s => s.ScrollableWidth < 1), "Review adds one task and keeps the narrow journal free of horizontal scroll");
-                Console.WriteLine("Agenda journal passed: review, editable metadata, fold state, distinct inbox, retention and narrow layout.");
+                CardActions(window, view, store, now);
+                Named<TextBox>(window, "待办原文").Text = "提醒我3分钟后看电脑";
+                DateTimeOffset earliest = DateTimeOffset.Now.AddMinutes(3);
+                Click(window, "整理成待办");
+                DateTimeOffset latest = DateTimeOffset.Now.AddMinutes(3);
+                string draftDeadline = Named<TextBox>(window, "截止时间").Text;
+                Check(Named<TextBox>(window, "事件").Text == "看电脑" && store.Read().Count == 0,
+                    "Short reminders show the action as a draft before saving");
+                Click(window, "确认加入待办");
+                var reminder = new AgendaStore(dir).Read().Single();
+                var actualDue = AgendaStore.Parse(reminder.DueUtc);
+                Check(reminder.Title == "看电脑" && actualDue >= earliest && actualDue <= latest &&
+                    draftDeadline == actualDue.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                    "Saving the minutes-only draft preserves the full three-minute deadline including seconds");
+                Click(window, "修改截止：看电脑"); Click(window, "保存时间");
+                Check(new AgendaStore(dir).Read().Single().DueUtc == reminder.DueUtc,
+                    "Saving an unchanged deadline chip preserves the relative reminder to the original tick");
+                Console.WriteLine("Agenda journal passed: review, three-minute reminder precision, metadata, folders, drag order, deadline chips, deletion, batch actions and narrow layout.");
             }
             finally
             {

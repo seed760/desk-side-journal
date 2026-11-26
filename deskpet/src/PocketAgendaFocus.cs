@@ -19,9 +19,7 @@ namespace ZhihuPet
         {
             get
             {
-                return items.OrderBy(i => i.Done).ThenBy(i => i.DueUtc == null)
-                    .ThenBy(i => i.DueUtc, StringComparer.Ordinal)
-                    .ThenByDescending(i => i.CreatedUtc, StringComparer.Ordinal);
+                return AgendaStore.InDisplayOrder(items);
             }
         }
 

@@ -57,6 +57,11 @@ namespace ZhihuPet
             Check(result.Notice.Contains("改用本机"), "Unreadable model response goes to local review"); ForwardedMessage(result);
             result = await AgendaParser.ExtractAsync(Example, Wednesday, CancellationToken.None, (sys, input, ct) => Task.FromResult(reply.Replace("下星期一", "下星期三")));
             Check(result.Notice.Contains("改用本机"), "Fabricated due phrase fails closed");
+            string conditional = serializer.Serialize(new { tasks = new[] {
+                Proposed("打电话", "给我打电话", "", "三分钟后", "", "", "") } });
+            result = await AgendaParser.ExtractAsync("开会结束三分钟后给我打电话", Wednesday, CancellationToken.None,
+                (sys,input,ct) => Task.FromResult(conditional));
+            Check(!result.Items.Single().Due.HasValue, "A model quote keeps its original time anchor.");
             var lifetime = new CancellationTokenSource();
             try
             {
@@ -69,6 +74,32 @@ namespace ZhihuPet
 
         public static void Main()
         {
+            var instant = Wednesday.AddHours(14).AddMinutes(58).AddSeconds(23);
+            string directory = Path.Combine(Path.GetTempPath(), "ZhihuPet-elapsed-" + Guid.NewGuid().ToString("N"));
+            try {
+                var store = new AgendaStore(directory);
+                var draft = AgendaParser.ExtractAsync("提醒我3分钟后看电脑", instant, CancellationToken.None,
+                    (s,u,c) => { throw new Exception("Direct countdown must work without using model tokens."); }).GetAwaiter().GetResult().Items.Single();
+                Check(draft.Title == "看电脑" && draft.Due == instant.AddMinutes(3), "Countdown keeps seconds and crosses midnight.");
+                var meeting = Local("提醒我三分钟后到图书馆和小周复习数学").Items.Single();
+                Check(meeting.Category == "学习" && meeting.People == "小周" && meeting.Location == "图书馆",
+                    "Offline countdown keeps the assignment's people, place and category.");
+                store.AddRange(new[] { draft }, instant.AddSeconds(17));
+                var alerts = new System.Collections.Generic.List<AgendaItem>();
+                store.Advance(instant.AddMinutes(3).AddTicks(-1), alerts);
+                Check(alerts.Count == 0, "Saving the draft does not restart its countdown or announce an earlier stage.");
+                new AgendaStore(directory).Advance(instant.AddMinutes(3), alerts);
+                Check(alerts.Count == 1 && alerts[0].AutoClosed && alerts[0].NoticeHours == 0, "A reopened store delivers the actual due reminder.");
+                Check(Local("三分钟后提醒我看电脑").Items.Single().Due == Wednesday.AddMinutes(3) &&
+                    AgendaDates.Read("一个半小时后", instant) == instant.AddMinutes(90) &&
+                    AgendaDates.Read("半小时后", instant) == instant.AddMinutes(30) &&
+                    AgendaDates.Read("1小时15分钟后", instant) == instant.AddMinutes(75), "Chinese, decimal fractions expressed in words and compound durations.");
+                var two = Local("三分钟后喝水；十分钟后看电脑").Items;
+                Check(two.Count == 2 && two[0].Due == Wednesday.AddMinutes(3) && two[1].Due == Wednesday.AddMinutes(10),
+                    "Separate countdowns keep distinct actions and deadlines.");
+                Check(!Local("开会结束三分钟后给我打电话").Items.Single().Due.HasValue,
+                    "An unknown external event is not the current time.");
+            } finally { if (Directory.Exists(directory)) Directory.Delete(directory,true); }
             var example = Local(Example);
             ForwardedMessage(example);
             Check(example.Items.Any(i => i.Title == "制作、审核并交付美术素材"), "The local preview names all three art handoff steps.");

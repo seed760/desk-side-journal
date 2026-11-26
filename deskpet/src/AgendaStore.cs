@@ -38,6 +38,7 @@ namespace ZhihuPet
         public int? LastNoticeHours { get; set; }
         public int? NoticeHours { get; set; }
         public string NoticeUtc { get; set; }
+        public int? ManualOrder { get; set; }
     }
 
     internal sealed class AgendaStore
@@ -111,7 +112,9 @@ namespace ZhihuPet
             return Change(items => {
                 var item = items.FirstOrDefault(i => i.Id == id);
                 if (item == null) throw new InvalidOperationException("这项待办已移除。");
+                string oldFolder = FolderKey(item);
                 ApplyDraft(item, draft, now);
+                if (oldFolder != FolderKey(item)) item.ManualOrder = null;
                 return true;
             });
         }
@@ -126,7 +129,22 @@ namespace ZhihuPet
             item.People = Field(draft.People, 240, "人物");
             item.Location = Field(draft.Location, 240, "地点");
             item.Notes = Field(draft.Notes, 2000, "说明");
-            string due = draft.Due.HasValue ? Stamp(draft.Due.Value) : null;
+            ApplyDeadline(item, draft.Due, now);
+        }
+
+        internal List<AgendaItem> Reschedule(string id, DateTimeOffset? due, DateTimeOffset now)
+        {
+            return Change(items => {
+                var item = items.FirstOrDefault(i => i.Id == id);
+                if (item == null) throw new InvalidOperationException("这项待办已移除。");
+                ApplyDeadline(item, due, now);
+                return true;
+            });
+        }
+
+        private static void ApplyDeadline(AgendaItem item, DateTimeOffset? deadline, DateTimeOffset now)
+        {
+            string due = deadline.HasValue ? Stamp(deadline.Value) : null;
             if (item.DueUtc == due) return;
             item.DueUtc = due;
             item.ScheduleStartedUtc = due == null ? null : Stamp(now);
@@ -146,25 +164,77 @@ namespace ZhihuPet
         }
 
         internal List<AgendaItem> SetDone(string id, bool done)
+        { return SetDone(new[] { id }, done); }
+
+        internal List<AgendaItem> SetDone(IEnumerable<string> ids, bool done)
         {
+            var selected = new HashSet<string>(ids, StringComparer.Ordinal);
             return Change(items => {
-                var item = items.FirstOrDefault(i => i.Id == id);
-                if (item == null || item.Done == done) return false;
-                // Reopening a timed-out item makes it actionable. A new deadline can be set in its editor.
-                if (!done && item.AutoClosed)
+                var changed = items.Where(i => selected.Contains(i.Id) && i.Done != done).ToList();
+                string completed = done ? Stamp(DateTimeOffset.UtcNow) : null;
+                foreach (var item in changed)
                 {
-                    item.DueUtc = null; item.ScheduleStartedUtc = null; item.LastNoticeHours = null; item.Reminded = false;
+                    if (!done && item.AutoClosed)
+                    {
+                        item.DueUtc = null; item.ScheduleStartedUtc = null; item.LastNoticeHours = null; item.Reminded = false;
+                    }
+                    item.Done = done;
+                    item.AutoClosed = false;
+                    item.CompletedUtc = completed;
+                    ClearNotice(item);
                 }
-                item.Done = done;
-                item.AutoClosed = false;
-                item.CompletedUtc = done ? Stamp(DateTimeOffset.UtcNow) : null;
-                ClearNotice(item);
-                return true;
+                return changed.Count != 0;
             });
         }
 
         internal List<AgendaItem> Delete(string id)
-        { return Change(items => items.RemoveAll(i => i.Id == id) > 0); }
+        { return Delete(new[] { id }); }
+
+        internal List<AgendaItem> Delete(IEnumerable<string> ids)
+        {
+            var selected = new HashSet<string>(ids, StringComparer.Ordinal);
+            return Change(items => items.RemoveAll(i => selected.Contains(i.Id)) != 0);
+        }
+
+        internal static string CategoryOf(AgendaItem item)
+        { return String.IsNullOrWhiteSpace(item.Category) ? "未分类" : item.Category; }
+
+        private static string FolderKey(AgendaItem item)
+        { return CategoryOf(item) + "\0" + item.Project; }
+
+        internal static IEnumerable<AgendaItem> InDisplayOrder(IEnumerable<AgendaItem> source)
+        {
+            // Keep globally urgent tasks early in the pocket list. A drag changes only the slots of its folder.
+            var byTime = source.OrderBy(i => i.Done).ThenBy(i => i.DueUtc == null)
+                .ThenBy(i => i.DueUtc, StringComparer.Ordinal)
+                .ThenByDescending(i => i.CreatedUtc, StringComparer.Ordinal).ToList();
+            var folders = byTime.GroupBy(FolderKey).Where(g => g.Any(i => i.ManualOrder.HasValue))
+                .ToDictionary(g => g.Key, g => new Queue<AgendaItem>(g.OrderBy(i => i.ManualOrder ?? Int32.MaxValue)));
+            foreach (var item in byTime)
+            {
+                Queue<AgendaItem> arranged;
+                yield return folders.TryGetValue(FolderKey(item), out arranged) ? arranged.Dequeue() : item;
+            }
+        }
+
+        internal List<AgendaItem> Move(string id, string category, string project, string anchorId, bool after)
+        {
+            return Change(items => {
+                var item = items.FirstOrDefault(i => i.Id == id);
+                if (item == null || id == anchorId) return false;
+                string folder = String.IsNullOrWhiteSpace(category) ? "未分类" : Field(category, 40, "分类");
+                string section = Field(project, 80, "项目");
+                var siblings = InDisplayOrder(items.Where(i => i.Id != id && CategoryOf(i) == folder &&
+                    String.Equals(i.Project ?? "", section ?? "", StringComparison.Ordinal))).ToList();
+                int index = anchorId == null ? siblings.Count : siblings.FindIndex(i => i.Id == anchorId);
+                if (index < 0) return false; // The target may have moved while another window was active.
+                if (anchorId != null && after) index++;
+                item.Category = folder; item.Project = section;
+                siblings.Insert(index, item);
+                for (int n = 0; n < siblings.Count; n++) siblings[n].ManualOrder = n;
+                return true;
+            });
+        }
 
         private static void ClearNotice(AgendaItem item)
         { item.NoticeHours = null; item.NoticeUtc = null; }
