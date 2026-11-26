@@ -169,7 +169,11 @@ internal static class ServiceTests
                 "Only the final question carries Chat Completions text and image_url parts");
             string stored = File.ReadAllText(database);
             Check(!api.LastRequest.Contains(image.FileName) && !stored.Contains(image.FileName) && !stored.Contains(Convert.ToBase64String(image.Bytes)) &&
-                service.History.First().Content == "［图片］", "Persistence contains only the visible attachment marker");
+                service.History.First().Content == "［图片］", "Local JSON keeps the marker without embedding the image bytes or original filename");
+            string firstId = service.History.First().PictureId;
+            var reopened = new CompanionService("另一窗口", dir);
+            Check(File.ReadAllBytes(reopened.ChatPicturePath(reopened.History.First().PictureId)).SequenceEqual(image.Bytes) &&
+                reopened.ChatPicturePath("../companion.json") == null, "Sanitized pixels survive restart inside the media folder");
             api.Status = "422 Unprocessable Entity";
             server = api.AcceptOne();
             try
@@ -186,6 +190,20 @@ internal static class ServiceTests
                 "A retry keeps the caption with the image and uses the visual model");
             Send(api, service, "再聊两句");
             Check(!api.LastRequest.Contains("image_url") && !api.LastRequest.Contains("base64"), "Later text turns never retransmit attachments");
+            string firstPersona = service.ActivePersona.Id;
+            string other = service.SavePersona(null, "同桌", "喜欢铅笔画。");
+            service.SelectPersona(other);
+            Check(service.History.Count == 0, "Picture messages remain in the sending persona's history");
+            server = api.AcceptOne();
+            service.SendAsync("另一份相册", ct, DateTime.UtcNow, image).GetAwaiter().GetResult();
+            Check(server.Wait(5000), "The second persona can send her own picture");
+            string secondPicture = service.ChatPicturePath(service.History.First().PictureId);
+            service.SelectPersona(firstPersona);
+            service.ClearHistory();
+            Check(service.ChatPicturePath(firstId) == null && File.Exists(secondPicture),
+                "Clearing one history deletes only that persona's local photo files.");
+            service.DeletePersona(other);
+            Check(!File.Exists(secondPicture), "Deleting a persona also deletes her local pictures.");
         }
     }
 

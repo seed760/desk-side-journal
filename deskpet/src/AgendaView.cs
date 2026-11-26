@@ -197,10 +197,10 @@ namespace ZhihuPet
             bool top = project == null;
             string key = top ? category : category + "\n" + project;
             var title = new DockPanel { LastChildFill = true };
-            var count = Paper.Text(number.ToString(CultureInfo.InvariantCulture), 11, top ? Paper.Green : Paper.Blue);
+            var count = Paper.Text(number.ToString(CultureInfo.InvariantCulture), 11, Paper.Blue);
             var badge = Paper.Card(count, new Thickness(5, 0, 5, 0), Paper.White, Brushes.Transparent, 6);
             badge.Margin = new Thickness(7, 0, 1, 0); DockPanel.SetDock(badge, Dock.Right); title.Children.Add(badge);
-            var caption = Paper.Text(label, top ? 15 : 13, top ? Paper.Green : Paper.Blue, true);
+            var caption = Paper.Text(label, top ? 15 : 13, top ? Paper.Ink : Paper.Blue, true);
             caption.TextTrimming = TextTrimming.CharacterEllipsis; caption.ToolTip = label; title.Children.Add(caption);
             var group = new Expander { Header = title, Content = content, IsExpanded = !folded.Contains(key),
                 Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -208,7 +208,7 @@ namespace ZhihuPet
             group.Expanded += delegate(object sender, RoutedEventArgs e) { if (e.OriginalSource == group) folded.Remove(key); };
             group.Collapsed += delegate(object sender, RoutedEventArgs e) { if (e.OriginalSource == group) folded.Add(key); };
             var card = Paper.Card(group, top ? new Thickness(7, 5, 7, 1) : new Thickness(5, 4, 5, 1),
-                top ? Paper.Muted : ProjectFill, top ? Paper.Line : ProjectLine, top ? 12 : 9);
+                top ? Paper.Muted : ProjectFill, top ? Paper.Line : ProjectLine, top ? 7 : 5);
             card.Margin = top ? new Thickness(0, 0, 2, 8) : new Thickness(0, 3, 0, 5);
             AttachDrop(card, category, project, null);
             return card;
@@ -259,7 +259,7 @@ namespace ZhihuPet
             if (!String.IsNullOrWhiteSpace(item.Location)) meta.Add(item.Location);
             if (meta.Count != 0) body.Children.Add(Paper.Text(String.Join(" · ", meta), 12, Paper.Soft));
             if (!String.IsNullOrWhiteSpace(item.Notes)) body.Children.Add(Paper.Text(item.Notes, 12, Paper.Soft));
-            var card = Paper.Card(body, new Thickness(9, 6, 7, 7), Paper.White, CardLine, 9);
+            var card = Paper.Card(body, new Thickness(9, 6, 7, 7), Paper.White, CardLine, 5);
             card.Margin = new Thickness(0, 3, 0, 3);
             AutomationProperties.SetName(card, "待办卡片：" + item.Title);
             AttachDrag(card, item.Id); AttachDrop(card, AgendaStore.CategoryOf(item), item.Project, item.Id);

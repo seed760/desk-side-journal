@@ -37,8 +37,12 @@ namespace ZhihuPet
                 var tab = id;
                 var b = Paper.Button(tab == "api" ? "接口" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : "记忆",
                     delegate { settingsPart = tab; settingsMessage = ""; RefreshStage(); });
-                if (id == settingsPart || (id == "zhihu" && settingsPart == "reading"))
-                { b.Foreground = Paper.Blue; b.Background = Paper.BlueTint; }
+                bool active = id == settingsPart || (id == "zhihu" && settingsPart == "reading");
+                b.Template = Paper.ButtonSkin(3);
+                b.Background = active ? Paper.BlueTint : Brushes.Transparent;
+                b.BorderBrush = active ? Paper.Blue : Paper.Line;
+                b.Foreground = active ? Paper.Blue : Paper.Soft;
+                b.BorderThickness = new Thickness(0, 0, 0, active ? 2 : 1);
                 b.Padding = new Thickness(9, 6, 9, 6); b.Margin = new Thickness(4, 0, 0, 0); tabs.Children.Add(b);
             }
             head.Children.Add(Paper.Text(settingsPart == "memory" ? "记忆星图" : "设置", settingsPart == "memory" ? 22 : 26, Paper.Ink, true)); Paper.Put(page, head);
@@ -53,7 +57,7 @@ namespace ZhihuPet
             else if (settingsPart == "persona") BuildPersonaSettings(form);
             else BuildMemory(form);
             var scroll = Paper.Scroll(form); scroll.Padding = new Thickness(0, 0, 4, 0);
-            Paper.Put(page, Paper.Card(scroll, new Thickness(16, 14, 12, 14)), 2); return page;
+            Paper.Put(page, Paper.Card(scroll, new Thickness(15, 9, 10, 11), NotebookInserts.Ruled, Paper.Line, 5), 2); return page;
         }
         private static void PickerRow(Panel form, string heading, ComboBox select, Action add)
         {
@@ -112,8 +116,7 @@ namespace ZhihuPet
             var endpoint = SettingField(form, "服务地址（Base URL）", pick == null ? "" : pick.BaseUrl, 2048);
             var model = SettingField(form, "模型名称", pick == null ? "" : pick.Model, 160);
             bool hasKey = pick != null && pick.HasKey;
-            var key = new PasswordBox { PasswordChar = '●', FontSize = 14, FontFamily = Paper.Face, MaxLength = 4096,
-                Padding = new Thickness(8, 6, 8, 6), Background = Paper.White, Foreground = Paper.Ink, BorderBrush = Paper.Line, BorderThickness = new Thickness(1) };
+            var key = Paper.Secret();
             var keyCaption = Paper.Text("", 12, Paper.Soft, true);
             keyCaption.Margin = new Thickness(0, 12, 0, 5);
             System.Windows.Automation.AutomationProperties.SetLabeledBy(key, keyCaption);
@@ -249,7 +252,7 @@ namespace ZhihuPet
             if (pick != null && entries.Count > 1)
                 row.Children.Add(DeleteButton(delegate {
                     if (Confirm("删除人设「" + pick.Name + "」和它的所有聊天记忆？"))
-                        SettingAction(delegate { service.DeletePersona(pick.Id); drafts.Remove(pick.Id); selectedPersona = null; }, "人设及其记忆已删除。");
+                        SettingAction(delegate { service.DeletePersona(pick.Id); drafts.Remove(pick.Id); draftImages.Remove(pick.Id); selectedPersona = null; }, "人设及其记忆已删除。");
                 }));
             row.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(row);
         }
@@ -269,7 +272,7 @@ namespace ZhihuPet
             var actions = Paper.Buttons(Paper.Button("查看聊天", delegate { Navigate("chat"); }));
             var clear = Paper.Button("清除聊天记录", delegate {
                 if (Confirm("清除「" + who.Name + "」在这台电脑上的全部聊天记录？清除后无法恢复。"))
-                    SettingAction(delegate { service.ClearHistory(); drafts.Remove(who.Id); }, "这份人设的聊天记录已清除。");
+                    SettingAction(delegate { service.ClearHistory(); drafts.Remove(who.Id); draftImages.Remove(who.Id); }, "这份人设的聊天记录已清除。");
             });
             clear.Foreground = Paper.Coral; clear.IsEnabled = service.Transcript.Count > 0; actions.Children.Add(clear); form.Children.Add(actions);
         }

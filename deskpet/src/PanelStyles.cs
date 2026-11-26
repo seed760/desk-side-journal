@@ -9,14 +9,20 @@ namespace ZhihuPet
 {
     internal static class Paper
     {
-        internal static readonly SolidColorBrush Ink = ColorOf("#253F59"), Soft = ColorOf("#526975"),
-            Blue = ColorOf("#426CA0"), BlueTint = ColorOf("#E1EBF1"), Canvas = ColorOf("#EDF1E9"),
-            Cream = ColorOf("#FFFDF5"), White = ColorOf("#FFFEF9"), Line = ColorOf("#CBD6CC"), Coral = ColorOf("#984833"),
-            Peach = ColorOf("#F2DDD1"), Muted = ColorOf("#F0F3E9"), Green = ColorOf("#416B5D");
+        internal static readonly SolidColorBrush Ink = ColorOf("#213D61"), Soft = ColorOf("#516B83"),
+            Blue = ColorOf("#355E96"), BlueTint = ColorOf("#E2EEFA"), Canvas = ColorOf("#E2ECF5"),
+            Cream = ColorOf("#FFFCF5"), White = ColorOf("#FFFEFA"), Line = ColorOf("#C7D5E0"), Coral = ColorOf("#A05040"),
+            Peach = ColorOf("#F7E2D8"), Muted = ColorOf("#EFF4F8"), Green = ColorOf("#3C7069");
         internal static readonly FontFamily Face = new FontFamily(
             System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
             "./fonts/#ChillRoundF, Microsoft YaHei UI, Microsoft YaHei, Segoe UI Emoji");
         internal static readonly FontFamily BodyFace = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI");
+        internal static readonly FontFamily Hand = new FontFamily(
+            System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
+            "./fonts/#FontQu Smile 常规, ./fonts/#ChillRoundF, Microsoft YaHei UI");
+        internal static readonly FontFamily TitleFace = new FontFamily(
+            System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
+            "./fonts/#MaokenZhuyuanTi, ./fonts/#ChillRoundF, Microsoft YaHei UI");
         internal static readonly DrawingBrush GridPaper = MakeGridPaper();
         private static DrawingBrush MakeGridPaper()
         {
@@ -24,7 +30,7 @@ namespace ZhihuPet
             using (var dc = grid.Open())
             {
                 dc.DrawRectangle(Canvas, null, new Rect(0, 0, 12, 12));
-                var pen = new Pen(ColorOf("#DDE5DE"), .65);
+                var pen = new Pen(ColorOf("#CEDCEB"), .65);
                 dc.DrawLine(pen, new Point(0, .5), new Point(12, .5));
                 dc.DrawLine(pen, new Point(.5, 0), new Point(.5, 12));
             }
@@ -41,8 +47,9 @@ namespace ZhihuPet
         }
         internal static TextBlock Text(string value, double size, Brush brush = null, bool strong = false)
         {
-            return new TextBlock { Text = value, FontFamily = strong || size >= 17 ? Face : BodyFace, FontSize = size, Foreground = brush ?? Ink,
-                FontWeight = strong ? FontWeights.SemiBold : FontWeights.Normal, TextWrapping = TextWrapping.Wrap,
+            bool heading = strong && size >= 22;
+            return new TextBlock { Text = value, FontFamily = heading ? TitleFace : strong || size >= 17 ? Face : BodyFace, FontSize = size, Foreground = brush ?? Ink,
+                FontWeight = strong && !heading ? FontWeights.SemiBold : FontWeights.Normal, TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Center };
         }
         internal static Border Card(UIElement content, Thickness padding, Brush fill = null, Brush stroke = null, double radius = 16)
@@ -123,9 +130,28 @@ namespace ZhihuPet
         {
             return new TextBox { Background = White, BorderBrush = Line, BorderThickness = new Thickness(1),
                 Padding = new Thickness(9, 6, 9, 6), FontSize = 14, FontFamily = BodyFace, Foreground = Ink,
+                Template = NoteField, SelectionBrush = BlueTint, SelectionOpacity = .9, CaretBrush = Blue,
                 VerticalContentAlignment = multiline ? VerticalAlignment.Top : VerticalAlignment.Center,
                 AcceptsReturn = multiline, TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
                 VerticalScrollBarVisibility = multiline ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden };
+        }
+        private static readonly ControlTemplate NoteField = MakeNoteField(typeof(TextBox));
+        private static ControlTemplate MakeNoteField(Type editorType)
+        {
+            var edge = new FrameworkElementFactory(typeof(Border));
+            edge.Name = "Edge"; edge.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            // TextBoxBase applies the editor's Padding to PART_ContentHost itself.
+            foreach (var property in new[] { Border.BackgroundProperty, Border.BorderBrushProperty, Border.BorderThicknessProperty })
+                edge.SetBinding(property, new Binding(property.Name) { RelativeSource = RelativeSource.TemplatedParent });
+            var editor = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
+            editor.SetValue(UIElement.FocusableProperty, false);
+            edge.AppendChild(editor);
+            var template = new ControlTemplate(editorType) { VisualTree = edge };
+            var focus = new Trigger { Property = UIElement.IsKeyboardFocusWithinProperty, Value = true };
+            focus.Setters.Add(new Setter(Border.BorderBrushProperty, Blue, "Edge")); template.Triggers.Add(focus);
+            var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
+            disabled.Setters.Add(new Setter(UIElement.OpacityProperty, .65, "Edge")); template.Triggers.Add(disabled);
+            return template;
         }
         internal static void Put(Grid g, UIElement child, int row = 0, int col = 0)
         { Grid.SetRow(child, row); Grid.SetColumn(child, col); g.Children.Add(child); }
@@ -140,7 +166,28 @@ namespace ZhihuPet
             into.Children.Add(tag); into.Children.Add(input);
         }
         internal static ComboBox Choice()
-        { return new ComboBox { FontFamily = BodyFace, Foreground = Ink, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), MinHeight = 30 }; }
+        {
+            var choice = new ComboBox { FontFamily = BodyFace, FontSize = 13, MinHeight = 30 };
+            if (!SystemParameters.HighContrast) choice.Style = PickerResource.Value;
+            return choice;
+        }
+        private static readonly Lazy<Style> PickerResource = new Lazy<Style>(delegate {
+            using (var stream = Art.Open("notebook.pickers.xaml"))
+                return (Style)System.Windows.Markup.XamlReader.Load(stream);
+        });
+        private static readonly ControlTemplate SecretField = MakeNoteField(typeof(PasswordBox));
+        internal static PasswordBox Secret()
+        {
+            var field = new PasswordBox { PasswordChar = '●', MaxLength = 4096, FontFamily = BodyFace,
+                FontSize = 14, MinHeight = 32, Padding = new Thickness(9, 6, 9, 6),
+                VerticalContentAlignment = VerticalAlignment.Center };
+            if (!SystemParameters.HighContrast)
+            {
+                field.Template = SecretField; field.BorderBrush = Line; field.BorderThickness = new Thickness(1);
+                field.Foreground = Ink; field.Background = White; field.CaretBrush = Blue; field.SelectionBrush = BlueTint;
+            }
+            return field;
+        }
         internal static StackPanel Buttons(params Button[] buttons)
         {
             var stack = new StackPanel { Orientation = Orientation.Horizontal };

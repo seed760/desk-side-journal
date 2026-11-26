@@ -92,18 +92,19 @@ namespace ZhihuPet
             Paper.Put(area, top);
             var scale = new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both,
                 Margin = new Thickness(0, 13, 0, 13), MaxWidth = 310, MaxHeight = 310 };
-            var tiles = new Grid { Width = 264, Height = 264 };
+            var tiles = new Grid { Width = 264, Height = 264, Background = new ImageBrush(NotebookInserts.Board) };
             for (int i = 0; i < 3; i++) { tiles.ColumnDefinitions.Add(Paper.Col(true)); tiles.RowDefinitions.Add(Paper.Row(true)); }
             for (int i = 0; i < board.Length; i++)
             {
                 var id = i; int piece = board[i]; string symbol = piece == 1 ? "×" : piece == -1 ? "○" : "";
                 var tile = Paper.Button(symbol, delegate { PlaySquare(id); });
-                tile.FontSize = 40; tile.FontFamily = new FontFamily("Segoe UI Symbol, Segoe UI");
+                if (piece != 0) tile.Content = new Image { Source = piece == 1 ? NotebookInserts.Cross : NotebookInserts.Circle,
+                    Width = 40, Height = 40, Stretch = Stretch.Uniform };
                 tile.Padding = new Thickness(0); tile.Margin = new Thickness(3);
                 tile.Foreground = piece == 1 ? Paper.Blue : Paper.Coral;
                 bool onLine = win != null && Array.IndexOf(win, i) >= 0;
-                tile.Background = onLine ? (piece == 1 ? Paper.BlueTint : Paper.Peach) : Paper.Canvas;
-                tile.BorderBrush = onLine ? tile.Foreground : Paper.Line;
+                tile.Background = onLine ? (piece == 1 ? Paper.BlueTint : Paper.Peach) : Brushes.Transparent;
+                tile.BorderBrush = Brushes.Transparent;
                 tile.IsHitTestVisible = !thinking && piece == 0 && win == null;
                 tile.Focusable = tile.IsHitTestVisible;
                 System.Windows.Automation.AutomationProperties.SetName(tile, "第" + (i / 3 + 1) + "行第" + (i % 3 + 1) +
@@ -118,7 +119,7 @@ namespace ZhihuPet
             choice.SelectionChanged += delegate { challenge = choice.SelectedIndex == 1; };
             System.Windows.Automation.AutomationProperties.SetName(choice, "对手棋力");
             difficulty.Children.Add(choice); Paper.Put(area, difficulty, 2);
-            Paper.Put(layout, Paper.Card(area, new Thickness(18, 18, 18, 14)), 1); return layout;
+            Paper.Put(layout, Paper.Card(area, new Thickness(14, 11, 14, 10), NotebookInserts.Ruled, Paper.Line, 5), 1); return layout;
         }
     }
 }

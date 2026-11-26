@@ -24,11 +24,7 @@ namespace ZhihuPet
                 "在知乎开放平台个人中心复制 Access Secret，粘贴到这里，就能找公开收藏、搜知乎帖子。", 13, Paper.Soft);
             intro.Margin = new Thickness(0, 5, 0, 2); form.Children.Add(intro);
             var credentials = new StackPanel { Visibility = connected ? Visibility.Collapsed : Visibility.Visible };
-            var secret = new PasswordBox {
-                PasswordChar = '●', MaxLength = 4096, FontFamily = Paper.BodyFace, FontSize = 14,
-                Padding = new Thickness(8, 6, 8, 6), Background = Paper.White, Foreground = Paper.Ink,
-                BorderBrush = Paper.Line, BorderThickness = new Thickness(1)
-            };
+            var secret = Paper.Secret();
             Paper.Labelled(credentials, connected ? "新的 Access Secret" : "Access Secret", secret);
             var status = Paper.Text("", 12, Paper.Soft);
             status.Margin = new Thickness(0, 8, 0, 0); status.Visibility = Visibility.Collapsed;

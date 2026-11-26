@@ -91,6 +91,7 @@ namespace ZhihuPet
                         service = new CompanionService(Art.ReadPersona(), data);
                         zhihu = service.Zhihu;
                         var panel = new DeskPanel(service);
+                        JournalFeedback.Install(panel.DesktopPrefs);
                         var pet = new PetWindow(panel, service.DataDirectory);
                         app.MainWindow = pet;
                         WaitOrTimerCallback recall = delegate

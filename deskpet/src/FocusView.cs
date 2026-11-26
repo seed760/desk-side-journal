@@ -16,6 +16,7 @@ namespace ZhihuPet
         private int focusMinutes = 25, focusLeft;
         private string focusName = "", focusState = "ready", focusDiskIssue = "";
         private TextBlock focusDisplay, focusCaption;
+        private TimerDial focusDial;
         private TextBox focusTask;
         private ComboBox focusLength;
         private Button focusToggle;
@@ -119,6 +120,7 @@ namespace ZhihuPet
             {
                 focusDisplay.Text = time;
                 focusCaption.Text = status;
+                focusDial.SetTime(left, focusMinutes * 60);
             }
             if (pocketClock != null)
             {
@@ -138,9 +140,12 @@ namespace ZhihuPet
             grid.RowDefinitions.Add(Paper.Row(true)); grid.RowDefinitions.Add(Paper.Row()); grid.RowDefinitions.Add(Paper.Row());
             var clock = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
             focusCaption = Paper.Text("", 14, Paper.Blue, true); focusCaption.HorizontalAlignment = HorizontalAlignment.Center;
-            focusDisplay = Paper.Text("", 65, Paper.Ink); focusDisplay.FontFamily = new FontFamily("Consolas"); focusDisplay.TextAlignment = TextAlignment.Center;
-            clock.Children.Add(focusCaption); clock.Children.Add(focusDisplay);
-            var clockScale = new Viewbox { Child = clock, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(0, 4, 0, 8) };
+            focusDisplay = Paper.Text("", 40, Paper.Ink); focusDisplay.FontFamily = new FontFamily("Bahnschrift, Consolas"); focusDisplay.TextAlignment = TextAlignment.Center;
+            clock.Children.Add(focusDisplay); clock.Children.Add(focusCaption);
+            var dial = new Grid { Width = 212, Height = 212 };
+            focusDial = new TimerDial { IsHitTestVisible = false };
+            dial.Children.Add(focusDial); dial.Children.Add(clock);
+            var clockScale = new Viewbox { Child = dial, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(0, 1, 0, 4) };
             Paper.Put(grid, clockScale);
             var fields = new Grid { Margin = new Thickness(0, 2, 0, 14) };
             fields.ColumnDefinitions.Add(Paper.Col(true)); fields.ColumnDefinitions.Add(Paper.Col());
@@ -163,7 +168,7 @@ namespace ZhihuPet
             var buttons = Paper.Buttons(focusToggle);
             if (focusState != "ready") buttons.Children.Add(Paper.Button("重置", ResetFocus));
             Paper.Put(grid, buttons, 2); PaintFocus();
-            Paper.Put(layout, Paper.Card(grid, new Thickness(20, 16, 20, 18)), 1); return layout;
+            Paper.Put(layout, Paper.Card(grid, new Thickness(17, 7, 17, 13), NotebookInserts.Ruled, Paper.Line, 5), 1); return layout;
         }
     }
 }

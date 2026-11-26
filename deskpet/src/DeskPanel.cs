@@ -31,6 +31,7 @@ namespace ZhihuPet
         private readonly Dictionary<string, string> drafts = new Dictionary<string, string>();
         private string currentPage = "", pendingPersona = "", chatError = "";
         private ChatEntry pendingMessage;
+        private ChatImageAttachment pendingImage;
         private DateTime conversationDate;
         private CancellationTokenSource sending;
         private bool quitting;
@@ -92,8 +93,11 @@ namespace ZhihuPet
             if (!menu.ContainsKey(page ?? "")) page = "chat";
             if (miniMode) LeaveMiniChat();
             if (currentPage == page && currentPage.Length != 0) return;
+            string previousPage = currentPage;
+            var previousSheet = PrepareNotebookTurn(previousPage);
             EndListening(); RememberDraft(); currentPage = page;
             RefreshStage();
+            StartNotebookTurn(previousSheet, previousPage, page);
         }
         private void RememberDraft()
         {
@@ -110,15 +114,7 @@ namespace ZhihuPet
                 SignalActivity();
                 return;
             }
-            foreach (var pair in menu)
-            {
-                bool on = currentPage == pair.Key;
-                pair.Value.Background = on ? Paper.Blue : (Brush)pair.Value.Tag;
-                pair.Value.BorderBrush = on ? Paper.Blue : Paper.ColorOf("#ABBFC1");
-                pair.Value.Foreground = on ? Brushes.White : Paper.Ink;
-                pair.Value.FontWeight = on ? FontWeights.Bold : FontWeights.Normal;
-                AutomationProperties.SetItemStatus(pair.Value, on ? "当前页" : "");
-            }
+            SelectNotebookPage();
             switch (currentPage)
             {
                 case "chat": stage.Children.Add(ChatView()); break;
@@ -158,33 +154,47 @@ namespace ZhihuPet
             var grid = new Grid();
             grid.RowDefinitions.Add(Paper.Row()); grid.RowDefinitions.Add(Paper.Row(true)); grid.RowDefinitions.Add(Paper.Row());
             var title = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+            var mine = AvatarButton(); DockPanel.SetDock(mine, Dock.Right); title.Children.Add(mine);
             var manage = Paper.Button("连接设置", delegate { Navigate("settings"); }); DockPanel.SetDock(manage, Dock.Right);
+            manage.VerticalAlignment = VerticalAlignment.Center; manage.Margin = new Thickness(0, 0, 7, 0);
             title.Children.Add(manage); title.Children.Add(Paper.Text("桌边聊天", 26, Paper.Ink, true)); Paper.Put(grid, title);
-            conversationList = new StackPanel { Margin = new Thickness(14, 13, 14, 10) };
+            conversationList = new StackPanel { Margin = new Thickness(6, 4, 7, 2) };
             AutomationProperties.SetName(conversationList, "聊天记录");
             chatScroll = Paper.Scroll(conversationList);
-            var messages = Paper.Card(chatScroll, new Thickness(0), Paper.White); Paper.Put(grid, messages, 1);
+            Paper.Put(grid, chatScroll, 1);
             var foot = new StackPanel { Margin = new Thickness(0, 9, 0, 0) };
             chatStatus = Paper.Text("", 12, Paper.Soft); chatStatus.Margin = new Thickness(2, 0, 0, 6);
             foot.Children.Add(chatStatus); foot.Children.Add(CreateDictationActions());
             var entry = new Grid();
-            entry.ColumnDefinitions.Add(Paper.Col(true)); entry.ColumnDefinitions.Add(Paper.Col()); entry.ColumnDefinitions.Add(Paper.Col());
-            entry.ColumnDefinitions.Add(Paper.Col());
+            entry.RowDefinitions.Add(Paper.Row()); entry.RowDefinitions.Add(Paper.Row());
             composer = MakeChatEditor();
             AddDraftPreview(foot);
-            composer.MinHeight = 44; composer.MaxHeight = 100; composer.MaxLines = 4;
-            Paper.Put(entry, composer);
+            composer.MinHeight = 33; composer.MaxHeight = 82; composer.MaxLines = 4;
+            composer.Background = Brushes.Transparent; composer.BorderThickness = new Thickness(0);
+            composer.Padding = new Thickness(5, 3, 3, 4); composer.CaretBrush = Paper.Blue;
+            var writing = new Grid(); writing.Children.Add(composer);
+            var hint = Paper.Text("写给" + service.ActivePersona.Name + "…", 14, Paper.Soft);
+            hint.Margin = composer.Padding; hint.IsHitTestVisible = false; hint.Opacity = .78;
+            var box = composer;
+            hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            box.TextChanged += delegate { hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
+            writing.Children.Add(hint); Paper.Put(entry, writing);
+            var toolbar = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 3, 0, 0) };
+            Paper.Put(entry, toolbar, 1);
             voiceButton = Paper.Button(listening ? "停止" : "语音", ToggleListening);
             voiceButton.ContextMenu = MakeVoiceMenu();
             voiceButton.IsEnabled = sending == null; voiceButton.Margin = new Thickness(7, 0, 0, 0);
-            voiceButton.ToolTip = "语音转文字，确认后再发送"; Paper.Put(entry, voiceButton, 0, 1);
+            voiceButton.ToolTip = "语音转文字，确认后再发送";
+            voiceButton.Margin = new Thickness(0, 0, 4, 0); voiceButton.MinHeight = 25; voiceButton.Padding = new Thickness(7, 2, 7, 2);
+            toolbar.Children.Add(voiceButton);
             var picture = ChatTools.Button(ChatTools.Picture, ChatTools.Sky, "添加图片", ChooseChatImage);
             picture.IsEnabled = sending == null; picture.Margin = new Thickness(5, 0, 0, 0);
-            picture.VerticalAlignment = VerticalAlignment.Center; Paper.Put(entry, picture, 0, 2);
+            picture.VerticalAlignment = VerticalAlignment.Center; toolbar.Children.Add(picture);
             var button = sending == null ? Paper.Button("发送", SendMessage, true) :
                 Paper.Button("取消", delegate { if (sending != null) sending.Cancel(); });
-            button.MinWidth = 62; button.Margin = new Thickness(7, 0, 0, 0); Paper.Put(entry, button, 0, 3);
-            foot.Children.Add(entry); Paper.Put(grid, foot, 2);
+            button.MinWidth = 61; button.MinHeight = 27; button.Padding = new Thickness(9, 3, 9, 3);
+            DockPanel.SetDock(button,Dock.Right); toolbar.Children.Add(button);
+            foot.Children.Add(Paper.Card(entry, new Thickness(8, 6, 8, 6), Paper.White, Paper.ColorOf("#BACEDA"), 10)); Paper.Put(grid, foot, 2);
             FillConversation();
             return grid;
         }
@@ -234,7 +244,7 @@ namespace ZhihuPet
                     stamp.Margin = new Thickness(0, 3, 0, 9);
                     list.Children.Add(stamp);
                 }
-                AddBubble(list, turn.Role == "user", turn.Content, persona, turn.Sources, turn.Role == "letter");
+                AddChatBubble(list, turn, activePersona);
                 previousUtc = turn.SentAtUtc;
             }
             RefreshDictationActions();
@@ -318,22 +328,6 @@ namespace ZhihuPet
             }
             return true;
         }
-        private void AddBubble(StackPanel list, bool mine, string text, string persona, List<ChatSource> sources = null, bool letter = false)
-        {
-            var stack = new StackPanel { HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-                Margin = new Thickness(mine ? 35 : 0, 0, mine ? 0 : 35, 10) };
-            var label = Paper.Text(mine ? "你" : letter ? persona + "来信" : persona, 11, letter ? Paper.Coral : Paper.Soft, letter);
-            label.HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-            label.Margin = new Thickness(3, 0, 3, 4); stack.Children.Add(label);
-            var message = new TextBox { Text = text, IsReadOnly = true, IsTabStop = false, FontFamily = Paper.BodyFace,
-                FontSize = 14, TextWrapping = TextWrapping.Wrap, Background = Brushes.Transparent, Foreground = Paper.Ink,
-                BorderThickness = new Thickness(0), Padding = new Thickness(0), VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-            var fill = mine ? Paper.BlueTint : letter ? Paper.Cream : Paper.Muted;
-            stack.Children.Add(Paper.Card(message, new Thickness(12, 8, 12, 8), fill, fill, 10));
-            if (!mine) AddSourceLinks(stack, sources);
-            list.Children.Add(stack);
-        }
 
         private void AddSourceLinks(Panel panel, List<ChatSource> sources)
         {
@@ -373,6 +367,7 @@ namespace ZhihuPet
             pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;
             DateTime sentAtUtc = DateTime.UtcNow;
             pendingMessage = new ChatEntry { Role = "user", Content = image == null ? text : ChatImageAttachment.TranscriptText(text), SentAtUtc = sentAtUtc };
+            pendingImage = image;
             chatError = ""; drafts[senderId] = ""; draftImages.Remove(senderId); RefreshStage();
             try
             {
@@ -394,7 +389,7 @@ namespace ZhihuPet
             }
             finally
             {
-                sending = null; pendingMessage = null; pendingPersona = ""; cts.Dispose();
+                sending = null; pendingMessage = null; pendingImage = null; pendingPersona = ""; cts.Dispose();
                 if (!quitting && currentPage == "chat") RefreshStage();
             }
         }

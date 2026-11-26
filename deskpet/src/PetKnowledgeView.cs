@@ -271,12 +271,6 @@ namespace ZhihuPet
             if (show)
             {
                 ShowBubble(share.Text, 18, true);
-                bubble.Background = Paper.ColorOf("#F8F1FF");
-                bubble.BorderBrush = Paper.ColorOf("#B7A3D3");
-                bubbleText.Inlines.Clear();
-                bubbleText.Inlines.Add(new System.Windows.Documents.Run("知乎娘来信\n") {
-                    Foreground = Paper.ColorOf("#6E4C99"), FontWeight = FontWeights.Bold });
-                bubbleText.Inlines.Add(new System.Windows.Documents.Run(share.Text));
                 bubbleOpensHistory = true;
                 bubble.ToolTip = "点开聊天，回她一句";
                 AutomationProperties.SetName(bubble, "知乎娘来信，点开聊天");

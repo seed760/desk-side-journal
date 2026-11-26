@@ -54,9 +54,29 @@ namespace ZhihuPet
                     Check(text.Contains("ChillType") && text.Contains("SIL OPEN FONT LICENSE Version 1.1"),
                         "Portable EXE must include upstream font copyright and license");
                 }
-                Console.WriteLine("Font tests passed: embedded ChillRoundF, actual simplified Chinese glyph runs and upstream OFL.");
+                var title = Paper.Text("专注计时", 26, Paper.Ink, true);
+                CheckLettering(title.FontFamily, title.FontWeight, "zhuyuan.ttf");
+                CheckLettering(Paper.Hand, FontWeights.Normal, "smile.ttf");
+                using (var license = new StreamReader(Art.Open("FontQuSmile.LICENSE.txt"))) {
+                    var text = license.ReadToEnd();
+                    Check(text.Contains("探火") && text.Contains("SIL OPEN FONT LICENSE Version 1.1"), "Handwriting redistribution credits.");
+                }
+                using (var license = new StreamReader(Art.Open("MaokenZhuyuan.LICENSE.txt")))
+                    Check(license.ReadToEnd().Contains("RocknRoll Project Authors"), "Round heading font credits.");
+                Console.WriteLine("Font tests passed: bundled headings, handwriting and chat type, real simplified Chinese glyph runs and licenses.");
             }
             finally { app.Shutdown(); }
+        }
+        private static void CheckLettering(FontFamily family, FontWeight weight, string fontFile)
+        {
+            var face = new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal);
+            var text = new FormattedText("桌边手记专注计时三子棋", CultureInfo.GetCultureInfo("zh-CN"),
+                FlowDirection.LeftToRight, face, 26, Paper.Ink, 1);
+            var page = new DrawingVisual();
+            using (var dc = page.RenderOpen()) dc.DrawText(text, new Point(0, 0));
+            var uris = GlyphRuns(page.Drawing).Select(r => r.GlyphRun.GlyphTypeface.FontUri).ToList();
+            Check(uris.Count > 0 && uris.All(u => u.Scheme == "pack" && u.AbsolutePath.EndsWith("/fonts/" + fontFile)),
+                "Notebook lettering must resolve to " + fontFile + ". Resolved: " + String.Join(", ", uris));
         }
     }
 }

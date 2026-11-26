@@ -35,6 +35,7 @@ namespace ZhihuPet
     {
         public string Role { get; set; }
         public string Content { get; set; }
+        public string PictureId { get; set; }
         public DateTime? SentAtUtc { get; set; }
         public List<ChatSource> Sources { get; set; }
         public bool ExcludeFromContext { get; set; }
@@ -147,7 +148,7 @@ namespace ZhihuPet
             using (SHA256 sha = SHA256.Create())
                 mutexName = "Local\\ZhihuDeskPet.Config." + BitConverter.ToString(
                     sha.ComputeHash(Encoding.UTF8.GetBytes(primaryPath.ToUpperInvariant()))).Replace("-", "");
-            Access(state => state.Version);
+            Access(state => { SweepChatPictures(state); return state.Version; });
             Zhihu = zhihu ?? new ZhihuAccountService(DataDirectory, new ZhihuOfficialClient());
         }
 
@@ -254,7 +255,7 @@ namespace ZhihuPet
                 s.Characters.Remove(s.Character(id));
                 if (s.PersonaId == id) { s.PersonaId = s.Characters[0].Id; s.ConversationRevision++; s.PersonaRevision++; }
                 return true;
-            }, true);
+            }, true, cleanPictures: true);
         }
 
         public void ClearHistory()
@@ -265,7 +266,7 @@ namespace ZhihuPet
                 ClearChatLetters(persona);
                 s.ConversationRevision++;
                 return true;
-            }, true);
+            }, true, cleanPictures: true);
         }
 
         public Task<string> SendAsync(string message, CancellationToken cancellation)
@@ -303,7 +304,7 @@ namespace ZhihuPet
                         AppendTurns(owner, question, new ChatEntry { Role = "assistant", Content = response });
                         s.ConversationRevision++;
                         return response;
-                    }, true);
+                    }, true, cleanPictures: true);
                 }
                 var lookup = image == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected) : null;
                 int accountRevision = lookup == null ? 0 : Zhihu.Revision;
@@ -344,8 +345,8 @@ namespace ZhihuPet
                     else question.LearningReviewed = true;
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
-                    return true;
-                }, true);
+                    return question;
+                }, true, cleanPictures: true, newPicture: image);
                 ScheduleMemoryLearning();
                 return answer.Content;
             }
@@ -652,7 +653,8 @@ namespace ZhihuPet
             return new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024, RecursionLimit = 32 };
         }
 
-        private T Access<T>(Func<CompanionState, T> action, bool persist = false, Func<T,bool> persistIf = null)
+        private T Access<T>(Func<CompanionState, T> action, bool persist = false, Func<T,bool> persistIf = null,
+            bool cleanPictures = false, ChatImageAttachment newPicture = null)
         {
             // Keep short read/modify/write transactions atomic, also across two app processes.
             using (var mutex = new Mutex(false, mutexName))
@@ -681,7 +683,12 @@ namespace ZhihuPet
                     if (!exists || upgraded || (persist && (persistIf == null || persistIf(result))))
                     {
                         foreach (var owner in state.Characters) PruneMemories(owner, DateTime.UtcNow);
-                        SaveState(statePath, state);
+                        // Only the user turn returned by this locked transaction can acquire media.
+                        var pictureTurn = result as ChatEntry;
+                        if (newPicture != null) pictureTurn.PictureId = StoreChatPicture(newPicture);
+                        try { SaveState(statePath, state); }
+                        catch { if (newPicture != null) RemoveChatPicture(pictureTurn.PictureId); throw; }
+                        if (cleanPictures) SweepChatPictures(state);
                     }
                     return result;
                 }

@@ -183,7 +183,9 @@ namespace ZhihuPet
             // Explicit minimums let the WPF TextBox ignore MaxLines when measuring a size-to-content window.
             composer.MaxHeight = Math.Ceiling(composer.FontFamily.LineSpacing * composer.FontSize) * 5 + 4;
             entry.Children.Add(composer); entry.Children.Add(hint);
-            stack.Children.Add(entry);
+            var writingLine = new Border { Child = entry, BorderBrush = Paper.ColorOf("#D3E2EF"),
+                BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(1, 0, 1, 2) };
+            stack.Children.Add(writingLine);
             AddDraftPreview(stack);
 
             miniStatus = Paper.Text("", 11, Paper.Soft);
@@ -248,7 +250,7 @@ namespace ZhihuPet
             if (last.Role == "letter")
             {
                 var button = Paper.Button("", delegate { ExpandMiniChat("chat"); });
-                var label = Paper.Text("来信 · " + last.Content.Replace('\n', ' '), 12, Paper.Coral);
+                var label = Paper.Text(last.Content.Replace('\n', ' '), 12, Paper.Ink);
                 label.TextWrapping = TextWrapping.NoWrap;
                 label.TextTrimming = TextTrimming.CharacterEllipsis;
                 button.Content = label; button.ToolTip = last.Content;

@@ -57,6 +57,8 @@ if ($Release) {
         Copy-Item -LiteralPath $built -Destination $binary
         $fontLicense = Join-Path $package 'ChillRound-LICENSE.txt'
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\chillround\LICENSE.txt') -Destination $fontLicense
+        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\fontqu-smile\LICENSE.txt') -Destination (Join-Path $package 'FontQuSmile-LICENSE.txt')
+        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\maoken-zhuyuan\LICENSE.txt') -Destination (Join-Path $package 'MaokenZhuyuan-LICENSE.txt')
         Copy-WebViewSdk $package
         $hashes = Get-ChildItem -LiteralPath $package -File -Recurse | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + '  ' + $_.FullName.Substring($package.Length + 1).Replace('\','/')
@@ -84,7 +86,7 @@ foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wp
 foreach ($lib in @('System','System.Core','System.Xaml','System.Drawing','System.Windows.Forms','System.Net.Http','System.Web.Extensions','System.Security','System.Device','System.IO.Compression')) {
     $argsBase += '/reference:' + (Join-Path $framework ($lib + '.dll'))
 }
-foreach ($lib in @('PresentationFramework','PresentationCore','WindowsBase','System.Speech','UIAutomationClient','UIAutomationTypes')) {
+foreach ($lib in @('PresentationFramework','PresentationCore','WindowsBase','System.Speech','UIAutomationClient','UIAutomationTypes','UIAutomationProvider')) {
     $argsBase += '/reference:' + (Join-Path $wpf ($lib + '.dll'))
 }
 # Keep the build script ASCII-compatible with Windows PowerShell 5.1.
@@ -95,19 +97,23 @@ $argsBase += @('/resource:' + (Join-Path $project 'art\idle-motion.zip') + ',pet
 $argsBase += @('/resource:' + (Join-Path $project 'art\portrait.png') + ',pet.portrait')
 $argsBase += @('/resource:' + (Join-Path $project 'art\pet.ico') + ',pet.ico')
 $argsBase += @('/resource:' + (Join-Path $project 'art\tray.ico') + ',pet.tray')
+foreach ($effect in @('paper-arrow.cur','pencil.cur','pencil-tap.wav','turn-page.wav','pickers.xaml')) {
+    $argsBase += '/resource:' + (Join-Path $project ('art\notebook\' + $effect)) + ',notebook.' + $effect
+}
 $argsBase += @('/resource:' + $persona + ',pet.persona')
 $fontDir = Join-Path $project 'art\chillround'
 $fontPack = Join-Path $outDir 'fonts.g.resources'
 # WPF resolves pack://application:,,,/fonts/ in <assembly name>.g.resources.
 $fontWriter = New-Object System.Resources.ResourceWriter($fontPack)
 try {
-    $fontReader = [IO.File]::OpenRead((Join-Path $fontDir 'ChillRoundF.ttf'))
-    try {
-        $fontWriter.AddResource('fonts/chillroundf.ttf', $fontReader, $false)
-        $fontWriter.Generate()
-    } finally { $fontReader.Dispose() }
+    $fontWriter.AddResource('fonts/chillroundf.ttf', [IO.File]::OpenRead((Join-Path $fontDir 'ChillRoundF.ttf')), $true)
+    $fontWriter.AddResource('fonts/smile.ttf', [IO.File]::OpenRead((Join-Path $project 'art\fontqu-smile\Smile.ttf')), $true)
+    $fontWriter.AddResource('fonts/zhuyuan.ttf', [IO.File]::OpenRead((Join-Path $project 'art\maoken-zhuyuan\Zhuyuan.ttf')), $true)
+    $fontWriter.Generate()
 } finally { $fontWriter.Dispose() }
 $argsBase += @('/resource:' + (Join-Path $fontDir 'LICENSE.txt') + ',ChillRound.LICENSE.txt')
+$argsBase += @('/resource:' + (Join-Path $project 'art\fontqu-smile\LICENSE.txt') + ',FontQuSmile.LICENSE.txt')
+$argsBase += @('/resource:' + (Join-Path $project 'art\maoken-zhuyuan\LICENSE.txt') + ',MaokenZhuyuan.LICENSE.txt')
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $project 'src') -Filter '*.cs' | ForEach-Object FullName)
 $exe = Join-Path $outDir 'ZhihuDeskPet.exe'
 & $compiler @argsBase ('/resource:' + $fontPack + ',ZhihuDeskPet.g.resources') '/target:winexe' '/main:ZhihuPet.AppEntry' ('/win32manifest:' + (Join-Path $project 'app.manifest')) ('/win32icon:' + (Join-Path $project 'art\pet.ico')) ('/out:' + $exe) @sources
