@@ -130,13 +130,28 @@ namespace ZhihuPet
         private static void Due(PetWindow pet, bool read)
         {
             PetField("nextIdleCard").SetValue(pet,TimeSpan.Zero);
-            PetField("nextSpeech").SetValue(pet,read ? TimeSpan.MaxValue : TimeSpan.Zero);
+            if (!read) PetField("nextSpeech").SetValue(pet,TimeSpan.Zero);
             PetField("nextRead").SetValue(pet,read ? TimeSpan.Zero : TimeSpan.MaxValue);
             pet.OnReadingClock(); Pump(pet);
         }
         private static TimeSpan SpeechWait(PetWindow pet)
         {
-            return (TimeSpan)PetField("nextSpeech").GetValue(pet) - ((Stopwatch)PetField("knowledgeTime").GetValue(pet)).Elapsed;
+            return (TimeSpan)PetField("nextSpeech").GetValue(pet) - Elapsed(pet);
+        }
+        private static TimeSpan Elapsed(PetWindow pet)
+        {
+            return ((Stopwatch)PetField("knowledgeTime").GetValue(pet)).Elapsed;
+        }
+        private static void RemainingNear(TimeSpan actual, TimeSpan expected, string action)
+        {
+            Check((actual - expected).Duration() < TimeSpan.FromSeconds(3),
+                action + " should leave " + expected + ", got " + actual);
+        }
+        private static void StoredWait(string dir, TimeSpan expected, string action)
+        {
+            var ticks = DesktopPreferences.Load(dir).SpeechRemainingTicks;
+            Check(ticks.HasValue, action + " should save the remaining wait.");
+            RemainingNear(TimeSpan.FromTicks(ticks.Value), expected, action);
         }
         private static void CheckNewWait(PetWindow pet)
         {
@@ -146,6 +161,86 @@ namespace ZhihuPet
         private static void SleepOrWake(PetWindow pet)
         {
             typeof(PetWindow).GetMethod("ToggleSleep",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(pet,null); Pump(pet);
+        }
+        private static void Power(PetWindow pet, int broadcast)
+        {
+            typeof(PetWindow).GetMethod("OnPowerMessage",BindingFlags.NonPublic|BindingFlags.Instance)
+                .Invoke(pet,new object[] {IntPtr.Zero,0x0218,new IntPtr(broadcast),IntPtr.Zero,false});
+        }
+
+        private static void FrozenSchedule(string dir)
+        {
+            var twenty = TimeSpan.FromMinutes(20);
+            var seven = TimeSpan.FromMinutes(7);
+            var prefs = new DesktopPreferences { MuteLetters = true, MuteKnowledge = true, SpeechRemainingTicks = twenty.Ticks };
+            prefs.Save(dir);
+            DeskPanel panel = null;
+            PetWindow pet = null;
+            try
+            {
+                panel = new DeskPanel(new CompanionService("测试",dir)) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
+                pet = new PetWindow(panel,dir,delegate { return true; },delegate { return true; }) { Opacity = 0, ShowActivated = false };
+                pet.Show(); Pump(pet);
+                RemainingNear(SpeechWait(pet),twenty,"Existing twenty-minute interval");
+                // Move its deadline thirteen minutes closer, as if thirteen awake minutes had passed.
+                var deadline = (TimeSpan)PetField("nextSpeech").GetValue(pet) - TimeSpan.FromMinutes(13);
+                PetField("nextSpeech").SetValue(pet,deadline);
+                PetField("nextSpeechCheckpoint").SetValue(pet,TimeSpan.Zero);
+                pet.OnReadingClock();
+                StoredWait(dir,seven,"Periodic checkpoint");
+
+                SleepOrWake(pet);
+                Check(panel.DesktopPrefs.Sleeping, "Rest mode is active.");
+                pet.OnReadingClock();
+                StoredWait(dir,seven,"Rest");
+                SleepOrWake(pet);
+                RemainingNear(SpeechWait(pet),seven,"Wake");
+
+                panel.Navigate("focus"); panel.Show(); Pump(panel); Click(panel,"开始专注");
+                pet.OnReadingClock();
+                StoredWait(dir,seven,"Focus");
+                // Two simultaneous reasons to pause must not resume either timer prematurely.
+                typeof(PetWindow).GetMethod("HideToTray",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(pet,null);
+                Check(!pet.IsVisible && panel.FocusSessionRunning,"Tray stow during focus");
+                pet.Recall(); Pump(pet);
+                Check(PetField("awakeSession").GetValue(pet) == null,"Restoring from tray while focus is running stays frozen");
+                panel.Show(); Pump(panel); Click(panel,"暂停");
+                RemainingNear(SpeechWait(pet),seven,"Pausing focus after recall");
+
+                Power(pet,4);
+                pet.OnReadingClock();
+                Check(PetField("awakeSession").GetValue(pet) == null,"System suspend freezes the schedule");
+                StoredWait(dir,seven,"System suspend");
+                Power(pet,18);
+                RemainingNear(SpeechWait(pet),seven,"System resume");
+                // Simulate a sleep that advanced the monotonic clock eight hours before a broadcast arrived.
+                var oldTick = Elapsed(pet) - TimeSpan.FromHours(8);
+                PetField("lastSpeechTick").SetValue(pet,oldTick);
+                PetField("nextSpeech").SetValue(pet,oldTick + seven);
+                pet.OnReadingClock();
+                RemainingNear(SpeechWait(pet),seven,"Long system suspension");
+
+                // Exit normally with the pet still visible, then load its files in fresh application objects.
+                pet.Cleanup(); pet.Hide(); panel.ShutdownPanel(); pet = null; panel = null;
+                StoredWait(dir,seven,"Exit");
+                File.SetLastWriteTimeUtc(Path.Combine(dir,"desktop.json"),DateTime.UtcNow.AddDays(-3));
+                panel = new DeskPanel(new CompanionService("测试",dir)) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
+                pet = new PetWindow(panel,dir,delegate { return true; },delegate { return true; }) { Opacity = 0, ShowActivated = false };
+                pet.Show(); Pump(pet);
+                RemainingNear(SpeechWait(pet),seven,"Restart");
+                var oneMinute = TimeSpan.FromMinutes(1);
+                PetField("nextSpeech").SetValue(pet,Elapsed(pet) + oneMinute);
+                pet.OnReadingClock();
+                RemainingNear(SpeechWait(pet),oneMinute,"Checking before the saved deadline");
+                Due(pet,false);
+                CheckNewWait(pet);
+                Check(!panel.DesktopPrefs.Sleeping && !panel.FocusSessionRunning, "Clean restart is awake.");
+            }
+            finally
+            {
+                if (pet != null) { pet.Cleanup(); pet.Hide(); }
+                if (panel != null) panel.ShutdownPanel();
+            }
         }
         private static void Snapshot(Window panel)
         {
@@ -164,6 +259,7 @@ namespace ZhihuPet
             PetWindow pet = null; DeskPanel panel = null;
             try
             {
+                FrozenSchedule(Path.Combine(temp,"freeze"));
                 var account = new ZhihuAccountService(temp,new ZhihuOfficialClient(OfficialFixture.Get));
                 account.ConnectAsync("reading-ui-fixture",CancellationToken.None).GetAwaiter().GetResult();
                 var service = new CompanionService("你喜欢天文。",temp,account);
@@ -198,6 +294,11 @@ namespace ZhihuPet
                             !service.GetMemoryNodes(persona).Any(n => n.Kind == MemoryKind.Letter),
                             "A model's late letter cannot be added to chat or memory during rest.");
                         SleepOrWake(pet);
+                        RemainingNear(SpeechWait(pet),TimeSpan.Zero,"Cancelled letter is due again on wake");
+                        // Advance through a silent opportunity before testing the separate reading clock.
+                        panel.DesktopPrefs.MuteLetters = true;
+                        pet.OnReadingClock();
+                        panel.DesktopPrefs.MuteLetters = false;
                         CheckNewWait(pet);
                     }
                     Toggle(panel);
@@ -262,7 +363,7 @@ namespace ZhihuPet
                         release.Set();
                         try { server.GetAwaiter().GetResult(); } catch (IOException) { } // HTTP cancellation may close the socket before the server replies.
                         Pump(pet);
-                        CheckNewWait(pet);
+                        RemainingNear(SpeechWait(pet),TimeSpan.Zero,"Cancelled knowledge decision is due again on wake");
                         Check(!Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识") && service.Transcript.Count == historyCount,
                             "Sleeping then waking invalidates an in-flight decision and leaves chat untouched.");
                     }
@@ -276,7 +377,7 @@ namespace ZhihuPet
                         release.Set();
                         Until(pet,() => server.IsCompleted && SpeechWait(pet) < TimeSpan.FromHours(3),
                             "After a system pause, the first callback must discard the old session.");
-                        CheckNewWait(pet);
+                        RemainingNear(SpeechWait(pet),TimeSpan.Zero,"Suspended decision preserves its due state");
                         Check(!Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识"),
                             "A decision completed during suspension is discarded even if the reply arrives ahead of the next timer tick.");
                     }
@@ -306,7 +407,7 @@ namespace ZhihuPet
                     Due(pet,true); Check(panel.Reader.Recent().Count == 2 && service.Transcript.Count(t => t.Role == "letter" && t.Content == ReadingModel.Letter) == 1,
                         "No more reading or letters after opt-out.");
                 }
-                Console.WriteLine("Reading desk UI passed (autonomous model reflection, pace, silent chat delivery, personal notes, focus and sleep)."); return 0;
+                Console.WriteLine("Reading desk UI passed (frozen speech across rest, focus, tray, system sleep and restart, model silence and in-flight cancellation)."); return 0;
             }
             catch (Exception e) { Console.Error.WriteLine(e); return 1; }
             finally

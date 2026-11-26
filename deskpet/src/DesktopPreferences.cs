@@ -17,6 +17,7 @@ namespace ZhihuPet
         public bool MuteLetters { get; set; }
         public bool AllowZhihuReading { get; set; }
         public int ReadingPace { get; set; }
+        public long? SpeechRemainingTicks { get; set; }
         public bool Topmost { get; set; }
         public DesktopPreferences() { Size = 1; Topmost = true; ReadingPace = 1; }
 
@@ -30,6 +31,8 @@ namespace ZhihuPet
                 if (result == null) return new DesktopPreferences();
                 if (result.Size != 0.80 && result.Size != 1.25) result.Size = 1;
                 if (result.ReadingPace < 0 || result.ReadingPace > 2) result.ReadingPace = 1;
+                if (result.SpeechRemainingTicks < 0 || result.SpeechRemainingTicks > TimeSpan.FromHours(2).Ticks)
+                    result.SpeechRemainingTicks = null;
                 return result;
             }
             catch (IOException) { return new DesktopPreferences(); }

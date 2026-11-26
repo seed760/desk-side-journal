@@ -23,6 +23,8 @@ namespace ZhihuPet
         readonly Stopwatch knowledgeTime = Stopwatch.StartNew();
         readonly CancellationTokenSource knowledgeLifetime = new CancellationTokenSource();
         TimeSpan nextIdleCard, nextRead, nextSpeech, lastSpeechTick;
+        TimeSpan nextSpeechCheckpoint;
+        static readonly TimeSpan SpeechCheckpointInterval = TimeSpan.FromSeconds(30);
         CancellationTokenSource awakeSession;
         HwndSource powerMessages;
         Button originalLink;
@@ -111,32 +113,54 @@ namespace ZhihuPet
 
         void UpdateSpeakingAvailability()
         {
+            var now = knowledgeTime.Elapsed;
+            // If Windows missed the suspend broadcast, the long dispatcher gap cannot count as awake time.
+            if (awakeSession != null && now - lastSpeechTick > TimeSpan.FromMinutes(2)) EndAwakeSession(lastSpeechTick);
             bool awake = !cleaned && !systemSuspended && IsLoaded && IsVisible && !prefs.Sleeping && !panel.FocusSessionRunning;
             if (awake == (awakeSession != null)) return;
             if (awake)
             {
                 awakeSession = new CancellationTokenSource();
-                lastSpeechTick = knowledgeTime.Elapsed;
-                nextSpeech = AfterMinutes(20,120);
+                lastSpeechTick = now;
+                if (prefs.SpeechRemainingTicks.HasValue)
+                {
+                    nextSpeech = now.Add(TimeSpan.FromTicks(prefs.SpeechRemainingTicks.Value));
+                    nextSpeechCheckpoint = now.Add(SpeechCheckpointInterval);
+                }
+                else ScheduleNextSpeech(now);
             }
-            else EndAwakeSession();
+            else EndAwakeSession(now);
         }
 
-        void EndAwakeSession()
+        void EndAwakeSession(TimeSpan at)
         {
             var old = awakeSession;
             awakeSession = null;
+            SaveSpeechProgress(at);
             nextSpeech = TimeSpan.MaxValue;
             old.Cancel(); old.Dispose();
         }
 
+        void ScheduleNextSpeech(TimeSpan now)
+        {
+            nextSpeech = now.Add(TimeSpan.FromSeconds(random.Next(20 * 60, 120 * 60 + 1)));
+            SaveSpeechProgress(now);
+        }
+
+        void SaveSpeechProgress(TimeSpan now)
+        {
+            // MaxValue guards an in-flight opportunity. It is already due if the session is interrupted.
+            prefs.SpeechRemainingTicks = nextSpeech == TimeSpan.MaxValue ? 0 : Math.Max(0L, (nextSpeech - now).Ticks);
+            nextSpeechCheckpoint = now.Add(SpeechCheckpointInterval);
+            Persist();
+        }
+
         void RefreshSpeechClock()
         {
-            // The Dispatcher stops ticking during system sleep. A model reply can be the first callback on resume.
-            var now = knowledgeTime.Elapsed;
-            if (awakeSession != null && now - lastSpeechTick > TimeSpan.FromMinutes(2)) EndAwakeSession();
             UpdateSpeakingAvailability();
-            lastSpeechTick = now;
+            lastSpeechTick = knowledgeTime.Elapsed;
+            if (awakeSession != null && nextSpeech != TimeSpan.MaxValue && lastSpeechTick >= nextSpeechCheckpoint)
+                SaveSpeechProgress(lastSpeechTick);
         }
 
         bool CanFinishSpeech(CancellationToken token)
@@ -210,6 +234,7 @@ namespace ZhihuPet
                 RefreshSpeechClock();
                 if (session != awakeSession || knowledgeTime.Elapsed < nextSpeech) return;
                 nextSpeech = TimeSpan.MaxValue;
+                SaveSpeechProgress(knowledgeTime.Elapsed);
                 try
                 {
                     bool fact = CanOfferKnowledge();
@@ -227,7 +252,11 @@ namespace ZhihuPet
                         }
                     }
                 }
-                finally { if (session == awakeSession) nextSpeech = AfterMinutes(20,120); }
+                finally
+                {
+                    RefreshSpeechClock();
+                    if (session == awakeSession) ScheduleNextSpeech(knowledgeTime.Elapsed);
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("桌宠自主阅读暂停：" + ex.GetType().Name); }
