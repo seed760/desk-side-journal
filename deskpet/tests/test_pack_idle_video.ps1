@@ -31,6 +31,15 @@ try {
     $poster = Join-Path $fixture 'poster.png'
     $arguments = @{ Output = $pack; Poster = $poster; Width = 32; Ffmpeg = $Ffmpeg; Ffprobe = $Ffprobe }
     & $packer -Source $transparent @arguments | Out-Null
+    $mov = Join-Path $fixture 'pet.mov'
+    & $Ffmpeg -hide_banner -nostdin -v error -loop 1 -framerate 24 -i (Join-Path $fixture 'transparent.png') -frames:v 2 -c:v qtrle -pix_fmt argb $mov
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the transparent MOV fixture.' }
+    & $packer -Source $mov @arguments | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($pack)
+    try {
+        if ($archive.Entries.Count -ne 3 -or !$archive.GetEntry('f001.wdp')) { throw 'Expected both MOV frames.' }
+    } finally { $archive.Dispose() }
     $packHash = (Get-FileHash -LiteralPath $pack).Hash
     $posterHash = (Get-FileHash -LiteralPath $poster).Hash
     try {

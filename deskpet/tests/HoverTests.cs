@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -86,7 +86,7 @@ namespace ZhihuPet
                 Check(DesktopPreferences.Load(data).Sleeping && AutomationProperties.GetName(sleep).StartsWith("叫醒"),
                     "Sleep updates state and wake action");
                 pet.GreetKanshan();
-                Check(figure.Source == Art.Figure && heart.Opacity == 0, "Sleep cancels and blocks greetings");
+                Check(panel.DesktopPrefs.Sleeping && heart.Opacity == 0, "Sleep cancels and blocks greetings");
                 sleep.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(!DesktopPreferences.Load(data).Sleeping, "Wake via same button");
                 dock.Visibility = Visibility.Visible;

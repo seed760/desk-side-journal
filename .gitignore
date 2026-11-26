@@ -16,6 +16,7 @@ Desktop.ini
 
 # Local credentials and runtime data, if copied into the workspace
 /data/
+motion-preview-data/
 .env
 .env.*
 !.env.example

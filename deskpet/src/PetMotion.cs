@@ -1,5 +1,8 @@
 using System;
-using System.Threading.Tasks;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -13,55 +16,184 @@ namespace ZhihuPet
         private readonly RotateTransform greetingTilt = new RotateTransform();
         private readonly TranslateTransform heartRise = new TranslateTransform();
         private readonly Path kanshanHeart = new Path();
-        private bool requestedIdleFrames, idlePlaying;
-        private ObjectAnimationUsingKeyFrames idleLoop;
+        private readonly DispatcherTimer motionClock = new DispatcherTimer(DispatcherPriority.Render);
+        private readonly HashSet<PetAction> failedMotions = new HashSet<PetAction>();
+        private readonly Stopwatch playbackTime = new Stopwatch();
+        private TimeSpan nextFrameTime;
+        private MotionPlayer player;
+        private PetAction selectedAction = PetAction.Automatic, currentAction = PetAction.Idle1;
+        private bool motionVisible, lastFrameShown, heldPose;
+        private Func<PetAction, IdleMotion> openMotion = IdleMotion.Open;
 
-        // The first paint and all tools can work from the still while WIC decodes
-        // the embedded, silent frames. Only frozen WPF objects cross threads.
-        private async void LoadIdleFrames()
+        internal PetAction CurrentAction { get { return currentAction; } }
+        internal bool HoldingPose { get { return heldPose; } }
+        internal bool MotionActive { get { return player != null && motionClock.IsEnabled; } }
+
+        private void InitializeMotion(Func<PetAction, IdleMotion> source)
         {
-            requestedIdleFrames = true;
-            var frames = await Task.Run(() => IdleMotion.Load()).ConfigureAwait(false);
-            if (frames == null || Dispatcher.HasShutdownStarted) return;
-            try
+            if (source != null) openMotion = source;
+            motionClock.Tick += delegate { AdvanceMotion(); };
+        }
+
+        internal MenuItem BuildMotionMenu()
+        {
+            var group = new MenuItem { Header = "动作试播", FontFamily = Paper.Face };
+            var actions = new[] { PetAction.Automatic, PetAction.Idle1, PetAction.Idle2, PetAction.Spin, PetAction.Phone, PetAction.Sleep };
+            var names = new[] { "自动待机", "待机一", "待机二", "转圈", "玩手机", "睡觉" };
+            for (int i = 0; i < actions.Length; i++)
             {
-                await Dispatcher.InvokeAsync(delegate {
-                    if (cleaned) return;
-                    idleLoop = frames;
-                    RefreshFigureMotion();
-                });
+                var choice = actions[i];
+                Add(group, names[i], delegate { SelectAction(choice); }, choice == (prefs.Sleeping ? PetAction.Sleep : selectedAction));
             }
-            catch (TaskCanceledException) { /* The window dispatcher shut down during decoding. */ }
+            return group;
+        }
+
+        private void SelectAction(PetAction action)
+        {
+            if (cleaned) return;
+            if (action == PetAction.Sleep)
+            {
+                if (!prefs.Sleeping) ToggleSleep();
+                else StartMotion(PetAction.Sleep, false);
+                return;
+            }
+            if (prefs.Sleeping) ToggleSleep();
+            selectedAction = action;
+            StartMotion(action == PetAction.Automatic ? FirstIdle() : action, false);
+        }
+
+        private PetAction FirstIdle()
+        {
+            return failedMotions.Contains(PetAction.Idle1) && !failedMotions.Contains(PetAction.Idle2) ?
+                PetAction.Idle2 : PetAction.Idle1;
+        }
+
+        private void StartMotion(PetAction action, bool lastOnly)
+        {
+            StopDecoder();
+            heldPose = false;
+            currentAction = action;
+            if (!IsVisible || cleaned) return;
+            player = new MotionPlayer(action, lastOnly, openMotion);
+            motionClock.Interval = TimeSpan.FromMilliseconds(8);
+            motionClock.Start();
+        }
+
+        private void StopDecoder()
+        {
+            motionClock.Stop();
+            if (player != null) { player.Dispose(); player = null; }
+            lastFrameShown = false;
+            playbackTime.Reset();
+            nextFrameTime = TimeSpan.Zero;
+        }
+
+        private void ShowMotionFrame(BitmapSource image)
+        {
+            // Same feet line and DIP-per-pixel scale on both the cropped and full-width canvases.
+            figure.Width = figure.Height * image.PixelWidth / image.PixelHeight;
+            figure.Source = image;
+        }
+
+        private void AdvanceMotion()
+        {
+            if (player == null) return;
+            if (playbackTime.Elapsed < nextFrameTime)
+            {
+                ScheduleNextFrame();
+                return;
+            }
+            if (lastFrameShown)
+            {
+                if (currentAction == PetAction.Phone || currentAction == PetAction.Sleep)
+                {
+                    heldPose = true;
+                    StopDecoder();
+                    return;
+                }
+                if (currentAction == PetAction.Spin) selectedAction = PetAction.Automatic;
+                var next = selectedAction;
+                if (next == PetAction.Automatic)
+                {
+                    next = currentAction == PetAction.Idle1 ? PetAction.Idle2 : PetAction.Idle1;
+                    if (failedMotions.Contains(next)) next = FirstIdle();
+                }
+                StartMotion(next, false);
+                return;
+            }
+            MotionPlayer.Sample sample;
+            if (!player.TryTake(out sample))
+            {
+                if (player.Finished && player.Error != null)
+                {
+                    failedMotions.Add(currentAction);
+                    StopDecoder();
+                    if (!prefs.Sleeping &&
+                        !(failedMotions.Contains(PetAction.Idle1) && failedMotions.Contains(PetAction.Idle2)))
+                    {
+                        selectedAction = PetAction.Automatic;
+                        StartMotion(FirstIdle(), false);
+                    }
+                    else ShowMotionFrame(Art.Figure);
+                }
+                else motionClock.Interval = TimeSpan.FromMilliseconds(8);
+                return;
+            }
+            ShowMotionFrame(sample.Bitmap);
+            if (!playbackTime.IsRunning) playbackTime.Start();
+            lastFrameShown = sample.Index == sample.Count - 1;
+            // WPF can dispatch late. Keep deadlines on the clip's timeline so small
+            // delays do not compound across hundreds of frames.
+            nextFrameTime += sample.Interval;
+            if (nextFrameTime < playbackTime.Elapsed - sample.Interval)
+                nextFrameTime = playbackTime.Elapsed + sample.Interval;
+            ScheduleNextFrame();
+        }
+
+        private void ScheduleNextFrame()
+        {
+            var remaining = nextFrameTime - playbackTime.Elapsed;
+            motionClock.Interval = TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(remaining.TotalMilliseconds)));
         }
 
         private void RefreshFigureMotion()
         {
             bool visible = IsVisible && !cleaned;
-            bool awake = visible && !prefs.Sleeping;
-            bool play = awake && idleLoop != null;
-            if (play != idlePlaying)
-            {
-                figure.BeginAnimation(Image.SourceProperty, play ? idleLoop : null);
-                idlePlaying = play;
-            }
-            if (!awake)
+            if (!visible || prefs.Sleeping)
             {
                 greetingTilt.BeginAnimation(RotateTransform.AngleProperty, null);
                 kanshanHeart.BeginAnimation(OpacityProperty, null);
                 heartRise.BeginAnimation(TranslateTransform.YProperty, null);
             }
             figure.Opacity = prefs.Sleeping ? .83 : 1;
-            if (visible && prefs.Sleeping)
+            if (!visible)
             {
-                var breath = new DoubleAnimation(1, .978, TimeSpan.FromSeconds(2.3)) {
-                    AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever,
-                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
-                };
-                stretch.BeginAnimation(ScaleTransform.ScaleYProperty, breath);
+                // A hidden seated pet returns directly to its resting pose when recalled.
+                heldPose = prefs.Sleeping || selectedAction == PetAction.Phone;
+                if (selectedAction == PetAction.Spin) selectedAction = PetAction.Automatic;
+                motionVisible = false;
+                StopDecoder();
+                ShowMotionFrame(Art.Figure);
+                return;
             }
-            else stretch.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            if (awake && !requestedIdleFrames) LoadIdleFrames();
+            if (motionVisible) return;
+            motionVisible = true;
+            var action = prefs.Sleeping ? PetAction.Sleep :
+                selectedAction == PetAction.Automatic ? FirstIdle() : selectedAction;
+            StartMotion(action, heldPose || (prefs.Sleeping && !shownAwake));
+            if (!prefs.Sleeping) shownAwake = true;
         }
+
+        private bool shownAwake;
+
+        private void SleepStateChanged()
+        {
+            motionVisible = false;
+            heldPose = false;
+            selectedAction = PetAction.Automatic;
+            RefreshFigureMotion();
+        }
+
 
         internal static bool HitsKanshan(Point point, Size size)
         {

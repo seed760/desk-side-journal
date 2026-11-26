@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -47,12 +47,12 @@ namespace ZhihuPet
         static readonly string[] ShortNames = { "聊天", "待办", "专注", "下棋", "天气", "休息", "收起" };
 
         internal PetWindow(DeskPanel toolPanel, string dataDirectory, DesktopTray.ShellOperation shell = null,
-            Func<IntPtr, bool> locateTray = null)
+            Func<IntPtr, bool> locateTray = null, Func<PetAction, IdleMotion> motionSource = null)
         {
             panel = toolPanel;
             dataDir = dataDirectory;
             prefs = panel.DesktopPrefs;
-            Title = "知乎娘 · 桌面伙伴";
+            Title = "知乎娘 · 动作测试版 · 右键试播";
             Icon = Art.Portrait;
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
@@ -62,11 +62,12 @@ namespace ZhihuPet
             ShowInTaskbar = false;
             ShowActivated = false;
             WindowStartupLocation = WindowStartupLocation.Manual;
-            scene.Width = 268;
+            scene.Width = 280;
             scene.Height = 358;
             SizePet();
             Content = new Viewbox { Child = scene, Stretch = Stretch.Uniform };
             BuildScene();
+            InitializeMotion(motionSource);
             InitializeKnowledge();
             RestorePosition();
             BuildTray(shell, locateTray);
@@ -116,7 +117,7 @@ namespace ZhihuPet
             {
                 ReanchorTools();
                 RefreshFigureMotion();
-                ShowBubble(prefs.Sleeping ? "我再眯一会儿。点我就醒。" : "我在这儿。点我聊天，右键还有别的玩法。", 7);
+                ShowBubble(prefs.Sleeping ? "动作测试版 · 右键试播。点我就醒。" : "动作测试版 · 右键试播", 7);
             };
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
             {
@@ -368,6 +369,7 @@ namespace ZhihuPet
             var menu = new ContextMenu { PlacementTarget = this, Placement = PlacementMode.MousePoint, FontSize = 14,
                 FontFamily = Paper.Face, Background = Paper.White, Foreground = Paper.Ink, BorderBrush = Paper.Line };
             menu.Closed += delegate { menuOpen = false; if (stacking != null) stacking.QueueRefresh(); };
+            menu.Items.Add(BuildMotionMenu());
             Add(menu, "打开桌边手记", delegate { OpenPage("journal"); });
             Add(menu, "聊聊", delegate { OpenPage("chat"); }, null, "L");
             Add(menu, "学习待办", delegate { OpenPage("agenda"); }, null, "D");
@@ -425,7 +427,7 @@ namespace ZhihuPet
             sleepButton.Tag = sleepLabel.Text;
             AutomationProperties.SetName(sleepButton, sleepLabel.Text + "，快捷键 Z");
             PaintKeyHints();
-            RefreshFigureMotion();
+            SleepStateChanged();
             ShowBubble(prefs.Sleeping ? "好，我和看山眯一会儿。" : "我醒啦。刚才聊到哪了？", 5);
             Persist();
         }
@@ -478,7 +480,9 @@ namespace ZhihuPet
             else if (prefs.Sleeping) ToggleSleep();
             else
             {
-                if (HitsKanshan(onFigure, figure.RenderSize))
+                double restingWidth = figure.Height * Art.Figure.PixelWidth / Art.Figure.PixelHeight;
+                var restingPoint = new Point(onFigure.X - (figure.ActualWidth - restingWidth) / 2, onFigure.Y);
+                if (HitsKanshan(restingPoint, new Size(restingWidth, figure.Height)))
                 {
                     GreetKanshan();
                     RequestKnowledge(true);
@@ -514,7 +518,8 @@ namespace ZhihuPet
             double scale = prefs.Size;
             double pixel = figure.Height * scale / Art.Figure.PixelHeight;
             var ink = PetPlacement.ArtworkPixels;
-            return new Rect((scene.Width - figure.Width) * scale / 2 + ink.X * pixel,
+            double restingWidth = figure.Height * Art.Figure.PixelWidth / Art.Figure.PixelHeight;
+            return new Rect((scene.Width - restingWidth) * scale / 2 + ink.X * pixel,
                 (scene.Height - figure.Margin.Bottom - figure.Height) * scale + ink.Y * pixel,
                 ink.Width * pixel, ink.Height * pixel);
         }
@@ -534,9 +539,8 @@ namespace ZhihuPet
         void RestorePosition()
         {
             var area = SystemParameters.WorkArea;
-            Left = area.Right - Width - 14; Top = area.Bottom - Height - 8;
-            if (!prefs.Left.HasValue || !prefs.Top.HasValue) return;
-            var point = new Point(prefs.Left.Value, prefs.Top.Value);
+            Left = Math.Max(area.Left, area.Right - 2 * Width - 14); Top = area.Bottom - Height - 8;
+            var point = new Point(prefs.Left ?? Left, prefs.Top ?? Top);
             if (Double.IsNaN(point.X) || Double.IsNaN(point.Y) || Double.IsInfinity(point.X) || Double.IsInfinity(point.Y)) return;
             // The monitor DPI transform is available once the native window exists. Re-clamp if a display was removed.
             SourceInitialized += delegate
@@ -560,7 +564,7 @@ namespace ZhihuPet
                 velocity.X *= .77; velocity.Y *= .77;
                 if (Math.Abs(velocity.X) + Math.Abs(velocity.Y) <= 1) Persist();
             }
-            else if (prefs.Roam && !prefs.Sleeping && !IsMouseOver && !panel.IsVisible && !panel.IsMiniChatVisible &&
+            else if (prefs.Roam && currentAction != PetAction.Phone && !prefs.Sleeping && !IsMouseOver && !panel.IsVisible && !panel.IsMiniChatVisible &&
                 !panel.IsPocketVisible && (weather == null || !weather.IsVisible) &&
                 activity != "focus" && DateTime.UtcNow >= nextRoam)
             {

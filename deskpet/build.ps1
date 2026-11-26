@@ -1,6 +1,13 @@
 param([switch]$Test, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
+function Copy-Motions([string]$source, [string]$target) {
+    $directory = Join-Path $target 'motions'
+    $null = New-Item -ItemType Directory -Path $directory -Force
+    foreach ($name in @('idle2.zip','sleep.zip','phone.zip','spin.zip')) {
+        Copy-Item -LiteralPath (Join-Path $source $name) -Destination $directory -Force
+    }
+}
 function Copy-WebViewSdk([string]$target) {
     $sdk = Join-Path $project 'vendor\webview2'
     foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll','runtimes')) {
@@ -58,6 +65,7 @@ if ($Release) {
         $fontLicense = Join-Path $package 'ChillRound-LICENSE.txt'
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\chillround\LICENSE.txt') -Destination $fontLicense
         Copy-WebViewSdk $package
+        Copy-Motions (Join-Path (Split-Path $built) 'motions') $package
         $hashes = Get-ChildItem -LiteralPath $package -File -Recurse | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + '  ' + $_.FullName.Substring($package.Length + 1).Replace('\','/')
         }
@@ -78,6 +86,7 @@ $outDir = Join-Path $project ('dist\v' + $version)
 $null = New-Item -ItemType Directory -Force -Path $outDir
 $argsBase = @('/nologo','/langversion:5','/utf8output','/codepage:65001','/optimize+','/platform:anycpu')
 Copy-WebViewSdk $outDir
+Copy-Motions (Join-Path $project 'art\motions') $outDir
 foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll')) {
     $argsBase += '/reference:' + (Join-Path $outDir $name)
 }
@@ -119,6 +128,7 @@ if ($Test) {
     $null = New-Item -ItemType Directory -Path $testDir
     try {
         Copy-WebViewSdk $testDir
+        Copy-Motions (Join-Path $outDir 'motions') $testDir
         foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
             $testExe = Join-Path $testDir ($suite.BaseName + '.exe')
             $raw = [IO.File]::ReadAllText($suite.FullName)

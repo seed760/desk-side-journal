@@ -3,83 +3,97 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 
 namespace ZhihuPet
 {
-    internal static class IdleMotion
+    internal enum PetAction { Automatic, Idle1, Idle2, Spin, Phone, Sleep }
+
+    internal sealed class IdleMotion : IDisposable
     {
         internal const string Resource = "pet.idle.clip";
+        readonly ZipArchive pack;
+        readonly int width, height;
+        internal readonly int Count, RateNumerator, RateDenominator;
+        internal TimeSpan Interval { get { return TimeSpan.FromTicks(TimeSpan.TicksPerSecond * (long)RateDenominator / RateNumerator); } }
 
-        internal static ObjectAnimationUsingKeyFrames Load()
+        IdleMotion(ZipArchive archive, int width, int height, int[] metadata)
         {
+            pack = archive; this.width = width; this.height = height;
+            Count = metadata[0]; RateNumerator = metadata[1]; RateDenominator = metadata[2];
+        }
+
+        internal static IdleMotion Open(PetAction action)
+        {
+            if (action == PetAction.Idle1) return Read(Art.Open(Resource), 360, 384);
+            string name;
+            switch (action) {
+                case PetAction.Idle2: name = "idle2"; break;
+                case PetAction.Spin: name = "spin"; break;
+                case PetAction.Phone: name = "phone"; break;
+                case PetAction.Sleep: name = "sleep"; break;
+                default: throw new ArgumentOutOfRangeException("action");
+            }
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "motions", name + ".zip");
+            return Read(File.OpenRead(path), 416, 384);
+        }
+
+        // Takes ownership of source; validation reads only the directory and the timing manifest.
+        internal static IdleMotion Read(Stream source, int width, int height)
+        {
+            ZipArchive archive = null;
             try
             {
-                using (var stream = Art.Open(Resource))
-                    return Decode(stream, Art.Figure.PixelWidth, Art.Figure.PixelHeight);
+                archive = new ZipArchive(source, ZipArchiveMode.Read);
+                var entry = archive.GetEntry("clip.txt");
+                if (entry == null || entry.Length > 64) throw new InvalidDataException("缺少动作时间表。");
+                string[] fields;
+                using (var reader = new StreamReader(entry.Open()))
+                    fields = reader.ReadToEnd().Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+                var values = new int[3];
+                if (fields.Length != values.Length) throw new InvalidDataException("动作时间表格式有误。");
+                for (int i = 0; i < fields.Length; i++)
+                    if (!Int32.TryParse(fields[i], NumberStyles.None, CultureInfo.InvariantCulture, out values[i]) || values[i] < 1)
+                        throw new InvalidDataException("动作帧数或帧率有误。");
+                if (values[0] < 2 || values[0] != archive.Entries.Count - 1 || (double)values[1] / values[2] > 120)
+                    throw new InvalidDataException("动作的帧数与时间表不相符。");
+                return new IdleMotion(archive, width, height, values);
             }
-            catch (InvalidDataException) { return null; }
-            catch (IOException) { return null; }
-        }
-
-        internal static ObjectAnimationUsingKeyFrames Decode(Stream stream, int width, int height)
-        {
-            try
+            catch
             {
-                using (var pack = new ZipArchive(stream, ZipArchiveMode.Read, true))
-                {
-                    var metadata = pack.GetEntry("clip.txt");
-                    if (metadata == null || metadata.Length > 64) return null;
-                    string[] fields;
-                    using (var reader = new StreamReader(metadata.Open()))
-                        fields = reader.ReadToEnd().Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-                    int count, rateNumerator, rateDenominator;
-                    if (fields.Length != 3 ||
-                        !Int32.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out count) ||
-                        !Int32.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out rateNumerator) ||
-                        !Int32.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out rateDenominator) ||
-                        count < 2 || count != pack.Entries.Count - 1 || rateNumerator < 1 || rateDenominator < 1 ||
-                        (double)rateNumerator / rateDenominator > 120) return null;
-
-                    var animation = new ObjectAnimationUsingKeyFrames { RepeatBehavior = RepeatBehavior.Forever };
-                    long ticksPerFrame = TimeSpan.TicksPerSecond * (long)rateDenominator;
-                    for (int i = 0; i < count; i++)
-                    {
-                        var entry = pack.GetEntry("f" + i.ToString("D3", CultureInfo.InvariantCulture) + ".wdp");
-                        if (entry == null || entry.Length <= 0 || entry.Length > 4L * width * height) return null;
-                        // WIC needs a seekable stream. OnLoad materializes the frame before we close it.
-                        using (var input = entry.Open())
-                        using (var frameFile = new MemoryStream((int)entry.Length))
-                        {
-                            input.CopyTo(frameFile);
-                            frameFile.Position = 0;
-                            var decoder = new WmpBitmapDecoder(frameFile, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-                            if (decoder.Frames.Count != 1) return null;
-                            var frame = decoder.Frames[0];
-                            if (frame.PixelWidth != width || frame.PixelHeight != height || frame.Format.Masks.Count != 4)
-                                return null;
-                            frame.Freeze();
-                            animation.KeyFrames.Add(new DiscreteObjectKeyFrame(frame, FrameTime(i, ticksPerFrame, rateNumerator)));
-                        }
-                    }
-                    animation.Duration = FrameTime(count, ticksPerFrame, rateNumerator);
-                    Timeline.SetDesiredFrameRate(animation, (int)Math.Ceiling((double)rateNumerator / rateDenominator));
-                    animation.Freeze();
-                    return animation;
-                }
+                if (archive != null) archive.Dispose(); else source.Dispose();
+                throw;
             }
-            catch (InvalidDataException) { return null; }
-            catch (IOException) { return null; }
-            catch (FormatException) { return null; }
-            catch (NotSupportedException) { return null; }
-            catch (OverflowException) { return null; }
-            catch (COMException) { return null; }
         }
 
-        private static TimeSpan FrameTime(int frame, long ticksPerFrame, int rateNumerator)
+        internal BitmapSource Frame(int index)
         {
-            return TimeSpan.FromTicks(checked(frame * ticksPerFrame) / rateNumerator);
+            if (index < 0 || index >= Count) throw new ArgumentOutOfRangeException("index");
+            var entry = pack.GetEntry("f" + index.ToString("D3", CultureInfo.InvariantCulture) + ".wdp");
+            if (entry == null || entry.Length < 1 || entry.Length > 4L * width * height)
+                throw new InvalidDataException("动作帧缺失或大小异常。");
+            // WIC needs a seekable stream. OnLoad and Freeze allow its frame to cross threads.
+            using (var input = entry.Open())
+            using (var file = new MemoryStream((int)entry.Length))
+            {
+                input.CopyTo(file);
+                file.Position = 0;
+                var decoder = new WmpBitmapDecoder(file, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                if (decoder.Frames.Count != 1) throw new InvalidDataException("动作帧格式错误。");
+                var frame = decoder.Frames[0];
+                if (frame.PixelWidth != width || frame.PixelHeight != height || frame.Format.Masks.Count != 4)
+                    throw new InvalidDataException("动作画布尺寸或透明通道异常。");
+                frame.Freeze();
+                return frame;
+            }
         }
+
+        internal static bool IsMediaError(Exception ex)
+        {
+            return ex is IOException || ex is InvalidDataException || ex is FormatException ||
+                ex is NotSupportedException || ex is COMException || ex is UnauthorizedAccessException ||
+                ex is ArgumentException || ex is OverflowException || ex is InvalidOperationException;
+        }
+        public void Dispose() { pack.Dispose(); }
     }
 }

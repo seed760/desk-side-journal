@@ -21,9 +21,9 @@ if (($sourcePath -eq $outputPath) -or ($sourcePath -eq $posterPath) -or
 $metadata = & $Ffprobe -v error -select_streams 'v:0' -show_entries 'stream=codec_name,width,height,avg_frame_rate,r_frame_rate' -of json $sourcePath
 if ($LASTEXITCODE -ne 0) { throw 'Could not read source video information.' }
 $video = ($metadata | ConvertFrom-Json).streams[0]
-if ($video.codec_name -cne 'vp9' -or $video.avg_frame_rate -cne $video.r_frame_rate -or
+if ($video.codec_name -cnotin @('vp9','qtrle') -or $video.avg_frame_rate -cne $video.r_frame_rate -or
     $video.avg_frame_rate -cnotmatch '^[1-9][0-9]*/[1-9][0-9]*$') {
-    throw 'Expected a constant-rate VP9 WebM with alpha.'
+    throw 'Expected a constant-rate VP9 WebM or QuickTime Animation MOV with alpha.'
 }
 $filters = @('format=rgba')
 $cropWidth = $video.width
@@ -62,8 +62,11 @@ function Assert-TransparentFrame($Frame) {
 }
 
 try {
-    & $Ffmpeg -hide_banner -nostdin -v error -c:v libvpx-vp9 -i $sourcePath -map '0:v:0' -an -vf ($filters -join ',') -fps_mode passthrough -start_number 0 (Join-Path $scratch 'f%03d.png')
-    if ($LASTEXITCODE -ne 0) { throw 'Could not decode the source VP9 alpha frames.' }
+    # FFmpeg's native VP9 decoder discards WebM alpha. MOV uses its own decoder.
+    $decoder = @()
+    if ($video.codec_name -ceq 'vp9') { $decoder = @('-c:v','libvpx-vp9') }
+    & $Ffmpeg -hide_banner -nostdin -v error @decoder -i $sourcePath -map '0:v:0' -an -vf ($filters -join ',') -fps_mode passthrough -start_number 0 (Join-Path $scratch 'f%03d.png')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not decode the source animation frames.' }
     $frames = @(Get-ChildItem -LiteralPath $scratch -Filter 'f*.png' -File)
     if ($frames.Count -lt 2) { throw 'Expected at least two source frames.' }
     $file = [IO.File]::Create($packPath)

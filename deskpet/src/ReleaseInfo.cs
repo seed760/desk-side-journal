@@ -1,10 +1,10 @@
 using System.Reflection;
 
-[assembly: AssemblyTitle("知乎娘 · 桌面伙伴")]
+[assembly: AssemblyTitle("知乎娘 · 动作测试版")]
 [assembly: AssemblyProduct("知乎娘桌宠")]
 [assembly: AssemblyVersion(ZhihuPet.ReleaseInfo.Version)]
 [assembly: AssemblyFileVersion(ZhihuPet.ReleaseInfo.Version + ".0")]
-[assembly: AssemblyInformationalVersion(ZhihuPet.ReleaseInfo.Version)]
+[assembly: AssemblyInformationalVersion(ZhihuPet.ReleaseInfo.Version + "-motion-preview.1")]
 
 namespace ZhihuPet
 {
