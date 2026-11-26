@@ -15,6 +15,7 @@ namespace ZhihuPet
         {
             public bool? Location { get; set; }
             public bool? Microphone { get; set; }
+            public bool PreferSystemTyping { get; set; }
         }
         private static readonly object FileGate = new object();
         private readonly string file;
@@ -46,10 +47,25 @@ namespace ZhihuPet
 
         internal void Set(DeviceFeature feature, bool? value)
         {
+            Save(choices => {
+                if (feature == DeviceFeature.Location) choices.Location = value; else choices.Microphone = value;
+            });
+            var notify = Changed;
+            if (notify != null) notify(feature);
+        }
+
+        internal bool PreferSystemTyping
+        {
+            get { lock (FileGate) return Load().PreferSystemTyping; }
+            set { Save(choices => choices.PreferSystemTyping = value); }
+        }
+
+        private void Save(Action<Choices> change)
+        {
             lock (FileGate)
             {
                 var choices = Load();
-                if (feature == DeviceFeature.Location) choices.Location = value; else choices.Microphone = value;
+                change(choices);
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
                 string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
@@ -59,8 +75,6 @@ namespace ZhihuPet
                 }
                 finally { if (File.Exists(tmp)) File.Delete(tmp); }
             }
-            var notify = Changed;
-            if (notify != null) notify(feature);
         }
 
         internal bool? Request(Window owner, DeviceFeature feature)
@@ -72,7 +86,7 @@ namespace ZhihuPet
             return decision;
         }
 
-        private static bool? ShowQuestion(Window owner, DeviceFeature feature)
+        private bool? ShowQuestion(Window owner, DeviceFeature feature)
         {
             bool location = feature == DeviceFeature.Location;
             var dialog = new Window { Title = location ? "天气定位" : "语音输入", Width = 310,
@@ -83,14 +97,24 @@ namespace ZhihuPet
             var body = new StackPanel { Margin = new Thickness(17,14,17,15) };
             body.Children.Add(Paper.Text(location ? "想看你附近的天气吗？" : "允许用麦克风听写吗？", 19, Paper.Ink, true));
             var info = Paper.Text(location ? "允许后优先使用 Windows 大致位置。定位关闭或无结果时，用 IP 向 ipwho.is 估算城市，再向 Open-Meteo 查询天气。"
-                : "点话筒时才开始听写。声音由 Windows 在本机识别，文字先放进输入框，由你决定是否发送。", 13, Paper.Soft);
+                : "点话筒才开始听写，默认使用本机中文识别。也可自行切换至微软在线语音键入。文字先放进输入框，由你决定是否发送。", 13, Paper.Soft);
             info.Margin = new Thickness(0,8,0,12); body.Children.Add(info);
             bool? result = null;
-            var yes = Paper.Button(location ? "允许定位" : "允许听写", delegate { result = true; dialog.Close(); }, true);
+            bool online = false;
+            var yes = Paper.Button(location ? "允许定位" : "本机听写", delegate { result = true; dialog.Close(); }, true);
             var no = Paper.Button(location ? "手动选城" : "继续打字", delegate { result = false; dialog.Close(); });
             no.IsCancel = true;
-            body.Children.Add(Paper.Buttons(yes, no));
-            dialog.Content = body; dialog.ShowDialog(); return result;
+            if (location) body.Children.Add(Paper.Buttons(yes, no));
+            else {
+                var system = Paper.Button("系统听写（微软在线）", delegate { result = true; online = true; dialog.Close(); });
+                var choices = new WrapPanel();
+                foreach (var button in new[] { yes, system, no })
+                { button.Margin = new Thickness(0, 0, 6, 5); choices.Children.Add(button); }
+                body.Children.Add(choices);
+            }
+            dialog.Content = body; dialog.ShowDialog();
+            if (!location && result == true) PreferSystemTyping = online;
+            return result;
         }
     }
 }

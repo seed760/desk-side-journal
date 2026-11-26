@@ -19,7 +19,9 @@ namespace ZhihuPet
         private sealed class DictationFixture : IDictation
         {
             internal int Calls;
-            public void Start(Action<string> onText, Action<string> onFailure) { Calls++; onText("听写测试"); }
+            internal bool DeviceFails;
+            public void Start(Action<string> onText, Action<string> onFailure)
+            { Calls++; if (DeviceFails) onFailure(VoiceInput.NoMicrophone); else onText("听写测试"); }
             public void Stop() { }
             public void Dispose() { }
         }
@@ -53,8 +55,8 @@ namespace ZhihuPet
         private static void CheckTools(Window mini, DeskPanel panel)
         {
             var buttons = Find<Button>(mini).ToArray();
-            string[] names = { "语音输入", "查看完整对话", "连接与人设设置", "收起（Esc）", "发送" };
-            Check(buttons.Select(AutomationProperties.GetName).SequenceEqual(names), "Five actions in visual reading order");
+            string[] names = { "语音输入", "添加图片", "查看完整对话", "连接与人设设置", "收起（Esc）", "发送" };
+            Check(buttons.Select(AutomationProperties.GetName).SequenceEqual(names), "Chat actions in visual reading order");
             Check(buttons.All(b => b.Focusable && b.IsTabStop && b.ActualWidth >= 24 && b.ActualHeight >= 24 &&
                 Equals(b.ToolTip, AutomationProperties.GetName(b))), "Named, keyboard reachable targets");
             var icons = buttons.Select(b => ((Image)b.Content).Source).ToArray();
@@ -72,7 +74,7 @@ namespace ZhihuPet
             Check(((Image)buttons[0].Content).Source == icons[0], "Dictation ending restores the microphone");
         }
 
-        private static void CheckCancel(Window mini, CompanionService service)
+        private static void CheckCancel(Window mini, CompanionService service, DeskPanel panel, ChatImageAttachment picture)
         {
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
@@ -81,13 +83,14 @@ namespace ZhihuPet
                 int port = ((IPEndPoint)listener.LocalEndpoint).Port;
                 service.SaveProfile(null, "慢速本地测试", "http://127.0.0.1:" + port, "test", "", true);
                 Find<TextBox>(mini).Single().Text = "可取消的消息";
+                panel.SetDraftImage(picture); Layout(mini);
                 Click(mini, "发送");
                 var stop = Find<Button>(mini).Single(b => AutomationProperties.GetName(b) == "取消发送");
                 Check(((Image)stop.Content).Source == ChatTools.StopSend && stop.IsEnabled, "In-flight send becomes stop");
                 Click(mini, "取消发送");
                 var time = System.Diagnostics.Stopwatch.StartNew();
                 while (!Find<TextBox>(mini).Single().IsEnabled && time.ElapsedMilliseconds < 4000) Layout(mini);
-                Check(Find<TextBox>(mini).Single().Text == "可取消的消息" &&
+                Check(Find<TextBox>(mini).Single().Text == "可取消的消息" && Find<TextBlock>(mini).Any(t => t.Text == picture.FileName) &&
                     Find<Button>(mini).Any(b => AutomationProperties.GetName(b) == "发送" && ((Image)b.Content).Source == ChatTools.Send),
                     "Cancelling restores both the draft and send icon");
             }
@@ -172,6 +175,42 @@ namespace ZhihuPet
                 Click(mini, "语音输入"); Click(mini, "语音输入");
                 Check(microphonePrompts == 2 && dictation.Calls == 2 && Find<TextBox>(mini).Single().Text.Contains("听写测试"),
                     "After one grant, each tap dictates directly into the editable draft.");
+                dictation.DeviceFails = true;
+                string draftBeforeFailure = Find<TextBox>(mini).Single().Text;
+                Click(mini, "语音输入"); Layout(mini);
+                var help = Find<WrapPanel>(mini).Single(p => p.IsVisible && p.Children.OfType<TextBlock>().Any(
+                    t => t.Inlines.OfType<System.Windows.Documents.Hyperlink>().Any()));
+                var links = help.Children.OfType<TextBlock>().SelectMany(t => t.Inlines.OfType<System.Windows.Documents.Hyperlink>()).ToList();
+                var fallback = links.Single(h => h.Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.Text.Contains("微软在线")));
+                Check(links.Any(h => h.Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.Text == "麦克风权限")) &&
+                    Find<TextBox>(mini).Single().Text == draftBeforeFailure, "A device failure preserves the draft and offers working recovery links.");
+                const BindingFlags voiceField = BindingFlags.Instance | BindingFlags.NonPublic;
+                int launches = 0;
+                Func<IntPtr,bool> simulatedShortcut = hwnd => {
+                    Check(hwnd == new System.Windows.Interop.WindowInteropHelper(mini).Handle &&
+                        System.Windows.Input.Keyboard.FocusedElement == Find<TextBox>(mini).Single(),
+                        "The system shortcut is delivered only to the mini window with its draft focused.");
+                    return ++launches == 1;
+                };
+                typeof(DeskPanel).GetField("openVoiceTyping", voiceField).SetValue(panel, simulatedShortcut);
+                mini.Activate(); Layout(mini);
+                bool ownsKeyboard = mini.IsActive;
+                fallback.RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent)); Layout(mini);
+                if (ownsKeyboard) Check(launches == 1 && Find<TextBlock>(mini).Any(t => t.Text.Contains("已唤起")),
+                    "A foreground chat starts Windows voice typing.");
+                Click(mini, "语音输入"); Layout(mini);
+                Check(new DevicePermissions(temp).PreferSystemTyping && dictation.Calls == 3 &&
+                    Find<TextBlock>(mini).Any(t => t.IsVisible && t.Text.Contains("Win + H")) &&
+                    Find<TextBox>(mini).Single().Text == draftBeforeFailure && service.Transcript.Count == 0,
+                    "System typing stays selected, offers its manual shortcut, and never sends the draft.");
+                var finish = links.Single(h => h.Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.Text == "恢复回车发送"));
+                finish.RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent)); Layout(mini);
+                Check(typeof(DeskPanel).GetField("systemDictationEditor", voiceField).GetValue(panel) == null &&
+                    !help.IsVisible && Find<TextBox>(mini).Single().Text == draftBeforeFailure, "Finish restores Enter-to-send and retains the draft.");
+                var localVoice = Find<Button>(mini).Single(b => AutomationProperties.GetName(b) == "语音输入")
+                    .ContextMenu.Items.OfType<MenuItem>().Single(m => (string)m.Header == "使用本机中文听写");
+                dictation.DeviceFails = false; localVoice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); Layout(mini);
+                Check(!permissions.PreferSystemTyping && dictation.Calls == 4, "Local dictation can be restored without another consent prompt.");
                 Click(mini, "连接与人设设置");
                 Check(!mini.IsVisible && panel.IsVisible, "Settings button opens full panel");
                 panel.OpenMiniChat(area, toy);
@@ -180,7 +219,22 @@ namespace ZhihuPet
                 Check(!panel.IsMiniChatVisible, "Dismiss mini");
                 panel.OpenMiniChat(area, toy);
                 Check(panel.IsMiniChatVisible, "Reopen mini");
-                CheckCancel(mini, service);
+                string pngPath = Path.Combine(temp, "test-picture.png");
+                using (var bitmap = new System.Drawing.Bitmap(100, 60)) bitmap.Save(pngPath, System.Drawing.Imaging.ImageFormat.Png);
+                var picture = ChatImageAttachment.Load(pngPath);
+                Find<TextBox>(mini).Single().Text = ""; panel.SetDraftImage(picture); Layout(mini);
+                Check(Find<Button>(mini).Single(b => AutomationProperties.GetName(b) == "发送").IsEnabled &&
+                    Find<TextBlock>(mini).Any(t => t.Text == picture.FileName), "Image-only mini draft is previewed and sendable");
+                Click(mini, "发送");
+                Check(Find<TextBlock>(mini).Any(t => t.Text.Contains("密钥")) && Find<TextBlock>(mini).Any(t => t.Text == picture.FileName),
+                    "No-key error preserves the image");
+                Click(mini, "查看完整对话");
+                Check(Find<TextBlock>(panel).Any(t => t.Text == picture.FileName), "Full chat shares the pending attachment");
+                Click(panel, "移除图片");
+                panel.OpenMiniChat(area, toy); Layout(mini);
+                Check(!Find<Button>(mini).Any(b => AutomationProperties.GetName(b) == "移除图片") &&
+                    !Find<Button>(mini).Single(b => AutomationProperties.GetName(b) == "发送").IsEnabled, "Removing picture clears draft across surfaces");
+                CheckCancel(mini, service, panel, picture);
                 var edge = DeskPanel.MiniPosition(new Rect(-1200, 0, 1200, 768),
                     new Rect(-110, 702, 105, 66), 248, 150);
                 Check(edge.X <= -248 && edge.X >= -1200 && edge.Y + 150 <= 768, "Bottom/secondary monitor clamp");

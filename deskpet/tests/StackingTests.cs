@@ -3,10 +3,15 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Linq;
+using System.Collections.Generic;
+using System.Threading.Tasks;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Windows.Media;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -75,7 +80,10 @@ namespace ZhihuPet
 
         private static void Exercise(IntPtr external, string data)
         {
-            var service = new CompanionService("test persona", data);
+            var account = new ZhihuAccountService(data,new ZhihuOfficialClient((uri,key,ct) =>
+                Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+            account.ConnectAsync("activation-fixture", CancellationToken.None).GetAwaiter().GetResult();
+            var service = new CompanionService("test persona", data,account);
             var panel = new DeskPanel(service);
             var pet = new PetWindow(panel, data);
             var input = new TextBox();
@@ -120,6 +128,7 @@ namespace ZhihuPet
                 Check(!Pinned(petHwnd) && !pet.IsVisible, "Hidden pet ignores foreground activity");
                 pet.Show(); Pump();
                 Check(Pinned(petHwnd), "Showing the pet restores its requested pin");
+                JournalRoutes(pet, panel, service, editor, editorHwnd);
                 pet.Cleanup();
                 SetWindowPos(petHwnd, new IntPtr(-2), 0, 0, 0, 0, NoMoveResizeActivate);
                 controller.Restore(external); Pump();
@@ -129,6 +138,46 @@ namespace ZhihuPet
             {
                 pet.Hide(); pet.Cleanup(); editor.Close(); panel.ShutdownPanel();
             }
+        }
+
+        private static IEnumerable<Button> Buttons(DependencyObject parent)
+        {
+            var button = parent as Button;
+            if (button != null) yield return button;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                foreach (var child in Buttons(VisualTreeHelper.GetChild(parent, i))) yield return child;
+        }
+
+        private static void JournalRoutes(PetWindow pet, DeskPanel panel, CompanionService service, Window editor, IntPtr other)
+        {
+            var post = new ZhihuPost { Title = "晚间阅读", Url = "https://www.zhihu.com/question/17/answer/29" };
+            service.DeliverLetter(service.GetReadingPersona(), service.Zhihu.ReadingScope, post, "你可能也会喜欢这一段。",
+                ZhihuOfficialClient.PostKey(post.Url), DateTime.UtcNow);
+            foreach (var route in new[] { "查看完整对话", "连接与人设设置", "查看知乎娘来信" })
+            {
+                panel.Show(); panel.WindowState = WindowState.Minimized; editor.Activate();
+                pet.OpenPage("chat"); Pump();
+                var mini = (Window)typeof(DeskPanel).GetField("miniWindow",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(panel);
+                Buttons(mini).Single(b => AutomationProperties.GetName(b) == route).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump();
+                var journal = new WindowInteropHelper(panel).Handle;
+                var expected = route == "连接与人设设置" ? "settings" : "chat";
+                var page = typeof(DeskPanel).GetField("currentPage", BindingFlags.NonPublic|BindingFlags.Instance).GetValue(panel);
+                Check(panel.IsVisible && !panel.IsMiniChatVisible && panel.WindowState == WindowState.Normal &&
+                    (string)page == expected && Above(journal,other), "Frontmost journal after " + route);
+                editor.Activate(); Pump();
+                Check(!panel.Topmost, "Journal releases its temporary priority on switching away.");
+            }
+            panel.WindowState = WindowState.Minimized;
+            pet.OpenPage("history"); Pump();
+            Check(panel.WindowState == WindowState.Normal && Above(new WindowInteropHelper(panel).Handle, other),
+                "The pet's letter bubble also restores an existing journal above a covering window.");
+            var location = new Point(panel.Left, panel.Top);
+            editor.Activate(); Pump();
+            Check(panel.IsVisible && Above(other, new WindowInteropHelper(panel).Handle), "A visible journal sits behind the other window.");
+            pet.OpenPage("history"); Pump();
+            Check(new Point(panel.Left, panel.Top) == location && Above(new WindowInteropHelper(panel).Handle, other),
+                "A background, non-minimized journal returns at the position the user chose.");
         }
 
         private static bool Pinned(IntPtr hwnd) { return (GetWindowLong(hwnd, -20) & 8) != 0; }

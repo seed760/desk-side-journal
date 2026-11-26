@@ -50,6 +50,12 @@ namespace ZhihuPet
             dc.DrawRoundedRectangle(Paper.ColorOf("#EAAFA5"), ink, new Rect(8.4, 2.7, 7.2, 11.6), 3.6, 3.6);
             dc.DrawGeometry(null, ink, Geometry.Parse("M 5.1,10.5 C 5.1,19.8 18.9,19.8 18.9,10.5 M 12,17.7 V 21 M 8.8,21 H 15.2"));
         });
+        internal static readonly DrawingImage Picture = Icon(delegate(DrawingContext dc) {
+            var ink = Stroke("#61728C");
+            dc.DrawRoundedRectangle(Paper.ColorOf("#FCFAF2"), ink, new Rect(2.4, 4.1, 19.2, 15.8), 2.6, 2.6);
+            dc.DrawEllipse(Paper.ColorOf("#EDC77E"), null, new Point(8, 9.1), 1.9, 1.9);
+            dc.DrawGeometry(Paper.ColorOf("#ACD0C1"), ink, Geometry.Parse("M 4.5,17.3 L 9.3,12.6 L 12,15.1 L 15.6,10.9 L 19.7,15.4"));
+        });
         internal static readonly DrawingImage History = Icon(delegate(DrawingContext dc) {
             var ink = Stroke("#496984");
             dc.DrawGeometry(Paper.ColorOf("#FFFBED"), ink, Geometry.Parse(

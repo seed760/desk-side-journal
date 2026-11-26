@@ -123,6 +123,72 @@ internal static class ServiceTests
         finally { Check(server.Wait(5000), "probe replied"); }
     }
 
+    private static void ImageChat(string dir)
+    {
+        var service = new CompanionService("测试图片对话", dir);
+        string path = Path.Combine(dir, "private-file-name.jpeg");
+        string database = Path.Combine(dir, "companion.json");
+        using (var bitmap = new System.Drawing.Bitmap(3000, 400))
+        {
+            bitmap.SetPixel(2, 3, System.Drawing.Color.Red);
+            bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Jpeg);
+        }
+        var image = ChatImageAttachment.Load(path);
+        File.Delete(path);
+        Check(image.Thumbnail.PixelWidth == 96 && image.Thumbnail.IsFrozen && image.Mime == "image/jpeg", "Attachment is decoded, previewed and released");
+        using (var encoded = new MemoryStream(image.Bytes))
+        using (var decoded = new System.Drawing.Bitmap(encoded))
+            Check(decoded.Width == 2560 && Math.Abs(decoded.Height - 341) <= 1, "Large attachments keep aspect ratio and fit upload budget");
+        var metadata = new System.Windows.Media.Imaging.BitmapMetadata("jpg");
+        const string cameraOwner = "test-camera-owner";
+        metadata.SetQuery("/app1/ifd/{ushort=315}", cameraOwner);
+        metadata.SetQuery("/app1/ifd/{ushort=274}", (ushort)6);
+        var exif = new System.Windows.Media.Imaging.JpegBitmapEncoder();
+        exif.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image.Thumbnail, null, metadata, null));
+        using (var file = File.Create(path)) exif.Save(file);
+        var sanitized = ChatImageAttachment.Load(path);
+        Check(sanitized.Thumbnail.PixelHeight > sanitized.Thumbnail.PixelWidth &&
+            !Encoding.ASCII.GetString(sanitized.Bytes).Contains(cameraOwner), "Phone orientation applied to pixels and EXIF author stripped");
+        File.WriteAllText(path, "not an image");
+        Expect<NotSupportedException>(() => ChatImageAttachment.Load(path));
+        using (var api = new LocalApi())
+        {
+            service.SaveProfile(null, "看图测试", api.Url, "visual-test", "", true);
+            var ct = CancellationToken.None;
+            var server = api.AcceptOne();
+            service.SendAsync("", ct, DateTime.UtcNow, image).GetAwaiter().GetResult();
+            Check(server.Wait(5000), "Image request completed");
+            var request = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(api.LastRequest);
+            var messages = (System.Collections.IList)request["messages"];
+            var user = (Dictionary<string, object>)messages[messages.Count - 1];
+            var parts = (System.Collections.IList)user["content"];
+            var text = (Dictionary<string, object>)parts[0];
+            var picture = (Dictionary<string, object>)parts[1];
+            Check((string)user["role"] == "user" && (string)text["type"] == "text" && (string)text["text"] == ChatImageAttachment.DefaultQuestion &&
+                (string)picture["type"] == "image_url" && (string)((Dictionary<string,object>)picture["image_url"])["url"] == image.DataUrl(),
+                "Only the final question carries Chat Completions text and image_url parts");
+            string stored = File.ReadAllText(database);
+            Check(!api.LastRequest.Contains(image.FileName) && !stored.Contains(image.FileName) && !stored.Contains(Convert.ToBase64String(image.Bytes)) &&
+                service.History.First().Content == "［图片］", "Persistence contains only the visible attachment marker");
+            api.Status = "422 Unprocessable Entity";
+            server = api.AcceptOne();
+            try
+            {
+                service.SendAsync("记住：随图发送", ct, DateTime.UtcNow, image).GetAwaiter().GetResult();
+                throw new Exception("Expected image-compatibility feedback");
+            }
+            catch (InvalidOperationException ex) { Check(ex.Message.Contains("支持图片输入") && ex.Message.Contains("422"), "Actionable unsupported-model feedback"); }
+            Check(server.Wait(5000) && service.History.Count == 2, "A rejected image creates no partial message or local memory command");
+            api.Status = "200 OK";
+            server = api.AcceptOne();
+            service.SendAsync("记住：随图发送", ct, DateTime.UtcNow, image).GetAwaiter().GetResult();
+            Check(server.Wait(5000) && api.LastRequest.Contains("随图发送") && service.History[2].Content == "［图片］ 记住：随图发送",
+                "A retry keeps the caption with the image and uses the visual model");
+            Send(api, service, "再聊两句");
+            Check(!api.LastRequest.Contains("image_url") && !api.LastRequest.Contains("base64"), "Later text turns never retransmit attachments");
+        }
+    }
+
     private static void WithCreateDenied(string directory, Action exercise)
     {
         Directory.CreateDirectory(directory);
@@ -523,7 +589,7 @@ internal static class ServiceTests
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner"));
+        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); ImageChat(Path.Combine(dir, "visual"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

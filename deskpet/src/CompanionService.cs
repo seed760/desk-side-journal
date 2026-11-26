@@ -273,9 +273,14 @@ namespace ZhihuPet
             return SendAsync(message, cancellation, DateTime.UtcNow);
         }
 
-        internal async Task<string> SendAsync(string message, CancellationToken cancellation, DateTime sentAtUtc)
+        internal Task<string> SendAsync(string message, CancellationToken cancellation, DateTime sentAtUtc)
         {
-            string userText = Required(message, "消息", 4000);
+            return SendAsync(message, cancellation, sentAtUtc, null);
+        }
+
+        internal async Task<string> SendAsync(string message, CancellationToken cancellation, DateTime sentAtUtc, ChatImageAttachment image)
+        {
+            string userText = image != null && String.IsNullOrWhiteSpace(message) ? ChatImageAttachment.DefaultQuestion : Required(message, "消息", 4000);
             if (!await sendGate.WaitAsync(0, cancellation).ConfigureAwait(false))
                 throw new InvalidOperationException("上一条消息还在等回复。");
             try
@@ -283,8 +288,9 @@ namespace ZhihuPet
                 CompanionState atStart = Access(s => s);
                 StoredApi api = atStart.Api(atStart.ApiId);
                 StoredPersona persona = atStart.Character(atStart.PersonaId);
-                var question = new ChatEntry { Role = "user", Content = userText, SentAtUtc = sentAtUtc.ToUniversalTime() };
-                var command = ChatMemoryCommand.Parse(userText);
+                var question = new ChatEntry { Role = "user", Content = image == null ? userText : ChatImageAttachment.TranscriptText(message),
+                    SentAtUtc = sentAtUtc.ToUniversalTime() };
+                var command = image == null ? ChatMemoryCommand.Parse(userText) : null;
                 if (command != null)
                 {
                     return Access(s => {
@@ -299,7 +305,7 @@ namespace ZhihuPet
                         return response;
                     }, true);
                 }
-                var lookup = ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected);
+                var lookup = image == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected) : null;
                 int accountRevision = lookup == null ? 0 : Zhihu.Revision;
                 string scope = Zhihu.ReadingScope;
                 var recalled = new List<MemoryNode>();
@@ -320,7 +326,7 @@ namespace ZhihuPet
                     var usedIds = recalled.Select(n => n.Id).ToList();
                     if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
                     string reply = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey),
-                        context, cancellation).ConfigureAwait(false);
+                        context, cancellation, image: image).ConfigureAwait(false);
                     answer = new ChatEntry { Role = "assistant", Content = reply,
                         ReadingScope = usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
                         MemoryIds = usedIds.Count == 0 ? null : usedIds };
@@ -334,7 +340,7 @@ namespace ZhihuPet
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
-                    if (lookup == null) CaptureConversationMemory(owner, question);
+                    if (lookup == null && image == null) CaptureConversationMemory(owner, question);
                     else question.LearningReviewed = true;
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
@@ -461,7 +467,7 @@ namespace ZhihuPet
         }
 
         private static async Task<string> RequestReply(Uri endpoint, string model, string key,
-            List<Dictionary<string,string>> messages, CancellationToken cancellation, int? maxTokens = null)
+            List<Dictionary<string,string>> messages, CancellationToken cancellation, int? maxTokens = null, ChatImageAttachment image = null)
         {
             if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
             {
@@ -470,6 +476,17 @@ namespace ZhihuPet
                 throw new InvalidOperationException("请填写当前接口的 API Key。" + hint);
             }
             var payload = new Dictionary<string,object> { { "model", model }, { "messages", messages }, { "stream", false } };
+            if (image != null)
+            {
+                var multimodal = messages.Cast<object>().ToArray();
+                multimodal[multimodal.Length - 1] = new {
+                    role = "user", content = new object[] {
+                        new { type = "text", text = messages.Last()["content"] },
+                        new { type = "image_url", image_url = new { url = image.DataUrl() } }
+                    }
+                };
+                payload["messages"] = multimodal;
+            }
             if (maxTokens.HasValue)
             {
                 payload.Add("max_tokens", maxTokens.Value);
@@ -488,7 +505,12 @@ namespace ZhihuPet
                 {
                     using (HttpResponseMessage response = await Client.SendAsync(request, cancellation).ConfigureAwait(false))
                     {
-                        if (!response.IsSuccessStatusCode) throw StatusError(endpoint, (int)response.StatusCode);
+                        int status = (int)response.StatusCode;
+                        if (image != null && (status == 400 || status == 415 || status == 422))
+                            throw new InvalidOperationException(model + " 的接口未接受这张图片（HTTP " + status + "）。请重选图片，或在「连接设置」选择支持图片输入的模型，如 DeepSeek 官方 deepseek-flash。");
+                        if (image != null && status == 413)
+                            throw new InvalidOperationException("接口认为图片太大，请裁剪或缩小后再发。");
+                        if (!response.IsSuccessStatusCode) throw StatusError(endpoint, status);
                         string text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                         return ReadAnswer(text);
                     }

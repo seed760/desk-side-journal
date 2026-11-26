@@ -583,25 +583,14 @@ namespace ZhihuPet
                 else panel.OpenPocket(route, CurrentWorkArea(), FigureBounds());
                 return;
             }
-            bool wasVisible = panel.IsVisible;
-            if (route == "reading" || route == "memory") panel.OpenSettingsPart(route);
-            else if (route == "notices") panel.OpenAgendaNotices();
-            else panel.Navigate(route == "journal" ? "agenda" : route == "history" ? "chat" : route);
-            if (!wasVisible)
-            {
-                var area = CurrentWorkArea();
-                panel.WindowStartupLocation = WindowStartupLocation.Manual;
-                double w = panel.Width, h = panel.Height;
-                if (Double.IsNaN(w)) w = 600;
-                if (Double.IsNaN(h)) h = 580;
-                double x = Left + Width * .26 - w - 8;
-                if (x < area.Left) x = Left + Width * .75 + 8;
-                panel.Left = Math.Max(area.Left, Math.Min(x, area.Right - w));
-                panel.Top = Math.Max(area.Top, Math.Min(Top + Height - h, area.Bottom - h));
-                panel.Show();
-            }
-            if (panel.WindowState == WindowState.Minimized) panel.WindowState = WindowState.Normal;
-            panel.Activate();
+            var area = CurrentWorkArea();
+            double x = Left + Width * .26 - panel.Width - 8;
+            if (x < area.Left) x = Left + Width * .75 + 8;
+            panel.ShowJournal(area, new Point(x, Top + Height - panel.Height), !panel.IsVisible, delegate {
+                if (route == "reading" || route == "memory") panel.OpenSettingsPart(route);
+                else if (route == "notices") panel.OpenAgendaNotices();
+                else panel.Navigate(route == "journal" ? "agenda" : route == "history" ? "chat" : route);
+            });
         }
 
         Rect FigureBounds()

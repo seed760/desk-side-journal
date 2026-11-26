@@ -166,18 +166,24 @@ namespace ZhihuPet
             var messages = Paper.Card(chatScroll, new Thickness(0), Paper.White); Paper.Put(grid, messages, 1);
             var foot = new StackPanel { Margin = new Thickness(0, 9, 0, 0) };
             chatStatus = Paper.Text("", 12, Paper.Soft); chatStatus.Margin = new Thickness(2, 0, 0, 6);
-            foot.Children.Add(chatStatus);
+            foot.Children.Add(chatStatus); foot.Children.Add(CreateDictationActions());
             var entry = new Grid();
             entry.ColumnDefinitions.Add(Paper.Col(true)); entry.ColumnDefinitions.Add(Paper.Col()); entry.ColumnDefinitions.Add(Paper.Col());
+            entry.ColumnDefinitions.Add(Paper.Col());
             composer = MakeChatEditor();
+            AddDraftPreview(foot);
             composer.MinHeight = 44; composer.MaxHeight = 100; composer.MaxLines = 4;
             Paper.Put(entry, composer);
             voiceButton = Paper.Button(listening ? "停止" : "语音", ToggleListening);
+            voiceButton.ContextMenu = MakeVoiceMenu();
             voiceButton.IsEnabled = sending == null; voiceButton.Margin = new Thickness(7, 0, 0, 0);
             voiceButton.ToolTip = "语音转文字，确认后再发送"; Paper.Put(entry, voiceButton, 0, 1);
+            var picture = ChatTools.Button(ChatTools.Picture, ChatTools.Sky, "添加图片", ChooseChatImage);
+            picture.IsEnabled = sending == null; picture.Margin = new Thickness(5, 0, 0, 0);
+            picture.VerticalAlignment = VerticalAlignment.Center; Paper.Put(entry, picture, 0, 2);
             var button = sending == null ? Paper.Button("发送", SendMessage, true) :
                 Paper.Button("取消", delegate { if (sending != null) sending.Cancel(); });
-            button.MinWidth = 62; button.Margin = new Thickness(7, 0, 0, 0); Paper.Put(entry, button, 0, 2);
+            button.MinWidth = 62; button.Margin = new Thickness(7, 0, 0, 0); Paper.Put(entry, button, 0, 3);
             foot.Children.Add(entry); Paper.Put(grid, foot, 2);
             FillConversation();
             return grid;
@@ -231,6 +237,7 @@ namespace ZhihuPet
                 AddBubble(list, turn.Role == "user", turn.Content, persona, turn.Sources, turn.Role == "letter");
                 previousUtc = turn.SentAtUtc;
             }
+            RefreshDictationActions();
             chatStatus.Text = listening ? "正在听，请说话…" : chatError.Length > 0 ? chatError :
                 sending != null ? "正在等回复…" : "";
             chatStatus.Visibility = chatStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -272,20 +279,13 @@ namespace ZhihuPet
         private void ToggleListening()
         {
             if (listening) { EndListening(); return; }
-            if (composer == null || sending != null) return;
-            try
-            {
-                if (Permissions.Request(miniMode ? miniWindow : this, DeviceFeature.Microphone) != true)
-                {
-                    chatError = "当前使用键盘输入。可在「设置 → 接口 → 设备权限」开启听写。";
-                    FillConversation(); composer.Focus(); return;
-                }
-            }
-            catch (Exception ex)
-            {
-                if (!(ex is System.IO.IOException || ex is UnauthorizedAccessException)) throw;
-                chatError = "未能保存麦克风选择，可以继续打字。"; FillConversation(); return;
-            }
+            if (composer == null || sending != null || !AllowDictation()) return;
+            bool useSystem;
+            try { useSystem = Permissions.PreferSystemTyping; }
+            catch (System.IO.IOException) { useSystem = false; }
+            catch (UnauthorizedAccessException) { useSystem = false; }
+            if (useSystem) { StartSystemDictation(); return; }
+            systemDictationEditor = null;
             listening = true; ShowVoiceButtonState(); chatError = ""; FillConversation();
             voiceInput.Start(delegate(string words) {
                 if (!listening || quitting || currentPage != "chat" || composer == null) return;
@@ -299,6 +299,24 @@ namespace ZhihuPet
                 if (!listening || quitting) return;
                 listening = false; ShowVoiceButtonState(); chatError = failure; FillConversation();
             });
+        }
+
+        private bool AllowDictation()
+        {
+            try
+            {
+                if (Permissions.Request(miniMode ? miniWindow : this, DeviceFeature.Microphone) != true)
+                {
+                    chatError = "当前使用键盘输入。可在「设置 → 接口 → 设备权限」开启听写。";
+                    FillConversation(); composer.Focus(); return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!(ex is System.IO.IOException || ex is UnauthorizedAccessException)) throw;
+                chatError = "未能保存麦克风选择，可以继续打字。"; FillConversation(); return false;
+            }
+            return true;
         }
         private void AddBubble(StackPanel list, bool mine, string text, string persona, List<ChatSource> sources = null, bool letter = false)
         {
@@ -344,19 +362,21 @@ namespace ZhihuPet
         {
             if (sending != null || composer == null) return;
             EndListening();
-            var text = composer.Text.Trim(); if (text.Length == 0) return;
+            var text = composer.Text.Trim();
+            var image = DraftImage();
+            if (text.Length == 0 && image == null) return;
             var active = service.ActiveProfile;
-            if (!active.HasKey && !IsLoopback(active.BaseUrl) && ChatMemoryCommand.Parse(text) == null &&
-                ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected) == null)
+            if (!active.HasKey && !IsLoopback(active.BaseUrl) && (image != null ||
+                (ChatMemoryCommand.Parse(text) == null && ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected) == null)))
             { chatError = "请先在「连接设置」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); sending = cts;
             pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;
             DateTime sentAtUtc = DateTime.UtcNow;
-            pendingMessage = new ChatEntry { Role = "user", Content = text, SentAtUtc = sentAtUtc };
-            chatError = ""; drafts[senderId] = ""; RefreshStage();
+            pendingMessage = new ChatEntry { Role = "user", Content = image == null ? text : ChatImageAttachment.TranscriptText(text), SentAtUtc = sentAtUtc };
+            chatError = ""; drafts[senderId] = ""; draftImages.Remove(senderId); RefreshStage();
             try
             {
-                var reply = await service.SendAsync(text, cts.Token, sentAtUtc);
+                var reply = await service.SendAsync(text, cts.Token, sentAtUtc, image);
                 if (!quitting && senderId == service.ActivePersona.Id)
                 { var cb = ReplyReceived; if (cb != null) cb(reply); }
             }
@@ -364,11 +384,13 @@ namespace ZhihuPet
             {
                 if (!quitting && senderId == service.ActivePersona.Id) chatError = "已取消发送。";
                 drafts[senderId] = text;
+                if (image != null) draftImages[senderId] = image;
             }
             catch (Exception ex)
             {
                 if (!quitting && senderId == service.ActivePersona.Id) chatError = ex.Message;
                 drafts[senderId] = text;
+                if (image != null) draftImages[senderId] = image;
             }
             finally
             {

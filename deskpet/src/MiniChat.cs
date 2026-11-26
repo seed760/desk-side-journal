@@ -99,14 +99,7 @@ namespace ZhihuPet
 
         private void ShowJournalFromMini(string page, Rect area, Point origin)
         {
-            Navigate(page);
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Width = Math.Min(Width, area.Width); Height = Math.Min(Height, area.Height);
-            Left = Math.Max(area.Left, Math.Min(origin.X, area.Right - Width));
-            Top = Math.Max(area.Top, Math.Min(origin.Y, area.Bottom - Height));
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            Show(); Activate();
-            if (page == "chat" && composer != null) composer.Focus();
+            ShowJournal(area, origin, true, delegate { Navigate(page); });
         }
 
         internal static Point MiniPosition(Rect area, Rect anchor, double width, double height)
@@ -145,7 +138,7 @@ namespace ZhihuPet
             input.LostKeyboardFocus += delegate { editorComposing = false; };
             input.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
                 if (e.Key == Key.Enter && e.ImeProcessedKey == Key.None && !editorComposing &&
-                    Keyboard.Modifiers == ModifierKeys.None) { e.Handled = true; SendMessage(); }
+                    Keyboard.Modifiers == ModifierKeys.None && systemDictationEditor != input) { e.Handled = true; SendMessage(); }
             };
             return input;
         }
@@ -191,17 +184,21 @@ namespace ZhihuPet
             composer.MaxHeight = Math.Ceiling(composer.FontFamily.LineSpacing * composer.FontSize) * 5 + 4;
             entry.Children.Add(composer); entry.Children.Add(hint);
             stack.Children.Add(entry);
+            AddDraftPreview(stack);
 
             miniStatus = Paper.Text("", 11, Paper.Soft);
             miniStatus.Margin = new Thickness(2, 3, 0, 1);
-            stack.Children.Add(miniStatus);
+            stack.Children.Add(miniStatus); stack.Children.Add(CreateDictationActions());
             miniSources = new StackPanel(); stack.Children.Add(miniSources); UpdateMiniSources();
             var rail = new Grid { Margin = new Thickness(0, 5, 0, 0) };
             rail.ColumnDefinitions.Add(Paper.Col(true)); rail.ColumnDefinitions.Add(Paper.Col());
             var tools = new StackPanel { Orientation = Orientation.Horizontal };
             voiceButton = ChatTools.Button(listening ? ChatTools.StopVoice : ChatTools.Voice, ChatTools.Rose,
                 listening ? "停止听写" : "语音输入", ToggleListening);
+            voiceButton.ContextMenu = MakeVoiceMenu();
             voiceButton.IsEnabled = sending == null; tools.Children.Add(voiceButton);
+            var picture = ChatTools.Button(ChatTools.Picture, ChatTools.Sky, "添加图片", ChooseChatImage);
+            picture.IsEnabled = sending == null; tools.Children.Add(picture);
             tools.Children.Add(ChatTools.Button(ChatTools.History, ChatTools.Sky, "查看完整对话", delegate { ExpandMiniChat("chat"); }));
             tools.Children.Add(ChatTools.Button(ChatTools.Settings, ChatTools.Mint, "连接与人设设置", delegate { ExpandMiniChat("settings"); }));
             tools.Children.Add(ChatTools.Button(ChatTools.Tuck, ChatTools.Honey, "收起（Esc）", delegate { miniWindow.Hide(); }));
@@ -217,7 +214,7 @@ namespace ZhihuPet
             var input = composer;
             Action syncText = delegate {
                 hint.Visibility = String.IsNullOrEmpty(input.Text) ? Visibility.Visible : Visibility.Hidden;
-                send.IsEnabled = sending != null || !String.IsNullOrWhiteSpace(input.Text);
+                send.IsEnabled = sending != null || !String.IsNullOrWhiteSpace(input.Text) || DraftImage() != null;
             };
             input.TextChanged += delegate { syncText(); };
             syncText();
@@ -265,6 +262,7 @@ namespace ZhihuPet
         private void UpdateMiniStatus()
         {
             if (miniStatus == null) return;
+            RefreshDictationActions();
             miniStatus.Text = listening ? "正在听…" : sending != null ? "正在等回复…" : chatError;
             miniStatus.Visibility = String.IsNullOrEmpty(miniStatus.Text) ? Visibility.Collapsed : Visibility.Visible;
             miniStatus.Foreground = String.IsNullOrEmpty(chatError) ? Paper.Soft : Paper.Coral;

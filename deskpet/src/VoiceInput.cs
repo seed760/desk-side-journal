@@ -25,13 +25,22 @@ namespace ZhihuPet
             public Action<string> OnFailure;
         }
 
-        private const string NoRecognizer = "找不到可用的中文语音识别引擎。请在 Windows 语言设置中为中文安装“语音”组件，或直接打字。";
-        private const string NoMicrophone = "无法打开默认麦克风。请在 Windows 声音设置中选择输入设备，并在隐私设置中允许桌面应用使用麦克风。";
+        internal const string NoRecognizer = "本机中文听写引擎不可用。可安装中文语音组件，或使用系统听写。";
+        internal const string NoMicrophone = "本机听写无法打开麦克风。请检查输入设备和桌面应用权限。";
+        internal const string EngineDenied = "Windows 拒绝启动本机听写引擎，可改用系统听写。";
         private const string NotHeard = "刚才没听清。可以再点一次话筒，或直接打字。";
+        internal const string EngineError = "本机听写中断。可重试或使用系统听写。";
+        private readonly Action<SpeechRecognitionEngine> connectAudio;
         private readonly object gate = new object();
         private readonly object microphoneOwner = new object();
         private Session current;
         private bool disposed;
+
+        public VoiceInput() : this(engine => engine.SetInputToDefaultAudioDevice()) { }
+        internal VoiceInput(Action<SpeechRecognitionEngine> connectAudio) { this.connectAudio = connectAudio; }
+
+        internal static bool OffersDeviceHelp(string error)
+        { return error == NoRecognizer || error == NoMicrophone || error == EngineDenied || error == EngineError; }
 
         public void Start(Action<string> onText, Action<string> onFailure)
         {
@@ -80,20 +89,16 @@ namespace ZhihuPet
                 lock (microphoneOwner)
                 {
                     if (session.Stop.WaitOne(0)) return;
-                    RecognizerInfo selected = SpeechRecognitionEngine.InstalledRecognizers()
-                        .Where(info => info.Culture.TwoLetterISOLanguageName == "zh")
-                        .OrderByDescending(info => info.Culture.Equals(CultureInfo.CurrentUICulture))
-                        .ThenByDescending(info => info.Culture.Name == "zh-CN")
-                        .FirstOrDefault();
+                    RecognizerInfo selected = ChineseRecognizer();
                     if (selected == null) failure = NoRecognizer;
                     else text = Listen(selected, session.Stop, out failure);
                 }
             }
             catch (PlatformNotSupportedException) { failure = NoRecognizer; }
-            catch (COMException) { failure = NoRecognizer; }
-            catch (UnauthorizedAccessException) { failure = NoMicrophone; }
-            catch (InvalidOperationException) { failure = NoRecognizer; }
-            catch (Exception) { failure = "Windows 语音识别未能启动。可以重新连接麦克风后再试，或直接打字。"; }
+            catch (ArgumentException) { failure = NoRecognizer; }
+            catch (COMException ex) { failure = ex.ErrorCode == unchecked((int)0x80070005) ? EngineDenied : EngineError; }
+            catch (UnauthorizedAccessException) { failure = EngineDenied; }
+            catch (Exception) { failure = EngineError; }
             finally
             {
                 lock (gate)
@@ -115,10 +120,20 @@ namespace ZhihuPet
             }, null);
         }
 
-        private static string Listen(RecognizerInfo selected, WaitHandle stop, out string failure)
+        internal static RecognizerInfo ChineseRecognizer()
+        {
+            return SpeechRecognitionEngine.InstalledRecognizers()
+                .Where(info => info.Culture.TwoLetterISOLanguageName == "zh")
+                .OrderByDescending(info => info.Culture.Equals(CultureInfo.CurrentUICulture))
+                .ThenByDescending(info => info.Culture.Name == "zh-CN")
+                .FirstOrDefault();
+        }
+
+        private string Listen(RecognizerInfo selected, WaitHandle stop, out string failure)
         {
             failure = null;
-            using (var engine = new SpeechRecognitionEngine(selected))
+            // The RecognizerInfo overload masks Windows' E_ACCESSDENIED as "recognizer not found".
+            using (var engine = new SpeechRecognitionEngine(selected.Id))
             {
                 engine.InitialSilenceTimeout = TimeSpan.FromSeconds(7);
                 engine.BabbleTimeout = TimeSpan.FromSeconds(6);
@@ -126,27 +141,26 @@ namespace ZhihuPet
                 engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromSeconds(1.2);
                 engine.LoadGrammar(new DictationGrammar());
                 if (stop.WaitOne(0)) return null;
-                try { engine.SetInputToDefaultAudioDevice(); }
+                try { connectAudio(engine); }
+                catch (UnauthorizedAccessException) { failure = NoMicrophone; return null; }
                 catch (InvalidOperationException) { failure = NoMicrophone; return null; }
                 catch (COMException) { failure = NoMicrophone; return null; }
 
                 var completion = new TaskCompletionSource<RecognizeCompletedEventArgs>();
                 engine.RecognizeCompleted += (sender, args) => completion.TrySetResult(args);
                 try { engine.RecognizeAsync(RecognizeMode.Single); }
-                catch (InvalidOperationException) { failure = NoMicrophone; return null; }
-                catch (COMException) { failure = NoMicrophone; return null; }
-                using (WaitHandle completed = ((IAsyncResult)completion.Task).AsyncWaitHandle)
+                catch (UnauthorizedAccessException) { failure = NoMicrophone; return null; }
+                catch (InvalidOperationException) { failure = EngineError; return null; }
+                catch (COMException) { failure = EngineError; return null; }
+                int ready = WaitHandle.WaitAny(new[] { stop, ((IAsyncResult)completion.Task).AsyncWaitHandle }, TimeSpan.FromSeconds(22));
+                if (ready != 1)
                 {
-                    int ready = WaitHandle.WaitAny(new[] { stop, completed }, TimeSpan.FromSeconds(22));
-                    if (ready != 1)
-                    {
-                        engine.RecognizeAsyncCancel();
-                        if (ready == WaitHandle.WaitTimeout) failure = "这次听写已结束。可以再点一次话筒，说一句短一些的话。";
-                        return null;
-                    }
+                    engine.RecognizeAsyncCancel();
+                    if (ready == WaitHandle.WaitTimeout) failure = "这次听写已结束。可以再点一次话筒，说一句短一些的话。";
+                    return null;
                 }
                 RecognizeCompletedEventArgs result = completion.Task.Result;
-                if (result.Error != null) { failure = NoMicrophone; return null; }
+                if (result.Error != null) { failure = result.Error is UnauthorizedAccessException ? NoMicrophone : EngineError; return null; }
                 if (result.Cancelled || result.Result == null) { failure = NotHeard; return null; }
                 return result.Result.Text;
             }
