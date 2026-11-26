@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -118,10 +119,10 @@ namespace ZhihuPet
             DateTime now = DateTime.Today.AddHours(10).ToUniversalTime();
             int calls = 0;
             string output = "沉默";
-            string inputSeen = "";
+            Dictionary<string,string> inputSeen = null;
             Func<ModelTaskProfile,string,string,int,CancellationToken,Task<string>> model = (profile, system, input, budget, ct) => {
                 calls++;
-                inputSeen = input;
+                inputSeen = new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(input);
                 Check(profile.PersonaId == persona && system.Contains("按你自己的人设") &&
                     !input.Contains("https") && budget == 96, "Only the bounded persona-aware quiet-letter task uses this model");
                 return Task.FromResult(output);
@@ -130,16 +131,22 @@ namespace ZhihuPet
             {
                 Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 0, "Keyless service cannot generate text letters");
                 service.SaveProfile(null, "回环验证", "http://127.0.0.1:54991/v1", "quiet-fixture", "", true);
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 && inputSeen.Contains("\"chat_memory\":null") &&
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 && inputSeen["chat_memory"] == null &&
                     service.Transcript.Count == 0, "Without a memory the active persona can still choose silence");
+                const string preference = "以后回复我时先说结论";
+                await service.SendAsync("记住：" + preference, token);
+                now = now.AddMinutes(20);
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 2 && inputSeen["chat_memory"] == null &&
+                    inputSeen["interaction_preference"] == preference, "A way of talking alone cannot become a letter topic");
                 await service.SendAsync("记住：我们周末一起看海", token);
                 now = now.AddMinutes(20).AddTicks(-1);
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1, "A declined attempt cannot charge again inside the cooldown");
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 2, "A declined attempt cannot charge again inside the cooldown");
                 now = now.AddTicks(1);
-                var original = service.GetMemoryNodes(persona).Single(n => n.Kind == MemoryKind.Shared);
+                var original = service.GetMemoryNodes(persona).Single(n => n.Text == "我们周末一起看海");
                 output = "还记得上次你说的海。那种蓝，我也想看看。";
                 var stale = await reader.PrepareQuietLetterAsync(token);
-                Check(stale != null && stale.Entry == null && service.Transcript.Count == 2 && calls == 2 && inputSeen.Contains("看海"),
+                Check(stale != null && stale.Entry == null && service.Transcript.Count == 4 && calls == 3 &&
+                    inputSeen["chat_memory"] == original.Text && inputSeen["interaction_preference"] == preference,
                     "A fresh opportunity can use the memory at 20 minutes and does not deliver during drafting");
                 service.EditMemory(persona, original.Id, "我们上周提起过夜里的海");
                 Check(!reader.MarkShown(stale), "A generated remark about an outdated memory cannot enter chat");
@@ -172,7 +179,7 @@ namespace ZhihuPet
             {
                 output = "我一直觉得，留白也算一种回答。";
                 var aside = await reader.PrepareQuietLetterAsync(token);
-                Check(aside != null && inputSeen.Contains("\"chat_memory\":null") && calls == 4 && reader.MarkShown(aside),
+                Check(aside != null && inputSeen["chat_memory"] == null && calls == 5 && reader.MarkShown(aside),
                     "Used memories stay retired and the persona may send a different thought of her own");
                 var reopened = new CompanionService("占位人设", dir, account);
                 Check(reopened.Transcript.Last().Content == output && reopened.Transcript.Last().Sources == null &&

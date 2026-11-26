@@ -43,7 +43,8 @@ namespace ZhihuPet
             "只返回一个 JSON 对象，reflection 为 1 至 3 句第一人称心得；share 为布尔值。" +
             "只有特别想跟这个人说一句，才设 share 为 true。letter 像朋友临时发的消息，按当前人设开口，" +
             "偏安静的人可以只说半句话。用一两句、通常 10 到 32 个字，最多 48 字。" +
-            "挑一个具体的感受或细节。不写推荐理由、书信称呼、落款、反问收尾或链接，应用会附原帖。" +
+            "从摘录中挑一处具体细节，直接说你对它的反应。interaction_preference 仅供写信时把握分寸；它不是选题、文章事实或共同经历。" +
+            "说完就收住，省去推荐套话、书信称呼、落款或链接，应用会附原帖。" +
             "share 为 false 时 letter 留空。例子仅表示格式：{\"reflection\":\"…\",\"share\":false,\"letter\":\"\"}。";
 
         private static HashSet<string> TopicTerms(string value)
@@ -60,12 +61,14 @@ namespace ZhihuPet
         private static string ReflectionInput(ReadingVisit visit, ReadingEntry entry)
         {
             var terms = TopicTerms(entry.Title + " " + entry.Topic + " " + Clip(entry.Summary, 360));
-            var notes = visit.Persona.Memory.Where(n => n.Kind != MemoryKind.Identity).Select(n => new {
+            var preference = visit.Persona.Memory.Where(CompanionService.IsInteractionPreference).OrderByDescending(n => n.UpdatedUtc).FirstOrDefault();
+            var notes = visit.Persona.Memory.Where(n => n.Kind != MemoryKind.Identity && !CompanionService.IsInteractionPreference(n)).Select(n => new {
                 Node = n, Matches = TopicTerms(n.Text + " " + n.Topic).Count(terms.Contains) })
                 .Where(n => n.Matches > 0).OrderByDescending(n => n.Matches).ThenByDescending(n => n.Node.Strength)
-                .Take(3).Select(n => new { kind = n.Node.Kind.ToString(), text = Clip(n.Node.Text, 120) }).ToArray();
+                .Take(CompanionService.MaxRecall - (preference == null ? 0 : 1)).Select(n => new { kind = n.Node.Kind.ToString(), text = Clip(n.Node.Text, 120) }).ToArray();
             return new JavaScriptSerializer().Serialize(new { title = entry.Title, author = entry.Author,
-                source_excerpt = Clip(entry.Summary, 1200), reason = entry.Reason, memories = notes });
+                source_excerpt = Clip(entry.Summary, 1200), reason = entry.Reason, memories = notes,
+                interaction_preference = preference == null ? null : preference.Text });
         }
 
         private async Task<ReadingResult> WriteReflectionAsync(ReadingVisit visit, ModelTaskProfile model, string url, CancellationToken token)

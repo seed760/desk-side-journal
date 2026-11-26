@@ -81,7 +81,12 @@ namespace ZhihuPet
             }
         }
         private static string NodeLabel(MemoryNode node)
-        { return node.LearningKind == "focus" ? "近期关注" : Label(node.Kind); }
+        {
+            if (CompanionService.IsInteractionPreference(node)) return "相处偏好";
+            return node.LearningKind == "focus" ? "近期关注" : Label(node.Kind);
+        }
+        private static MemoryKind DisplayCategory(MemoryNode node)
+        { return CompanionService.IsInteractionPreference(node) ? MemoryKind.Shared : node.Kind; }
         private static string OneLine(string value)
         { return String.Join(" ", (value ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries)); }
         private static void SetName(DependencyObject element, string text)
@@ -102,11 +107,11 @@ namespace ZhihuPet
         {
             var remaining = nodes.Where(x => x.Kind != MemoryKind.Identity).OrderByDescending(x => x.UpdatedUtc).ToList();
             if (filter.SelectedIndex > 0)
-                shown = remaining.Where(x => x.Kind == Categories[filter.SelectedIndex-1]).ToList();
+                shown = remaining.Where(x => DisplayCategory(x) == Categories[filter.SelectedIndex-1]).ToList();
             else
             {
                 // In the overview each kind gets a place before any kind gets a second star.
-                var groups = Categories.Select(k => new Queue<MemoryNode>(remaining.Where(x => x.Kind == k))).ToArray();
+                var groups = Categories.Select(k => new Queue<MemoryNode>(remaining.Where(x => DisplayCategory(x) == k))).ToArray();
                 shown = new List<MemoryNode>();
                 while (groups.Any(g => g.Count > 0))
                     foreach (var group in groups.Where(g => g.Count > 0)) shown.Add(group.Dequeue());
@@ -167,7 +172,7 @@ namespace ZhihuPet
             SetName(b, "星点 · " + NodeLabel(node) + " · " + title);
             AutomationProperties.SetItemStatus(b, current ? "已选中" : ""); b.ToolTip = identity ? personaName + "的人设" : title;
             var stack = new StackPanel { Width = maxWidth };
-            Brush color = Colors[identity ? 0 : 1 + Array.IndexOf(Categories,node.Kind)];
+            Brush color = Colors[identity ? 0 : 1 + Array.IndexOf(Categories,DisplayCategory(node))];
             var dot = new Grid { Width = 24, Height = 24 };
             if (current) dot.Children.Add(new Ellipse { Stroke = color, StrokeThickness = 1, Margin = new Thickness(.5) });
             double size = identity ? 15 : 7 + 7*node.Strength;

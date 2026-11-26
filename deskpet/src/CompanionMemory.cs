@@ -73,6 +73,43 @@ namespace ZhihuPet
         private static readonly Regex SharedStatement = new Regex(@"^(?:(?:今天|昨天|刚刚|刚才)[，, ]*)?(?:我们|咱们)(?:刚刚|刚才|终于)?一起.+(?:了|成功|通关|完成|拿到|赢得)");
         private static readonly Regex QuestionOrHypothesis = new Regex(@"[？?]|(?:吗|么|呢)$|(?:还是|比如说|如果|假如|怎么办|不知道|是不是|要不要|会不会|不代表|才怪|开玩笑)");
         private static readonly Regex OwnerName = new Regex(@"^(?:我(?:叫|的(?:名字|昵称|小名)是)|(?:以后)?(?:请)?叫我).{1,32}$");
+        private const string InteractionKind = "interaction";
+        private static readonly Regex HabitualRequest = new Regex(
+            @"^(?:(?:以后|今后|往后)(?:[，, ]*(?:你|请|跟我|和我|咱们|我们|我|聊天|回复|回答|说话|先|别|不要|少用|别用))|" +
+            @"你(?:以后|今后|往后)|我(?:一直|平时|通常|一般)(?:都)?(?:希望你|喜欢你|习惯你)|我希望你(?:以后|今后|每次)|" +
+            @"我(?:更|比较|很|不)*(?:喜欢你|习惯你)|" +
+            @"(?:每次|每当)?我(?:在)?(?:吐槽|抱怨|倾诉|说心事|说话|讲事情|问你|求助|让你选)[^，,。！？!?]{0,12}?(?:的时候|时[，,])|" +
+            @"(?:(?:跟我|和我|我们|咱们)?聊天|回我|回答我)(?:的时候|时)|" +
+            @"我(?:喜欢|习惯|更愿意)自己(?:拿主意|做主|决定|拿.{1,15}的主意))");
+        private static readonly Regex DirectRequest = new Regex(@"^(?:请|麻烦|(?:我)?希望|跟我|和我|你|先|别|不要|少用|别用|说话|回复|回答|聊天)");
+        private static readonly Regex InteractionAction = new Regex(
+            @"听我(?:说|讲|吐槽)|我(?:说|讲)完|给(?:我)?建议|(?:给我?|说|讲|告诉我)(?:一下)?(?:结论|重点|理由|原因|步骤|你的选择)|" +
+            @"(?:反问|追问|连续提问|问号|安慰我|叫我|称呼我)|(?:说话|语气|回答|回复|解释).{0,10}(?:简短|简单|直接|具体|详细|温柔|客气|正式)|" +
+            @"(?:少用|别用|别说|不要说|不用).{0,10}(?:这个词|那种句式|口头禅|套话|「|“|『|‘)|自己(?:拿主意|做主|决定|拿.{1,15}的主意)");
+        private static readonly Regex TemporaryOrReported = new Regex(
+            @"今天|这次|这一次|这回|现在|暂时|刚才|明天|这几天|这段时间|以前|曾经|本来|别人|朋友说|举例|比如|假如|如果|据说|这句话|" +
+            @"密码|密钥|验证码|身份证|https?://|[。！？!；;].|[\r\n？?]|(?:吗|么|呢)[。！!]?$");
+        private static readonly Regex QuotedSpeech = new Regex("“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|\"[^\"]*\"");
+
+        private static bool InteractionStatement(string text, bool explicitlySaved)
+        {
+            if (String.IsNullOrWhiteSpace(text) || text.Length > 140 || TemporaryOrReported.IsMatch(text)) return false;
+            // Keep quoted vocabulary for the star, but never treat a quoted speaker's request as the owner's.
+            string outsideQuotes = QuotedSpeech.Replace(text, "「词」");
+            return (HabitualRequest.IsMatch(outsideQuotes) || (explicitlySaved && DirectRequest.IsMatch(outsideQuotes))) &&
+                InteractionAction.IsMatch(outsideQuotes);
+        }
+
+        internal static bool IsInteractionPreference(MemoryNode node)
+        {
+            if (node == null || !String.IsNullOrEmpty(node.Binding) ||
+                (node.Kind != MemoryKind.Shared && node.Kind != MemoryKind.Interest)) return false;
+            if (node.LearningKind == InteractionKind) return true;
+            // Earlier versions kept explicit user notes verbatim. A model summary alone is insufficient.
+            return node.LearningKind == null &&
+                (node.Source == "主人在聊天中要求记住" || node.Source == "主人在聊天中提起") &&
+                InteractionStatement(node.Text, node.Source == "主人在聊天中要求记住");
+        }
 
         internal static bool IsPostMemory(MemoryKind kind) { return kind == MemoryKind.Reading || kind == MemoryKind.Letter; }
 
@@ -214,7 +251,10 @@ namespace ZhihuPet
 
         private static MemoryNode SaveUserNote(StoredPersona owner, MemoryKind kind, string text, bool pinned)
         {
-            var note = owner.Memories.Find(n => n.Kind == kind && String.Equals(n.Text, text, StringComparison.OrdinalIgnoreCase));
+            bool interaction = InteractionStatement(text, pinned);
+            if (interaction) kind = MemoryKind.Shared;
+            var note = owner.Memories.Find(n => (n.Kind == kind || (interaction && IsInteractionPreference(n))) &&
+                String.Equals(n.Text, text, StringComparison.OrdinalIgnoreCase));
             if (note == null)
             {
                 note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Kind = kind, Text = text };
@@ -222,6 +262,13 @@ namespace ZhihuPet
             }
             note.Pinned |= pinned;
             note.Source = note.Pinned ? "主人在聊天中要求记住" : "主人在聊天中提起";
+            if (interaction)
+            {
+                note.Kind = kind;
+                note.LearningKind = InteractionKind;
+                note.Source = "主人聊天原话 · 相处偏好";
+                note.Evidence = new[] { text };
+            }
             note.UpdatedUtc = DateTime.UtcNow;
             return note;
         }
@@ -229,9 +276,17 @@ namespace ZhihuPet
         private static bool IsStatedInterest(string text)
         { return !QuestionOrHypothesis.IsMatch(text) && InterestStatement.IsMatch(text); }
 
-        private static void CaptureConversationMemory(StoredPersona owner, ChatEntry message)
+        internal static void CaptureConversationMemory(StoredPersona owner, ChatEntry message)
         {
             string text = message.Content.TrimEnd('。','！','!');
+            if (InteractionStatement(text, false))
+            {
+                var preference = SaveUserNote(owner, MemoryKind.Shared, text, false);
+                AssociateMemory(message, preference.Id);
+                return;
+            }
+            if (text.StartsWith("我喜欢你", StringComparison.Ordinal) && (TemporaryOrReported.IsMatch(text) ||
+                QuotedSpeech.IsMatch(text))) return;
             if (text.Length > 100 || QuestionOrHypothesis.IsMatch(text)) return;
             int boundary = text.IndexOfAny(new[] { '，', ',', '。', '；', ';', '！', '!', '\r', '\n' });
             string fact = boundary < 0 ? text : text.Substring(0, boundary).Trim();
@@ -268,7 +323,16 @@ namespace ZhihuPet
 
         private static void ApplyCorrection(MemoryNode node, string corrected)
         {
+            bool interaction = IsInteractionPreference(node);
             node.Text = corrected; node.UpdatedUtc = DateTime.UtcNow;
+            if (interaction)
+            {
+                node.LearningKind = InteractionStatement(corrected, true) ? InteractionKind : null;
+                node.Source = node.LearningKind == InteractionKind ? "主人更正 · 相处偏好" : "主人更正的聊天记忆";
+                node.Topic = null; node.Evidence = null;
+                node.LearnedWith = null; node.LearnedProfileId = null;
+                return;
+            }
             if (node.LearningKind == null) return;
             node.Source = "主人更正的聊天记忆";
             node.Evidence = null; node.Topic = null;
@@ -286,10 +350,12 @@ namespace ZhihuPet
             return terms;
         }
 
-        private static List<MemoryNode> RecallMemories(StoredPersona owner, string input, string binding, DateTime now)
+        internal static List<MemoryNode> RecallMemories(StoredPersona owner, string input, string binding, DateTime now)
         {
             var terms = Terms(input);
             var ranked = new List<KeyValuePair<MemoryNode,double>>();
+            MemoryNode preference = null;
+            int preferenceMatches = -1;
             bool asksInterest = Regex.IsMatch(input, @"兴趣|爱好|喜欢什么|我喜欢");
             bool asksLetter = Regex.IsMatch(input, @"来信|写给我|寄给我");
             bool asksReading = Regex.IsMatch(input, @"读过|读了|看过|读到|阅读笔记");
@@ -298,14 +364,22 @@ namespace ZhihuPet
             foreach (var note in owner.Memories.Where(n => VisibleMemory(n, binding, now)))
             {
                 int matches = Terms(note.Text + " " + note.Topic + (IsPostMemory(note.Kind) ? " " + note.Source : "")).Count(terms.Contains);
+                if (IsInteractionPreference(note))
+                {
+                    if (preference == null || matches > preferenceMatches || (matches == preferenceMatches && note.UpdatedUtc > preference.UpdatedUtc))
+                    { preference = note; preferenceMatches = matches; }
+                    continue;
+                }
                 bool category = (asksInterest && note.Kind == MemoryKind.Interest) || (asksLetter && note.Kind == MemoryKind.Letter) ||
                     (asksReading && note.Kind == MemoryKind.Reading) || (asksName && note.Kind == MemoryKind.Shared && OwnerName.IsMatch(note.Text));
                 if (!category && !asksMemory && matches == 0) continue;
                 double score = Math.Min(matches, 12) + (category ? 5 : 0) + MemoryStrength(note, now) * 0.8;
                 ranked.Add(new KeyValuePair<MemoryNode,double>(note, score));
             }
-            return ranked.OrderByDescending(pair => pair.Value).ThenByDescending(pair => pair.Key.UpdatedUtc)
-                .Take(MaxRecall).Select(pair => pair.Key).ToList();
+            var recalled = ranked.OrderByDescending(pair => pair.Value).ThenByDescending(pair => pair.Key.UpdatedUtc)
+                .Take(preference == null ? MaxRecall : MaxRecall - 1).Select(pair => pair.Key).ToList();
+            if (preference != null) recalled.Add(preference);
+            return recalled;
         }
     }
 }

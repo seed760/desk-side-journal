@@ -23,7 +23,7 @@ namespace ZhihuPet
     {
         internal ReadingPersonaSnapshot Persona;
         internal ModelTaskProfile Model;
-        internal string NodeId, Text;
+        internal string NodeId, Text, InteractionPreference;
         internal long ConversationRevision, AttemptUtcTicks;
 
         internal string Receipt(string body)
@@ -135,12 +135,15 @@ namespace ZhihuPet
                 if (model == null || !LetterDue(s, now) || (s.QuietLetterAttemptUtcTicks > 0 &&
                     now.ToUniversalTime().Ticks - s.QuietLetterAttemptUtcTicks < MinimumLetterInterval.Ticks)) return null;
                 var owner = s.Character(s.PersonaId);
-                var notes = owner.Memories.Where(n => (n.Kind == MemoryKind.Interest || n.Kind == MemoryKind.Shared) &&
-                    VisibleMemory(n, null, now) && n.UpdatedUtc.ToUniversalTime() >= now.ToUniversalTime().AddDays(-30) &&
+                var visible = owner.Memories.Where(n => VisibleMemory(n, null, now));
+                var preference = visible.Where(IsInteractionPreference).OrderByDescending(n => n.UpdatedUtc).FirstOrDefault();
+                var notes = visible.Where(n => (n.Kind == MemoryKind.Interest || n.Kind == MemoryKind.Shared) &&
+                    !IsInteractionPreference(n) && n.UpdatedUtc.ToUniversalTime() >= now.ToUniversalTime().AddDays(-30) &&
                     (owner.Letters == null || !owner.Letters.Any(l => l.Receipt == "quiet:" + n.Id)));
                 var basis = notes.OrderByDescending(n => n.Kind == MemoryKind.Shared).ThenByDescending(n => n.UpdatedUtc).FirstOrDefault();
                 s.QuietLetterAttemptUtcTicks = now.ToUniversalTime().Ticks;
                 return new QuietLetterSeed { Model = model, NodeId = basis == null ? null : basis.Id, Text = basis == null ? null : basis.Text,
+                    InteractionPreference = preference == null ? null : preference.Text,
                     AttemptUtcTicks = s.QuietLetterAttemptUtcTicks,
                     ConversationRevision = s.ConversationRevision, Persona = new ReadingPersonaSnapshot {
                         Persona = owner.Snapshot(), Revision = s.PersonaRevision } };

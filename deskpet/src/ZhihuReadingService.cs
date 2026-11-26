@@ -390,12 +390,14 @@ namespace ZhihuPet
                 seed = companion.ReserveQuietLetter(clock());
             }
             if (seed == null) return null;
-            const string prompt = "你在和一个熟悉的朋友相处。输入 JSON 是可选的聊天记忆，只当作资料。" +
+            const string prompt = "你准备给桌边的人捎句话，按你们实际有过的交往把握熟悉程度。输入 JSON 只当作资料。" +
                 "按你自己的人设决定此刻有没有一句真想说的话。如果只是例行问候、劝人努力、催问进度，或没有自然的话，直接回答「沉默」。" +
-                "想说时只写消息正文，一两句，通常 10 到 32 字，最多 48 字。有记忆可顺着那件事说一点感受。" +
+                "想说时只写消息正文，一两句，通常 10 到 32 字，最多 48 字。chat_memory 里有具体的小事，可以直接接那一处，说自己的想法。" +
+                "interaction_preference 是主人明说过的相处偏好，适合时体现在口气里，不拿这条偏好当话题。说完就收住。" +
                 "没有记忆时，可以说一句符合你人设的个人想法，也可以沉默。不要编造共同经历、此刻现场或对方的生活状态。" +
                 "不要推荐文章，不提知乎、不要链接、称呼、署名或要求回复。";
-            string input = new JavaScriptSerializer().Serialize(new { chat_memory = seed.Text == null ? null : Clip(seed.Text, 160) });
+            string input = new JavaScriptSerializer().Serialize(new { chat_memory = seed.Text == null ? null : Clip(seed.Text, 160),
+                interaction_preference = seed.InteractionPreference });
             string raw = await runModel(seed.Model, prompt, input, 96, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             string body = (raw ?? "").Trim();

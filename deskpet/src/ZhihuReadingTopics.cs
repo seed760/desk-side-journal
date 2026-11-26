@@ -42,7 +42,8 @@ namespace ZhihuPet
             foreach (string line in Regex.Split(prompt, @"[。！？\n]"))
                 if (Regex.IsMatch(line, @"喜欢|热爱|兴趣|爱好|痴迷|擅长|着迷|研究|很在意"))
                     AddInterests(personal, line, "我的人设", true);
-            foreach (var node in persona.Memory.Where(n => n.Kind == MemoryKind.Interest || n.LearningKind == "focus")
+            foreach (var node in persona.Memory.Where(n => (n.Kind == MemoryKind.Interest || n.LearningKind == "focus") &&
+                !CompanionService.IsInteractionPreference(n))
                 .OrderByDescending(n => n.Strength).Take(12))
             {
                 string source = node.LearningKind == "focus" ? "主人的近期关注" : "主人的兴趣";

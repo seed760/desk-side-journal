@@ -127,6 +127,23 @@ namespace ZhihuPet
                 evidence.IsExpanded = true; Layout(panel);
                 Check(learned.Evidence.All(quote => Find<TextBlock>(evidence).Any(t => t.IsVisible && t.Text.Contains(quote))),
                     "The selected learned star exposes separate original quotes from both turns.");
+                const string preference = "以后回复我时先说结论";
+                Remember(service,preference);
+                Click(panel,"刷新星图");
+                filter.SelectedIndex = filter.Items.IndexOf("相处回忆"); Layout(panel);
+                Click(panel,Stars(panel).Single(b => AutomationProperties.GetName(b).Contains("相处偏好")));
+                var originalWords = Find<Expander>(panel).Single(x => AutomationProperties.GetName(x) == "查看聊天原句");
+                originalWords.IsExpanded = true; Layout(panel);
+                Check(Find<TextBlock>(originalWords).Any(t => t.IsVisible && t.Text.Contains(preference)),
+                    "The interaction preference is named in the shared-memory filter and shows the owner's words.");
+                stored = json.Deserialize<CompanionState>(File.ReadAllText(file));
+                var oldPreference = stored.Character(persona).Memories.Single(n => n.Text == preference);
+                oldPreference.Kind = MemoryKind.Interest;
+                oldPreference.Source = "主人在聊天中要求记住"; oldPreference.LearningKind = null; oldPreference.Evidence = null;
+                File.WriteAllText(file,json.Serialize(stored));
+                Click(panel,"刷新星图");
+                Check(Stars(panel).Any(b => AutomationProperties.GetName(b).Contains("相处偏好")),
+                    "A preference saved under interests in an older version is also visible under shared memories.");
                 Click(panel,"查看聊天"); Check(Find<TextBlock>(panel).Any(t => t.Text == "桌边聊天"),"Recent conversation remains accessible.");
                 Console.WriteLine("Memory atlas tests passed (real settings navigation, empty and paged sky, narrow layout, filter, pin, edit, forget).");
                 return 0;

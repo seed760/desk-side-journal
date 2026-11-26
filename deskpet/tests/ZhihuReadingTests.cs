@@ -236,6 +236,13 @@ namespace ZhihuPet
             public ChatEntry[] messages { get; set; }
         }
 
+        private sealed class WireReflection
+        {
+            public string source_excerpt { get; set; }
+            public string interaction_preference { get; set; }
+            public Dictionary<string, string>[] memories { get; set; }
+        }
+
         private static async Task RealModelTransport(string dir)
         {
             var f = new Fixture(dir, false);
@@ -251,11 +258,18 @@ namespace ZhihuPet
                 var snapshot = f.Companion.GetReadingPersona();
                 snapshot.Memory.Add(new MemoryNode { Kind = MemoryKind.Interest, Topic = "Claude 编程", Strength = 1,
                     Text = "主人的原话不应整个当作搜索关键词" });
+                snapshot.Memory.Add(new MemoryNode { Kind = MemoryKind.Shared, LearningKind = "focus", Topic = "材料科学",
+                    Text = "我这阵子在读材料科学" });
+                snapshot.Memory.Add(new MemoryNode { Kind = MemoryKind.Interest, Source = "主人在聊天中提起",
+                    Text = "我喜欢你聊摄影时先听我说完" });
                 var topics = ZhihuReadingTopics.Make(snapshot, new List<ZhihuPost>());
                 Check(topics.Any(t => t.Query == "AI创作" && t.Source == "我的人设") &&
-                    topics.Any(t => t.Query == "Claude 编程" && t.Source == "主人的兴趣"),
-                    "GPT and Claude in the persona and extracted conversation topics influence searches");
+                    topics.Any(t => t.Query == "Claude 编程" && t.Source == "主人的兴趣") &&
+                    topics.Any(t => t.Query == "材料科学" && t.Source == "主人的近期关注") && !topics.Any(t => t.Query.Contains("摄影")),
+                    "Personal interests and recent focus influence searches without using legacy interaction preferences");
                 await f.Companion.SendAsync("记住我喜欢游戏", token);
+                const string preference = "我喜欢你聊游戏时先听我说完";
+                await f.Companion.SendAsync("记住" + preference, token);
                 await f.Account.ConnectAsync("fake-transport", token);
                 f.Search = q => Task.FromResult(Rows(q, 9800 + f.Queries.Count * 10));
                 using (var reader = new ZhihuReadingService(f.Companion, () => f.Now))
@@ -263,11 +277,15 @@ namespace ZhihuPet
                     reader.SetEnabled(true);
                     var first = WireAnswer(server, Decision(true));
                     var result = await reader.ReadAsync(token);
-                    var payload = new JavaScriptSerializer().Deserialize<WireRequest>(await first);
+                    var json = new JavaScriptSerializer();
+                    var payload = json.Deserialize<WireRequest>(await first);
+                    var reflection = json.Deserialize<WireReflection>(payload.messages[1].Content);
                     Check(payload.model == "model-under-test" && payload.max_tokens == ZhihuReadingService.ReflectionOutputTokens &&
                         payload.messages[0].Role == "system" && payload.messages[0].Content.StartsWith(prompt, StringComparison.Ordinal) &&
-                        payload.messages[1].Content.Contains("我喜欢游戏") && payload.messages[1].Content.Contains(result.Entry.Summary),
-                        "Real Chat Completions contains full untruncated persona, a related memory, official excerpt and bounded output");
+                        reflection.source_excerpt == result.Entry.Summary && reflection.interaction_preference == preference &&
+                        reflection.memories.Any(n => n["kind"] == "Interest" && n["text"] == "我喜欢游戏") &&
+                        reflection.memories.All(n => n["text"] != preference),
+                        "Real reflection request preserves persona and excerpt, separating partner preferences from matching topic memories");
                     var chosen = reader.PrepareShare(true);
                     Check(result.Entry.Reflection != null && chosen != null && reader.MarkShown(chosen), "Model-selected real letter delivered");
                     var second = WireAnswer(server, Decision(false));
