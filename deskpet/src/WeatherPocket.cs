@@ -111,12 +111,7 @@ namespace ZhihuPet
             pocketCity.TextWrapping = TextWrapping.NoWrap;
             pocketCity.FontFamily = Paper.Face;
             Paper.Put(header, pocketCity);
-            pocketRefresh = WeatherTool("↻", "刷新天气", async delegate
-            {
-                if (latest == null) { await FindLocalWeather(); return; }
-                var place = latest.Place;
-                await RunQuery("forecast", "正在更新天气…", token => ReadForecast(place, token));
-            });
+            pocketRefresh = WeatherTool("↻", "刷新天气", async delegate { await RefreshWeather(); });
             var actions = new StackPanel { Orientation = Orientation.Horizontal };
             actions.Children.Add(pocketRefresh);
             actions.Children.Add(WeatherTool("↗", "展开天气详情", delegate { ExpandWeather(false); }));

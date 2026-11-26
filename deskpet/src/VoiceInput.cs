@@ -8,8 +8,14 @@ using System.Threading.Tasks;
 
 namespace ZhihuPet
 {
+    internal interface IDictation : IDisposable
+    {
+        void Start(Action<string> onText, Action<string> onFailure);
+        void Stop();
+    }
+
     // A single user-initiated utterance. Only the recognized text leaves the recognizer.
-    public sealed class VoiceInput : IDisposable
+    public sealed class VoiceInput : IDictation
     {
         private sealed class Session
         {

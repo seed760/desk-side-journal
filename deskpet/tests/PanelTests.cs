@@ -16,6 +16,14 @@ namespace ZhihuPet
 {
     internal static class PanelTests
     {
+        private sealed class DictationFixture : IDictation
+        {
+            internal int Calls;
+            public void Start(Action<string> onText, Action<string> onFailure) { Calls++; onText("听写测试"); }
+            public void Stop() { }
+            public void Dispose() { }
+        }
+
         private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
         {
             if (root is T) yield return (T)root;
@@ -95,7 +103,13 @@ namespace ZhihuPet
             try
             {
                 var service = new CompanionService("测试人设", temp);
-                panel = new DeskPanel(service) { Opacity = 0 };
+                int microphonePrompts = 0;
+                bool allowVoice = false;
+                var dictation = new DictationFixture();
+                var permissions = new DevicePermissions(temp,(window,feature) => {
+                    Check(feature == DeviceFeature.Microphone, "Only microphone consent for dictation"); microphonePrompts++; return allowVoice;
+                });
+                panel = new DeskPanel(service,permissions,dictation) { Opacity = 0 };
                 var area = SystemParameters.WorkArea;
                 var toy = new Rect(area.Right - 145, area.Bottom - 280, 140, 270);
                 // Keep the two integration-test windows invisible to the user.
@@ -144,9 +158,20 @@ namespace ZhihuPet
                 Check(panel.IsVisible && !mini.IsVisible, "History opens as full panel");
                 Layout(panel);
                 Check(Find<TextBox>(panel).Any(t => t.Text == "下次还想聊的事"), "Draft shared with history");
+                Check(!Find<TextBlock>(panel).Any(t => t.Text.Contains("deepseek-flash")), "Provider label stays out of the chat footer.");
+                var mic = Find<Button>(panel).Single(b => Equals(b.Content,"语音"));
+                mic.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); Layout(panel);
+                Check(microphonePrompts == 1 && permissions.Get(DeviceFeature.Microphone) == false &&
+                    Find<TextBox>(panel).Any(t => t.Text == "下次还想聊的事" && t.IsEnabled), "Declining dictation preserves typed input.");
                 panel.OpenMiniChat(area, toy);
                 Layout(mini);
                 Check(!panel.IsVisible && Find<TextBox>(mini).Single().Text == "下次还想聊的事", "Return to mini");
+                Click(mini,"语音输入");
+                Check(microphonePrompts == 1 && dictation.Calls == 0 && Find<TextBlock>(mini).Any(t => t.Text.Contains("键盘输入")), "Both chat surfaces share the microphone choice.");
+                allowVoice = true; permissions.Set(DeviceFeature.Microphone,null);
+                Click(mini, "语音输入"); Click(mini, "语音输入");
+                Check(microphonePrompts == 2 && dictation.Calls == 2 && Find<TextBox>(mini).Single().Text.Contains("听写测试"),
+                    "After one grant, each tap dictates directly into the editable draft.");
                 Click(mini, "连接与人设设置");
                 Check(!mini.IsVisible && panel.IsVisible, "Settings button opens full panel");
                 panel.OpenMiniChat(area, toy);

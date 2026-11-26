@@ -74,6 +74,7 @@ namespace ZhihuPet
         private static readonly HttpClient Client = MakeClient();
         private readonly HttpClient http;
         private readonly Func<CancellationToken, Task<WeatherPlace>> deviceLocation;
+        private readonly DevicePermissions permissions;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 128 * 1024, RecursionLimit = 16 };
         private CancellationTokenSource activeQuery;
         private string activeKind;
@@ -88,13 +89,17 @@ namespace ZhihuPet
         private readonly Border card;
         private WeatherReading latest;
 
-        public WeatherWindow(string dataDirectory) : this(dataDirectory, Client, WeatherLocation.ReadWindows) { }
+        public WeatherWindow(string dataDirectory) : this(dataDirectory, Client, WeatherLocation.ReadWindows, null) { }
+        internal WeatherWindow(string directory, DevicePermissions access) : this(directory, Client, WeatherLocation.ReadWindows, access) { }
 
-        internal WeatherWindow(string dataDirectory, HttpClient http, Func<CancellationToken, Task<WeatherPlace>> deviceLocation)
+        internal WeatherWindow(string dataDirectory, HttpClient http, Func<CancellationToken, Task<WeatherPlace>> deviceLocation,
+            DevicePermissions access = null)
         {
             this.http = http;
             this.deviceLocation = deviceLocation;
-            cacheFile = Path.Combine(dataDirectory ?? ProjectStorage.PrepareDefault(), "weather.json");
+            var directory = dataDirectory ?? ProjectStorage.PrepareDefault();
+            permissions = access ?? new DevicePermissions(directory);
+            cacheFile = Path.Combine(directory, "weather.json");
             Title = "知乎娘 · 查天气";
             Width = 420; MinWidth = 340; Height = 375; MinHeight = 305;
             FontFamily = Paper.Face; UseLayoutRounding = true;
@@ -133,7 +138,7 @@ namespace ZhihuPet
             manual = new Expander { Header = "手动选择城市", Content = cityPicker,
                 FontFamily = Paper.Face, Foreground = Paper.Ink, Margin = new Thickness(0, 15, 0, 0) };
             body.Children.Add(manual);
-            var source = Paper.Text("天气来自 Open-Meteo，城市检索来自 GeoNames。优先使用 Windows 位置，设备无定位数据时尝试向 ipwho.is 查询网络所在城市。", 11, Paper.Soft);
+            var source = Paper.Text("天气来自 Open-Meteo，城市检索来自 GeoNames。", 11, Paper.Soft);
             source.Margin = new Thickness(0, 13, 0, 0); body.Children.Add(source);
             detailContent = Paper.Card(Paper.Scroll(body), new Thickness(0), Paper.ColorOf("#FFFCF1"),
                 Paper.ColorOf("#8EA8AB"), 14);
@@ -144,7 +149,8 @@ namespace ZhihuPet
                 if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None && !matches.IsDropDownOpen)
                 { e.Handled = true; Close(); }
             };
-            Closed += delegate { closing = true; if (activeQuery != null) activeQuery.Cancel(); };
+            permissions.Changed += OnPermissionChanged;
+            Closed += delegate { closing = true; permissions.Changed -= OnPermissionChanged; if (activeQuery != null) activeQuery.Cancel(); };
             LoadCache();
             Loaded += async delegate
             {
@@ -172,9 +178,32 @@ namespace ZhihuPet
             status.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
             SetPocketStatus(text, error);
         }
-        internal Task FindLocalWeather()
+        private void OnPermissionChanged(DeviceFeature feature)
         {
-            return RunQuery("local", "正在查找你附近的天气…", async token =>
+            if (feature == DeviceFeature.Location && activeQuery != null && (activeKind == "local" || activeKind == "refresh"))
+                activeQuery.Cancel();
+        }
+
+        internal async Task FindLocalWeather()
+        {
+            bool? granted;
+            try { granted = permissions.Request(this, DeviceFeature.Location); }
+            catch (IOException) { Feedback("未能保存定位选择，可以手动选城。", true); return; }
+            catch (UnauthorizedAccessException) { Feedback("当前数据目录不可写，可以手动选城。", true); return; }
+            if (closing) return;
+            if (granted != true)
+            {
+                if (granted == false && latest != null && String.IsNullOrEmpty(latest.Place.Source))
+                {
+                    await RunQuery("forecast", "正在更新天气…", token => ReadForecast(latest.Place, token));
+                    return;
+                }
+                if (IsCompact && IsVisible) ExpandWeather(true);
+                manual.IsExpanded = true;
+                Feedback(""); city.Focus();
+                return;
+            }
+            await RunQuery("local", "正在查找你附近的天气…", async token =>
             {
                 var place = await deviceLocation(token);
                 token.ThrowIfCancellationRequested();
@@ -188,6 +217,18 @@ namespace ZhihuPet
                 Feedback("正在获取「" + place.name + "」的天气…");
                 await ReadForecast(place, token);
             });
+        }
+
+        private async Task RefreshWeather()
+        {
+            bool allowed = false;
+            try { allowed = permissions.Get(DeviceFeature.Location) == true; }
+            catch (IOException) { Feedback("未能读取定位选择，可以手动选城。",true); return; }
+            catch (UnauthorizedAccessException) { Feedback("无法读取设备权限，可以手动选城。",true); return; }
+            if (latest == null || (!String.IsNullOrEmpty(latest.Place.Source) && !allowed))
+            { await FindLocalWeather(); return; }
+            var place = latest.Place;
+            await RunQuery("refresh", "正在更新天气…", token => ReadForecast(place, token));
         }
 
         private async void StartSearch()
@@ -227,6 +268,7 @@ namespace ZhihuPet
                 "https://api.open-meteo.com/v1/forecast?latitude={0:R}&longitude={1:R}&current=temperature_2m,weather_code&temperature_unit=celsius&timezone=auto",
                 place.latitude.Value, place.longitude.Value);
             var observation = await Get<WeatherResponse>(uri, token);
+            token.ThrowIfCancellationRequested();
             var result = new WeatherReading { Place = place, Observation = observation,
                 SavedUtc = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture) };
             if (!result.Valid) throw new InvalidDataException();

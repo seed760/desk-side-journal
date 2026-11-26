@@ -3,12 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
-using System.Web.Script.Serialization;
+using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -16,176 +14,47 @@ using System.Windows.Threading;
 
 namespace ZhihuPet
 {
-    internal sealed class AgendaItem
-    {
-        public string Id { get; set; }
-        public string Title { get; set; }
-        public string CreatedUtc { get; set; }
-        public string DueUtc { get; set; }
-        public bool Done { get; set; }
-        public bool Reminded { get; set; }
-    }
-
-    internal sealed class AgendaStore
-    {
-        private readonly string directory;
-        private readonly string path;
-        private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
-
-        internal AgendaStore(string dataDirectory)
-        {
-            directory = string.IsNullOrWhiteSpace(dataDirectory)
-                ? ProjectStorage.PrepareDefault()
-                : Path.GetFullPath(dataDirectory);
-            path = Path.Combine(directory, "agenda.json");
-        }
-
-        internal static string Stamp(DateTimeOffset time)
-        {
-            return time.UtcDateTime.ToString("o", CultureInfo.InvariantCulture);
-        }
-
-        internal static DateTimeOffset Parse(string stamp)
-        {
-            return DateTimeOffset.ParseExact(stamp, "o", CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
-        }
-
-        internal List<AgendaItem> Read()
-        {
-            return Change(null);
-        }
-
-        internal List<AgendaItem> Add(string title, DateTimeOffset? due, DateTimeOffset now)
-        {
-            if (string.IsNullOrWhiteSpace(title) || title.Trim().Length > 120)
-                throw new ArgumentException("待办名称需要 1 至 120 个字符。");
-            return Change(items =>
-            {
-                items.Add(new AgendaItem
-                {
-                    Id = Guid.NewGuid().ToString("N"), Title = title.Trim(),
-                    CreatedUtc = Stamp(now), DueUtc = due.HasValue ? Stamp(due.Value) : null
-                });
-                return true;
-            });
-        }
-
-        internal List<AgendaItem> SetDone(string id, bool done)
-        {
-            return Change(items =>
-            {
-                var item = items.FirstOrDefault(x => x.Id == id);
-                if (item == null || item.Done == done) return false;
-                item.Done = done;
-                return true;
-            });
-        }
-
-        internal List<AgendaItem> Delete(string id)
-        {
-            return Change(items => items.RemoveAll(x => x.Id == id) > 0);
-        }
-
-        internal List<AgendaItem> TakeDue(DateTimeOffset now, List<string> titles)
-        {
-            return Change(items =>
-            {
-                foreach (AgendaItem item in items)
-                {
-                    if (!IsDue(item, now)) continue;
-                    item.Reminded = true;
-                    titles.Add(item.Title);
-                }
-                return titles.Count > 0;
-            });
-        }
-
-        internal static bool IsDue(AgendaItem item, DateTimeOffset now)
-        {
-            return !item.Done && !item.Reminded && item.DueUtc != null && Parse(item.DueUtc) <= now;
-        }
-
-        // Read the latest state while holding the writer lock, including for timer updates.
-        private List<AgendaItem> Change(Func<List<AgendaItem>, bool> update)
-        {
-            Directory.CreateDirectory(directory);
-            using (new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
-            {
-                var items = File.Exists(path)
-                    ? json.Deserialize<List<AgendaItem>>(File.ReadAllText(path, Encoding.UTF8))
-                    : new List<AgendaItem>();
-                if (items == null || items.Any(x => x == null || string.IsNullOrEmpty(x.Id) || string.IsNullOrEmpty(x.Title)))
-                    throw new InvalidDataException("待办文件格式有误。");
-                foreach (AgendaItem item in items)
-                {
-                    Parse(item.CreatedUtc);
-                    if (item.DueUtc != null) Parse(item.DueUtc);
-                }
-                if (update != null && update(items)) Save(items);
-                return items;
-            }
-        }
-
-        private void Save(List<AgendaItem> items)
-        {
-            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                byte[] data = new UTF8Encoding(false).GetBytes(json.Serialize(items));
-                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    stream.Write(data, 0, data.Length);
-                    stream.Flush(true);
-                }
-                if (File.Exists(path)) File.Replace(temp, path, null);
-                else File.Move(temp, path);
-            }
-            finally
-            {
-                if (File.Exists(temp)) File.Delete(temp);
-            }
-        }
-    }
-
     public sealed partial class AgendaView : Grid
     {
         private readonly AgendaStore store;
+        private readonly CompanionService service;
         private readonly DispatcherTimer timer = new DispatcherTimer(DispatcherPriority.Background);
-        private readonly TextBlock counts = new TextBlock();
-        private readonly TextBlock error = new TextBlock();
-        private readonly TextBox name = new TextBox();
-        private readonly TextBox time = new TextBox();
-        private readonly DatePicker date = new DatePicker();
-        private readonly CheckBox wantsReminder = new CheckBox { Content = "到点提醒" };
-        private readonly WrapPanel schedule = new WrapPanel();
         private readonly StackPanel list = new StackPanel();
+        private readonly Grid center = new Grid();
+        private readonly StackPanel footer = new StackPanel();
+        private readonly TextBlock heading = Paper.Text("待办手帐", 25, Paper.Ink, true);
+        private readonly TextBlock counts = Paper.Text("", 12, Paper.Soft);
+        private readonly TextBlock error = Paper.Text("", 12, Paper.Coral);
+        private readonly TextBox source = Paper.Input(true);
+        private readonly DatePicker reference = new DatePicker();
+        private bool referenceIsToday = true;
+        private readonly HashSet<string> folded = new HashSet<string>(StringComparer.Ordinal);
+        private Button noticesButton;
         private List<AgendaItem> items = new List<AgendaItem>();
-        private bool stopped;
+        private bool stopped, notices, reviewing;
+        private int retentionHours = 24;
+        private CancellationTokenSource parsing;
 
         public event Action<string> ReminderDue;
 
-        public AgendaView(string dataDirectory)
+        public AgendaView(string dataDirectory) : this(dataDirectory, null) {}
+        internal AgendaView(CompanionService companion) : this(companion.DataDirectory, companion) {}
+        private AgendaView(string dataDirectory, CompanionService companion)
         {
-            store = new AgendaStore(dataDirectory);
+            store = new AgendaStore(dataDirectory); service = companion;
             Language = XmlLanguage.GetLanguage("zh-CN");
             RowDefinitions.Add(Paper.Row()); RowDefinitions.Add(Paper.Row(true));
             RowDefinitions.Add(Paper.Row()); RowDefinitions.Add(Paper.Row());
-            BuildHeader();
-            BuildEntry();
-            error.Foreground = Paper.Coral;
-            error.FontSize = 13;
-            error.TextWrapping = TextWrapping.Wrap;
-            error.Visibility = Visibility.Collapsed;
-            error.Margin = new Thickness(0, 0, 0, 8);
-            Place(error, 2);
-            var scroll = new ScrollViewer
-            {
-                Content = list,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-            };
-            Place(scroll, 1);
+            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            noticesButton = SmallButton("知乎娘提醒", delegate { SwitchPage(!notices); });
+            noticesButton.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(noticesButton, Dock.Right); head.Children.Add(noticesButton);
+            head.Children.Add(heading); Children.Add(head);
+            Paper.Put(this, center, 1);
+            error.Margin = new Thickness(0, 4, 0, 3); SetError(null); Paper.Put(this, error, 2);
+            Paper.Put(this, footer, 3);
+            CreateComposer();
+            SwitchPage(false);
             TryUpdate(store.Read);
             timer.Interval = TimeSpan.FromSeconds(5);
             timer.Tick += delegate { CheckReminders(); };
@@ -193,241 +62,239 @@ namespace ZhihuPet
             Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(CheckReminders));
         }
 
-        public void Stop()
+        private static Button SmallButton(string caption, Action action, bool primary = false)
         {
-            stopped = true;
-            timer.Stop();
+            var b = Paper.Button(caption, action, primary);
+            b.MinHeight = 28; b.FontSize = 12; b.Padding = new Thickness(9, 3, 9, 3);
+            return b;
         }
 
-        private void Place(UIElement control, int row)
+        private readonly StackPanel composerPanel = new StackPanel();
+        private void CreateComposer()
         {
-            SetRow(control, row);
-            Children.Add(control);
-        }
-
-        private void BuildHeader()
-        {
-            var header = new StackPanel();
-            header.Children.Add(Paper.Text("学习待办", 29, Paper.Ink, true));
-            counts.FontSize = 13;
-            counts.FontFamily = Paper.BodyFace; counts.Foreground = Paper.Soft;
-            counts.Margin = new Thickness(1, 6, 0, 0);
-            header.Children.Add(counts);
-            Place(new Border { Child = header, BorderBrush = Paper.ColorOf("#AEC2C8"),
-                BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 0, 0, 12) }, 0);
-        }
-
-        private void BuildEntry()
-        {
-            var fields = new StackPanel();
-            var input = new Grid { Background = Brushes.Transparent };
-            input.ColumnDefinitions.Add(Paper.Col());
-            input.ColumnDefinitions.Add(new ColumnDefinition());
-            input.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var plus = Paper.Text("＋", 20, Paper.Blue);
-            plus.Margin = new Thickness(4, 0, 3, 0); input.Children.Add(plus);
-            name.MaxLength = 120;
-            name.FontSize = 14; name.FontFamily = Paper.BodyFace;
-            name.Foreground = Paper.Ink;
-            name.Padding = new Thickness(8, 5, 8, 5);
-            name.VerticalContentAlignment = VerticalAlignment.Center;
-            name.BorderThickness = new Thickness(0);
-            name.ToolTip = "例如：整理第三章的笔记";
-            AutomationProperties.SetName(name, "待办名称");
-            name.Background = Brushes.Transparent; name.CaretBrush = Paper.Blue;
-            var editor = new Grid(); editor.Children.Add(name);
-            var hint = Paper.Text("记一件事…", 14, Paper.Soft);
-            hint.Margin = new Thickness(9, 0, 0, 0); hint.IsHitTestVisible = false;
-            name.TextChanged += delegate { hint.Visibility = name.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
-            editor.Children.Add(hint); Paper.Put(input, editor, 0, 1);
-            var add = Paper.Button("添加", AddItem, true);
-            add.Margin = new Thickness(6, 0, 0, 0);
-            add.MinWidth = 57; add.MinHeight = 29;
-            SetColumn(add, 2);
-            input.Children.Add(add);
-            name.KeyDown += OnEnter;
-            time.KeyDown += OnEnter;
-            fields.Children.Add(new Border { Child = input, Background = Paper.Muted, BorderBrush = Paper.Line,
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(5) });
-            wantsReminder.Foreground = Paper.Soft;
-            wantsReminder.FontSize = 13;
-            wantsReminder.Margin = new Thickness(4, 7, 0, 0);
-            wantsReminder.VerticalContentAlignment = VerticalAlignment.Center;
-            wantsReminder.Checked += delegate
-            {
-                var future = DateTime.Now.AddMinutes(30);
-                date.SelectedDate = future.Date;
-                time.Text = future.ToString("HH:mm", CultureInfo.InvariantCulture);
-                schedule.Visibility = Visibility.Visible;
+            var inputFrame = new Grid();
+            source.MaxLength = 3000; source.MaxHeight = 75; source.MinHeight = 38;
+            source.Padding = new Thickness(7, 6, 7, 6);
+            source.BorderThickness = new Thickness(0); source.Background = Brushes.Transparent;
+            AutomationProperties.SetName(source, "待办原文");
+            inputFrame.Children.Add(source);
+            var hint = Paper.Text("把要做的事，或收到的一段消息贴在这里…", 13, Paper.Soft);
+            hint.Margin = new Thickness(8, 5, 8, 4); hint.IsHitTestVisible = false;
+            hint.VerticalAlignment = VerticalAlignment.Top; inputFrame.Children.Add(hint);
+            var content = new StackPanel();
+            content.Children.Add(inputFrame);
+            var actions = new Grid { Margin = new Thickness(6, 0, 4, 4) };
+            actions.ColumnDefinitions.Add(Paper.Col()); actions.ColumnDefinitions.Add(Paper.Col(true)); actions.ColumnDefinitions.Add(Paper.Col());
+            Paper.Put(actions, Paper.Text("原消息日期", 11, Paper.Soft));
+            reference.Width = 112; reference.FontSize = 12; reference.Language = Language;
+            reference.SelectedDate = DateTime.Today;
+            reference.SelectedDateChanged += delegate { referenceIsToday = !reference.SelectedDate.HasValue || reference.SelectedDate.Value.Date == DateTime.Today; };
+            reference.Margin = new Thickness(4, 0, 3, 0); reference.HorizontalAlignment = HorizontalAlignment.Left;
+            reference.ToolTip = "默认按今天理解“明天”和“下周一”";
+            AutomationProperties.SetName(reference, "原消息日期"); Paper.Put(actions, reference, 0, 1);
+            Action makeDraft = delegate { StartReview(source.Text, referenceIsToday ? DateTime.Today : reference.SelectedDate, null); };
+            var extract = SmallButton("整理成待办", makeDraft, true);
+            Paper.Put(actions, extract, 0, 2);
+            extract.IsEnabled = false;
+            source.TextChanged += delegate {
+                hint.Visibility = source.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                extract.IsEnabled = !String.IsNullOrWhiteSpace(source.Text);
             };
-            wantsReminder.Unchecked += delegate { schedule.Visibility = Visibility.Collapsed; };
-            fields.Children.Add(wantsReminder);
-            schedule.Visibility = Visibility.Collapsed;
-            schedule.Margin = new Thickness(0, 9, 0, 0);
-            date.Width = 147;
-            date.FontSize = 14;
-            date.SelectedDateFormat = DatePickerFormat.Short;
-            date.DisplayDateStart = DateTime.Today;
-            AutomationProperties.SetName(date, "提醒日期");
-            schedule.Children.Add(date);
-            time.Width = 65;
-            time.FontSize = 14;
-            time.TextAlignment = TextAlignment.Center;
-            time.VerticalContentAlignment = VerticalAlignment.Center;
-            time.MaxLength = 5;
-            time.Margin = new Thickness(8, 0, 0, 0);
-            time.ToolTip = "24 小时制，如 16:30";
-            AutomationProperties.SetName(time, "提醒时间，24 小时制");
-            schedule.Children.Add(time);
-            fields.Children.Add(schedule);
-            fields.Margin = new Thickness(0, 10, 0, 0);
-            Place(fields, 3);
+            source.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.Key == Key.Enter && e.ImeProcessedKey == Key.None && Keyboard.Modifiers == ModifierKeys.Control && extract.IsEnabled)
+                { e.Handled = true; makeDraft(); }
+            };
+            content.Children.Add(actions);
+            var card = Paper.Card(content, new Thickness(3), Paper.White, Paper.ColorOf("#B6C8C4"), 10);
+            card.Margin = new Thickness(0, 8, 0, 0); composerPanel.Children.Add(card);
+            composerPanel.Loaded += delegate { if (referenceIsToday) reference.SelectedDate = DateTime.Today; };
         }
 
-        private void OnEnter(object sender, KeyEventArgs e)
+        private void SwitchPage(bool showNotices)
         {
-            if (e.Key == Key.Return)
-            {
-                e.Handled = true;
-                AddItem();
-            }
+            notices = showNotices;
+            SetError(null);
+            center.Children.Clear(); footer.Children.Clear();
+            if (reviewing && !notices) { ShowReview(); return; }
+            var body = new Grid(); body.RowDefinitions.Add(Paper.Row()); body.RowDefinitions.Add(Paper.Row(true));
+            counts.Margin = new Thickness(2, 0, 0, 7);
+            if (counts.Parent is Panel) ((Panel)counts.Parent).Children.Remove(counts);
+            body.Children.Add(counts);
+            if (list.Parent is ScrollViewer) ((ScrollViewer)list.Parent).Content = null;
+            Paper.Put(body, Paper.Scroll(list), 1); center.Children.Add(body);
+            if (notices) BuildRetention(); else footer.Children.Add(composerPanel);
+            Render();
         }
 
-        private void AddItem()
+        internal void ShowNotices() { SwitchPage(true); }
+        internal void StartPocketReview(string text, Action onSaved)
         {
-            string title = name.Text.Trim();
-            if (title.Length == 0)
-            {
-                SetError("先写下要做的事。");
-                name.Focus();
-                return;
-            }
-            DateTimeOffset? due = null;
-            if (wantsReminder.IsChecked == true)
-            {
-                DateTime clock;
-                if (!date.SelectedDate.HasValue || !DateTime.TryParseExact(time.Text.Trim(),
-                    new[] { "H:mm", "HH:mm" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out clock))
-                {
-                    SetError("请选择日期，并输入 24 小时制时间，例如 16:30。");
-                    return;
-                }
-                DateTime wall = DateTime.SpecifyKind(date.SelectedDate.Value.Date + clock.TimeOfDay, DateTimeKind.Unspecified);
-                if (TimeZoneInfo.Local.IsInvalidTime(wall))
-                {
-                    SetError("这个时间处于夏令时跳转时段，请换一个时间。");
-                    return;
-                }
-                due = new DateTimeOffset(wall, TimeZoneInfo.Local.GetUtcOffset(wall));
-                if (due.Value <= DateTimeOffset.Now)
-                {
-                    SetError("提醒时间需要晚于现在。");
-                    return;
-                }
-            }
-            if (TryUpdate(() => store.Add(title, due, DateTimeOffset.Now)))
-            {
-                name.Clear();
-                wantsReminder.IsChecked = false;
-                name.Focus();
-            }
-        }
-
-        private bool TryUpdate(Func<List<AgendaItem>> change)
-        {
-            try
-            {
-                items = change();
-                PocketStorageIssue = null;
-                SetError(null);
-                Render();
-                OnAgendaChanged();
-                return true;
-            }
-            catch (Exception ex)
-            {
-                if (!(ex is IOException || ex is UnauthorizedAccessException || ex is FormatException ||
-                      ex is InvalidOperationException || ex is ArgumentException || ex is InvalidDataException)) throw;
-                Render();
-                PocketStorageIssue = "无法读写待办，请稍后重试。";
-                SetError("无法读写待办。请检查数据文件和目录权限后重试。");
-                OnAgendaChanged();
-                return false;
-            }
-        }
-
-        private void SetError(string message)
-        {
-            error.Text = message ?? "";
-            error.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+            if (reviewing) { SwitchPage(false); SetError("请先保存或返回现有草稿，便笺原文仍会保留。"); return; }
+            StartReview(text, null, onSaved);
         }
 
         private void Render()
         {
+            int unread = items.Count(i => i.NoticeHours.HasValue);
+            noticesButton.Content = notices ? "返回待办" : "知乎娘提醒" + (unread == 0 ? "" : "  " + unread);
+            AutomationProperties.SetName(noticesButton, notices ? "返回待办" : "知乎娘提醒");
+            if (reviewing && !notices) return;
+            heading.Text = notices ? "知乎娘提醒" : "待办手帐";
             list.Children.Clear();
-            int done = items.Count(i => i.Done);
-            counts.Text = (items.Count - done) + " 项待办 · " + done + " 项已完成";
-            if (items.Count == 0)
+            if (notices)
             {
-                list.Children.Add(new TextBlock { Text = "还没有待办", Foreground = Paper.Soft, FontSize = 14,
-                    Margin = new Thickness(0, 17, 0, 0), HorizontalAlignment = HorizontalAlignment.Center });
+                counts.Text = unread == 0 ? "没有未读提醒" : unread + " 条未读";
+                foreach (var item in items.Where(i => i.NoticeHours.HasValue).OrderByDescending(i => i.NoticeUtc))
+                    list.Children.Add(NoticeRow(item));
                 return;
             }
-            foreach (AgendaItem item in OrderedItems)
+            int done = items.Count(i => i.Done);
+            counts.Text = (items.Count - done) + " 项待办  ·  " + done + " 项已划掉";
+            if (items.Count == 0)
             {
-                list.Children.Add(MakeRow(item));
+                var empty = Paper.Text("还没有待办", 16, Paper.Soft, true);
+                empty.HorizontalAlignment = HorizontalAlignment.Center; empty.Margin = new Thickness(0, 24, 0, 24);
+                list.Children.Add(empty); return;
+            }
+            foreach (var group in OrderedItems.GroupBy(t => String.IsNullOrWhiteSpace(t.Category) ? "未分类" : t.Category))
+            {
+                var sections = new StackPanel();
+                foreach (var project in group.GroupBy(t => t.Project ?? ""))
+                {
+                    var rows = new StackPanel();
+                    foreach (var item in project) rows.Children.Add(TaskRow(item));
+                    if (String.IsNullOrWhiteSpace(project.Key)) sections.Children.Add(rows);
+                    else sections.Children.Add(GroupHeading(project.Key, project.Count(), group.Key + "\n" + project.Key, rows, false));
+                }
+                var section = GroupHeading(group.Key, group.Count(), group.Key, sections, true);
+                var card = Paper.Card(section, new Thickness(9, 4, 9, 3), Paper.White, Paper.Line, 9);
+                card.Margin = new Thickness(0, 0, 2, 6); list.Children.Add(card);
             }
         }
 
-        private UIElement MakeRow(AgendaItem item)
+        private Expander GroupHeading(string label, int number, string key, Panel content, bool category)
         {
-            var row = new Grid { MinHeight = 48 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var check = new CheckBox { Template = Paper.TaskTick, IsChecked = item.Done, VerticalAlignment = VerticalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 11, 0) };
-            string toggle = (item.Done ? "重新打开" : "标为完成") + "：" + item.Title;
-            check.ToolTip = toggle;
-            AutomationProperties.SetName(check, toggle);
-            check.Click += delegate { TryUpdate(() => store.SetDone(item.Id, check.IsChecked == true)); };
-            row.Children.Add(check);
-            var detail = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-            var title = new TextBlock { Text = item.Title, FontSize = 16, FontFamily = Paper.BodyFace, Foreground = item.Done ? Paper.Soft : Paper.Ink,
-                TextWrapping = TextWrapping.Wrap };
+            var title = new DockPanel { LastChildFill = true };
+            var count = Paper.Text(number.ToString(CultureInfo.InvariantCulture), 11, Paper.Soft);
+            count.Margin = new Thickness(7, 1, 3, 0); DockPanel.SetDock(count, Dock.Right); title.Children.Add(count);
+            var caption = Paper.Text(label, category ? 15 : 13, category ? Paper.Ink : Paper.Blue, true);
+            caption.TextTrimming = TextTrimming.CharacterEllipsis; caption.ToolTip = label; title.Children.Add(caption);
+            var group = new Expander { Header = title, Content = content, IsExpanded = !folded.Contains(key),
+                Margin = category ? new Thickness(0) : new Thickness(10, 0, 0, 2), Padding = new Thickness(2) };
+            AutomationProperties.SetName(group, (category ? "分类：" : "项目：") + label);
+            group.Expanded += delegate(object sender, RoutedEventArgs e) { if (e.OriginalSource == group) folded.Remove(key); };
+            group.Collapsed += delegate(object sender, RoutedEventArgs e) { if (e.OriginalSource == group) folded.Add(key); };
+            return group;
+        }
+
+        private UIElement TaskRow(AgendaItem item)
+        {
+            var row = new Grid { Margin = new Thickness(3, 4, 0, 4) };
+            row.ColumnDefinitions.Add(Paper.Col()); row.ColumnDefinitions.Add(Paper.Col(true)); row.ColumnDefinitions.Add(Paper.Col());
+            var check = new CheckBox { Template = Paper.TaskTick, IsChecked = item.Done, Margin = new Thickness(0, 3, 8, 0),
+                VerticalAlignment = VerticalAlignment.Top };
+            string toggle = (item.Done ? "重新打开：" : "标为完成：") + item.Title;
+            check.ToolTip = toggle; AutomationProperties.SetName(check, toggle);
+            check.Click += delegate { TogglePocketItem(item.Id, check.IsChecked == true); }; Paper.Put(row, check);
+            var content = new StackPanel();
+            var title = Paper.Text(item.Title, 14, item.Done ? Paper.Soft : Paper.Ink);
             if (item.Done) title.TextDecorations = TextDecorations.Strikethrough;
-            detail.Children.Add(title);
-            if (item.DueUtc != null)
-            {
-                string when = AgendaStore.Parse(item.DueUtc).ToLocalTime().ToString("M 月 d 日 HH:mm",
-                    CultureInfo.InvariantCulture);
-                detail.Children.Add(new TextBlock { Text = (item.Reminded ? "已提醒 · " : "提醒 · ") + when,
-                    Foreground = item.Reminded || item.Done ? Paper.Soft : Paper.Blue, FontSize = 12, Margin = new Thickness(0, 2, 0, 0) });
+            content.Children.Add(title);
+            var meta = new List<string>();
+            if (item.AutoClosed) meta.Add("已到期");
+            meta.Add(DueLabel(item));
+            if (!String.IsNullOrWhiteSpace(item.People)) meta.Add(item.People);
+            if (!String.IsNullOrWhiteSpace(item.Location)) meta.Add(item.Location);
+            content.Children.Add(Paper.Text(String.Join(" · ", meta), 11, Paper.Soft));
+            if (!String.IsNullOrWhiteSpace(item.Notes)) content.Children.Add(Paper.Text(item.Notes, 12, Paper.Soft));
+            Paper.Put(row, content, 0, 1);
+            var edit = SmallButton("编辑", delegate { EditItem(item); }); edit.ToolTip = "编辑或删除";
+            edit.MinHeight = 24; edit.Padding = new Thickness(5, 1, 5, 1); edit.FontSize = 11;
+            edit.Margin = new Thickness(4, 0, 0, 0); edit.VerticalAlignment = VerticalAlignment.Top;
+            AutomationProperties.SetName(edit, "编辑：" + item.Title); Paper.Put(row, edit, 0, 2);
+            return new Border { BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = Paper.Line, Child = row };
+        }
+
+        private static string DueLabel(AgendaItem item)
+        {
+            return item.DueUtc == null ? "截止未定" : AgendaStore.Parse(item.DueUtc).ToLocalTime().ToString("MM/dd HH:mm", CultureInfo.InvariantCulture);
+        }
+
+        private static string NoticeLabel(AgendaItem item)
+        {
+            return item.NoticeHours == 0 ? "已到截止时间" : "提前 " + item.NoticeHours + " 小时提醒";
+        }
+
+        private UIElement NoticeRow(AgendaItem item)
+        {
+            var grid = new DockPanel();
+            var read = SmallButton("已读", delegate { TryUpdate(() => store.DismissNotice(item.Id, item.NoticeHours.Value, item.NoticeUtc)); });
+            AutomationProperties.SetName(read, "已读：" + item.Title); DockPanel.SetDock(read, Dock.Right); grid.Children.Add(read);
+            var text = new StackPanel();
+            text.Children.Add(Paper.Text(NoticeLabel(item) + "  ·  " + DueLabel(item), 12, item.NoticeHours == 0 ? Paper.Coral : Paper.Blue));
+            text.Children.Add(Paper.Text(item.Title, 15, Paper.Ink, true)); grid.Children.Add(text);
+            var card = Paper.Card(grid, new Thickness(9, 6, 8, 7), Paper.White, Paper.Line, 9);
+            card.Margin = new Thickness(0, 1, 2, 5); return card;
+        }
+
+        private void BuildRetention()
+        {
+            var tools = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            tools.Children.Add(Paper.Text("截止后保留", 12, Paper.Soft));
+            var hours = Paper.Input(); hours.Width = 53; hours.MaxLength = 4;
+            hours.Text = retentionHours.ToString(CultureInfo.InvariantCulture);
+            hours.Margin = new Thickness(5, 0, 4, 0); hours.Padding = new Thickness(5, 2, 4, 2);
+            AutomationProperties.SetName(hours, "到期保留小时"); tools.Children.Add(hours);
+            tools.Children.Add(Paper.Text("小时", 12, Paper.Soft));
+            var save = SmallButton("保存", delegate {
+                int value;
+                if (!Int32.TryParse(hours.Text.Trim(), out value) || value < 1 || value > 8760)
+                { SetError("请输入 1 到 8760 之间的整数小时。"); return; }
+                TryUpdate(() => store.SetRetentionHours(value));
+            });
+            save.Margin = new Thickness(7, 0, 0, 0); tools.Children.Add(save); footer.Children.Add(tools);
+        }
+
+        private bool TryUpdate(Func<List<AgendaItem>> change, bool background = false)
+        {
+            try {
+                items = change();
+                retentionHours = store.RetentionHours;
+                PocketStorageIssue = null;
+                if (!background || !reviewing) SetError(null);
+                Render(); OnAgendaChanged(); return true;
             }
-            SetColumn(detail, 1);
-            row.Children.Add(detail);
-            var delete = Paper.Button("×", () => TryUpdate(() => store.Delete(item.Id)));
-            delete.ToolTip = "删除这项待办"; delete.FontSize = 17; delete.Foreground = Paper.Soft;
-            delete.MinWidth = 26; delete.MinHeight = 26; delete.Padding = new Thickness(3, 0, 3, 0);
-            delete.Background = Brushes.Transparent; delete.BorderThickness = new Thickness(0);
-            delete.VerticalAlignment = VerticalAlignment.Center;
-            AutomationProperties.SetName(delete, "删除：" + item.Title);
-            SetColumn(delete, 2);
-            row.Children.Add(delete);
-            return new Border { BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Paper.Line,
-                Padding = new Thickness(3, 2, 0, 2), Child = row };
+            catch (Exception ex) {
+                if (!(ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException || ex is FormatException ||
+                    ex is InvalidOperationException || ex is ArgumentException)) throw;
+                PocketStorageIssue = "无法读写待办，请稍后重试。";
+                SetError(ex is ArgumentException || ex is InvalidOperationException ? ex.Message : PocketStorageIssue);
+                OnAgendaChanged(); return false;
+            }
+        }
+
+        private void SetError(string text)
+        {
+            error.Text = text ?? ""; error.Visibility = String.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void CheckReminders()
         {
-            var notify = ReminderDue;
-            if (stopped || notify == null) return;
+            if (stopped) return;
             DateTimeOffset now = DateTimeOffset.Now;
-            if (!items.Any(item => AgendaStore.IsDue(item, now))) return;
-            var due = new List<string>();
-            if (!TryUpdate(() => store.TakeDue(now, due)) || due.Count == 0) return;
-            string title = due[0].Length > 38 ? due[0].Substring(0, 38) + "…" : due[0];
-            notify(due.Count == 1 ? "到时间了：" + title : "有 " + due.Count + " 项待办到时间了，第一项是「" + title + "」。");
+            if (PocketStorageIssue == null && !items.Any(i => AgendaStore.NeedsAdvance(i, now, retentionHours))) return;
+            var changes = new List<AgendaItem>();
+            if (!TryUpdate(() => store.Advance(now, changes), true) || changes.Count == 0) return;
+            var first = changes[0];
+            var notify = ReminderDue;
+            if (notify != null) notify(NoticeLabel(first) + " · " + first.Title +
+                (changes.Count == 1 ? "" : " 等 " + changes.Count + " 项待办"));
+        }
+
+        public void Stop()
+        {
+            stopped = true; timer.Stop();
+            if (parsing != null) parsing.Cancel();
         }
     }
 }

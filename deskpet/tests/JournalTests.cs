@@ -59,7 +59,7 @@ namespace ZhihuPet
                 panel = new DeskPanel(new CompanionService("示例人设", data));
                 var root = (FrameworkElement)panel.Content;
                 string[] labels = { "聊天", "待办", "专注", "三子棋", "设置" };
-                string[] headings = { "桌边聊天", "学习待办", "专注计时", "三子棋", "设置" };
+                string[] headings = { "桌边聊天", "待办手帐", "专注计时", "三子棋", "设置" };
                 foreach (int width in new[] { 450, 728 })
                 {
                     int height = width < 500 ? 343 : 516;
@@ -74,8 +74,8 @@ namespace ZhihuPet
                         Check(Controls<TextBlock>(root).Any(t => t.IsVisible == root.IsVisible && t.Text == headings[i] &&
                             t.FontSize >= 20), "Correct page for " + labels[i]);
                         if (i != 1) continue;
-                        var add = Controls<Button>(root).Single(c => Equals(c.Content, "添加"));
-                        var input = Controls<TextBox>(root).Single(c => AutomationProperties.GetName(c) == "待办名称");
+                        var add = Controls<Button>(root).Single(c => Equals(c.Content, "整理成待办"));
+                        var input = Controls<TextBox>(root).Single(c => AutomationProperties.GetName(c) == "待办原文");
                         var row = Controls<CheckBox>(root).Single(c => AutomationProperties.GetName(c).Contains("读完第二章"));
                         Check(row.TranslatePoint(new Point(), root).Y < input.TranslatePoint(new Point(), root).Y,
                             "Task list is above its composer");

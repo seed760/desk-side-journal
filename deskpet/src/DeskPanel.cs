@@ -20,11 +20,12 @@ namespace ZhihuPet
         internal string ChatStoreDirectory { get { return service.ChatDataDirectory; } }
         internal ZhihuAccountService ZhihuAccount { get { return service.Zhihu; } }
         internal readonly DesktopPreferences DesktopPrefs;
+        internal readonly DevicePermissions Permissions;
         internal readonly ZhihuReadingService Reader;
         internal readonly ZhihuKnowledgeService Knowledge;
         internal bool FocusSessionRunning { get { return IsFocusRunning; } }
         private readonly AgendaView agenda;
-        private readonly VoiceInput voiceInput = new VoiceInput();
+        private readonly IDictation voiceInput;
         private readonly Grid stage = new Grid();
         private readonly Dictionary<string, Button> menu = new Dictionary<string, Button>();
         private readonly Dictionary<string, string> drafts = new Dictionary<string, string>();
@@ -40,10 +41,15 @@ namespace ZhihuPet
         private bool listening;
         private StackPanel conversationList;
         public event Action<string> CompanionNotice, ActivityChanged, ReplyReceived;
+        internal event Action<string> AgendaReminder;
 
-        public DeskPanel(CompanionService service)
+        public DeskPanel(CompanionService service) : this(service, null) { }
+
+        internal DeskPanel(CompanionService service, DevicePermissions permissions, IDictation dictation = null)
         {
             this.service = service;
+            voiceInput = dictation ?? new VoiceInput();
+            Permissions = permissions ?? new DevicePermissions(service.DataDirectory);
             DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
             Knowledge = new ZhihuKnowledgeService(service.ChatDataDirectory, service.Zhihu);
             Reader = new ZhihuReadingService(service);
@@ -63,8 +69,11 @@ namespace ZhihuPet
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
             UseLayoutRounding = true;
             Content = BuildNotebook();
-            agenda = new AgendaView(service.DataDirectory);
-            agenda.ReminderDue += Tell;
+            agenda = new AgendaView(service);
+            agenda.ReminderDue += delegate(string text) {
+                var notify = AgendaReminder;
+                if (!quitting && notify != null) notify(text);
+            };
             InitializeFocus();
             Navigate("chat");
             Closing += OnClosing;
@@ -222,10 +231,9 @@ namespace ZhihuPet
                 AddBubble(list, turn.Role == "user", turn.Content, persona, turn.Sources, turn.Role == "letter");
                 previousUtc = turn.SentAtUtc;
             }
-            var profile = service.ActiveProfile;
             chatStatus.Text = listening ? "正在听，请说话…" : chatError.Length > 0 ? chatError :
-                sending != null ? "正在等回复…" : profile.Name + "  ·  " + profile.Model +
-                    (profile.HasKey || IsLoopback(profile.BaseUrl) ? "" : "  ·  请先在连接设置中填写密钥");
+                sending != null ? "正在等回复…" : "";
+            chatStatus.Visibility = chatStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             chatStatus.Foreground = chatError.Length > 0 ? Paper.Coral : Paper.Soft;
             if (history.Count > 0 || sending != null)
                 Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { if (scroll == chatScroll) scroll.ScrollToEnd(); }));
@@ -265,6 +273,19 @@ namespace ZhihuPet
         {
             if (listening) { EndListening(); return; }
             if (composer == null || sending != null) return;
+            try
+            {
+                if (Permissions.Request(miniMode ? miniWindow : this, DeviceFeature.Microphone) != true)
+                {
+                    chatError = "当前使用键盘输入。可在「设置 → 接口 → 设备权限」开启听写。";
+                    FillConversation(); composer.Focus(); return;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!(ex is System.IO.IOException || ex is UnauthorizedAccessException)) throw;
+                chatError = "未能保存麦克风选择，可以继续打字。"; FillConversation(); return;
+            }
             listening = true; ShowVoiceButtonState(); chatError = ""; FillConversation();
             voiceInput.Start(delegate(string words) {
                 if (!listening || quitting || currentPage != "chat" || composer == null) return;

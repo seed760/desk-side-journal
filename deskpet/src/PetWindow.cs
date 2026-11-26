@@ -31,18 +31,18 @@ namespace ZhihuPet
         readonly Dictionary<int, TextBlock> keyLabels = new Dictionary<int, TextBlock>();
         TextBlock sleepLabel;
         HoverShortcuts shortcuts;
-        bool dismissUntilLeave, menuOpen, bubbleOpensHistory;
+        bool dismissUntilLeave, menuOpen, bubbleOpensHistory, bubbleOpensAgenda;
         readonly DispatcherTimer bubbleTimer = new DispatcherTimer();
         readonly DispatcherTimer hideDock = new DispatcherTimer();
         readonly DispatcherTimer roamTimer = new DispatcherTimer();
         readonly Random random = new Random();
         DesktopTray tray;
-        Window trayRecovery;
+        Window trayRecovery, reminderPopup;
         WeatherWindow weather;
         SpeechSynthesizer voice;
         Point downScreen, downWindow, lastPoint, velocity;
         DateTime lastMove, nextRoam, lastAttempt;
-        bool pressing, dragged, cleaned, exiting, shownTrayHint;
+        bool pressing, dragged, cleaned, exiting;
         string activity = "idle";
         static readonly string[] ShortNames = { "聊天", "待办", "专注", "下棋", "天气", "休息", "收起" };
 
@@ -92,6 +92,7 @@ namespace ZhihuPet
             LocationChanged += delegate { ReanchorTools(); };
             SizeChanged += delegate { ReanchorTools(); };
             panel.CompanionNotice += OnNotice;
+            panel.AgendaReminder += OnAgendaReminder;
             panel.ActivityChanged += delegate(string value) { activity = value; ScheduleRoam(); DelayKnowledge(); };
             panel.ReplyReceived += OnReply;
             bubbleTimer.Tick += delegate { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; };
@@ -214,7 +215,8 @@ namespace ZhihuPet
             bubble.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
             {
                 bubble.Visibility = Visibility.Hidden;
-                if (bubbleOpensHistory) OpenPage("history");
+                if (bubbleOpensAgenda) OpenPage("notices");
+                else if (bubbleOpensHistory) OpenPage("history");
                 e.Handled = true;
             };
             scene.Children.Add(bubble);
@@ -261,6 +263,7 @@ namespace ZhihuPet
             menu.Items.Add("打开桌边手记", null, delegate { OpenPage("journal"); });
             menu.Items.Add("聊聊", null, delegate { OpenPage("chat"); });
             menu.Items.Add("学习待办", null, delegate { OpenPage("agenda"); });
+            menu.Items.Add("知乎娘提醒", null, delegate { OpenPage("notices"); });
             menu.Items.Add("专注计时", null, delegate { OpenPage("focus"); });
             menu.Items.Add("三子棋", null, delegate { OpenPage("game"); });
             menu.Items.Add("查天气", null, delegate { OpenWeather(); });
@@ -286,6 +289,7 @@ namespace ZhihuPet
             int clip = compact.Length > 35 ? 34 : compact.Length;
             if (clip > 0 && char.IsHighSurrogate(compact[clip - 1]) && clip < compact.Length) clip--;
             bubbleOpensHistory = reply && clip < compact.Length;
+            bubbleOpensAgenda = false;
             bubbleText.Text = clip < compact.Length ? compact.Substring(0, clip) + "…" : compact;
             if (bubbleOpensHistory) bubbleText.Text += "  ↗";
             bubble.ToolTip = bubbleOpensHistory ? "点击阅读完整回复" : (reply ? "点击收起" : text);
@@ -300,6 +304,44 @@ namespace ZhihuPet
         {
             ShowBubble(text, 9);
             if (!panel.IsActive) tray.ShowNotice("知乎娘", text);
+        }
+
+        void OnAgendaReminder(string text)
+        {
+            if (cleaned || exiting) return;
+            if (IsVisible)
+            {
+                ShowBubble(text, 10);
+                bubbleOpensAgenda = true;
+                bubble.Background = Paper.Cream; bubble.BorderBrush = Paper.ColorOf("#B99157");
+                bubble.ToolTip = "打开知乎娘提醒"; AutomationProperties.SetName(bubble, "打开知乎娘提醒");
+            }
+            if ((!IsVisible || !panel.IsActive) && !tray.ShowNotice("知乎娘提醒", text, delegate { OpenPage("notices"); }) && !IsVisible)
+                ShowReminderPopup(text);
+        }
+
+        private void ShowReminderPopup(string text)
+        {
+            if (reminderPopup != null) reminderPopup.Close();
+            var window = new Window { Title = "知乎娘提醒", Width = 268, SizeToContent = SizeToContent.Height,
+                WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+                Topmost = true, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual };
+            var body = new StackPanel { Margin = new Thickness(12,9,12,10) };
+            var header = new DockPanel();
+            var close = Paper.Button("×", window.Close); close.MinHeight = 20; close.Padding = new Thickness(5,0,5,0);
+            AutomationProperties.SetName(close,"关闭提醒"); DockPanel.SetDock(close,Dock.Right); header.Children.Add(close);
+            header.Children.Add(Paper.Text("知乎娘提醒",15,Paper.Ink,true)); body.Children.Add(header);
+            var open = Paper.Button("", delegate { window.Close(); OpenPage("notices"); });
+            open.HorizontalContentAlignment = HorizontalAlignment.Left; open.Margin = new Thickness(0,5,0,0);
+            open.Content = Paper.Text(text,13,Paper.Ink); AutomationProperties.SetName(open,"打开知乎娘提醒"); body.Children.Add(open);
+            window.Content = Paper.Card(body, new Thickness(0), Paper.Cream, Paper.Line, 0);
+            var area = CurrentWorkArea();
+            window.ContentRendered += delegate { window.Left = area.Right - window.ActualWidth - 10; window.Top = area.Bottom - window.ActualHeight - 10; };
+            window.Left = area.Right - window.Width - 10; window.Top = area.Bottom - 125;
+            var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            timeout.Tick += delegate { window.Close(); };
+            window.Closed += delegate { timeout.Stop(); if (reminderPopup == window) reminderPopup = null; };
+            reminderPopup = window; window.Show(); timeout.Start();
         }
 
         void OnReply(string text)
@@ -329,6 +371,7 @@ namespace ZhihuPet
             Add(menu, "打开桌边手记", delegate { OpenPage("journal"); });
             Add(menu, "聊聊", delegate { OpenPage("chat"); }, null, "L");
             Add(menu, "学习待办", delegate { OpenPage("agenda"); }, null, "D");
+            Add(menu, "知乎娘提醒", delegate { OpenPage("notices"); });
             Add(menu, "专注计时", delegate { OpenPage("focus"); }, null, "F");
             Add(menu, "一起下三子棋", delegate { OpenPage("game"); }, null, "G");
             Add(menu, "查天气", OpenWeather, null, "W");
@@ -358,7 +401,7 @@ namespace ZhihuPet
             Add(menu, "空闲时散步", delegate { prefs.Roam = !prefs.Roam; ScheduleRoam(); Persist(); }, prefs.Roam);
             Add(menu, "朗读聊天回复", delegate { prefs.Speak = !prefs.Speak; if (!prefs.Speak && voice != null) voice.SpeakAsyncCancelAll(); Persist(); }, prefs.Speak);
             Add(menu, prefs.Sleeping ? "叫醒她" : "让她休息", ToggleSleep, null, "Z");
-            Add(menu, "暂时收起到托盘", HideToTray, null, "单击蓝色「知」唤回");
+            Add(menu, "暂时收起到托盘", HideToTray);
             Add(menu, "退出桌宠", ExitApp);
             menu.IsOpen = true;
         }
@@ -530,7 +573,7 @@ namespace ZhihuPet
         {
             HideKnowledge(); DelayKnowledge();
             DismissTools();
-            if (prefs.Sleeping) ToggleSleep();
+            if (prefs.Sleeping && route != "notices") ToggleSleep();
             CloseCompactWeather();
             if (route == "chat" || route == "agenda" || route == "focus")
             {
@@ -542,6 +585,7 @@ namespace ZhihuPet
             }
             bool wasVisible = panel.IsVisible;
             if (route == "reading" || route == "memory") panel.OpenSettingsPart(route);
+            else if (route == "notices") panel.OpenAgendaNotices();
             else panel.Navigate(route == "journal" ? "agenda" : route == "history" ? "chat" : route);
             if (!wasVisible)
             {
@@ -611,7 +655,7 @@ namespace ZhihuPet
         {
             if (weather == null)
             {
-                AttachWeather(new WeatherWindow(dataDir));
+                AttachWeather(new WeatherWindow(dataDir, panel.Permissions));
             }
             ShowWeatherPocket();
         }
@@ -647,11 +691,6 @@ namespace ZhihuPet
             if (panel.IsVisible) panel.Hide();
             if (weather != null && !weather.IsCompact) weather.Close();
             Hide();
-            if (registered && !shownTrayHint)
-            {
-                shownTrayHint = true;
-                tray.ShowNotice("知乎娘已收起", "单击任务栏右下角的蓝色「知」叫她回来。也可以在小箭头里找到我，或重新打开桌宠。");
-            }
         }
 
         private void ShowTrayUnavailable()
@@ -731,6 +770,9 @@ namespace ZhihuPet
         {
             if (cleaned) return;
             cleaned = true;
+            if (reminderPopup != null) reminderPopup.Close();
+            panel.CompanionNotice -= OnNotice;
+            panel.AgendaReminder -= OnAgendaReminder;
             CloseTrayRecovery();
             if (stacking != null) stacking.Dispose();
             RefreshFigureMotion();

@@ -60,7 +60,7 @@ namespace ZhihuPet
         {
             panel.Navigate("agenda");
             Layout(panel);
-            var detailName = All<TextBox>(panel).Single(t => t.MaxLength == 120);
+            var detailName = All<TextBox>(panel).Single(t => AutomationProperties.GetName(t) == "待办原文");
             detailName.Text = "完整手记里未提交的草稿";
             Build(panel, card, "BuildPocketAgenda");
             Check(All<TextBlock>(card).Any(t => t.Text == "还没有待办"), "Empty agenda");
@@ -75,6 +75,11 @@ namespace ZhihuPet
             Composition(editor, TextCompositionManager.PreviewTextInputEvent);
             Enter(editor);
             Layout(card);
+            Layout(panel);
+            Check(store.Read().Count == 0 && All<Button>(panel).Any(b => Equals(b.Content, "确认加入待办")),
+                "Pocket opens review before any write");
+            Click(All<Button>(panel).Single(b => Equals(b.Content, "确认加入待办")));
+            Layout(card); Layout(panel);
             Check(editor.Text == "" && detailName.Text == "完整手记里未提交的草稿" &&
                 store.Read().Single().Title == "读完第二章", "Shared quick add preserves the detailed draft");
             var toggle = All<CheckBox>(card).Single();
@@ -85,21 +90,23 @@ namespace ZhihuPet
             var detailCheck = All<CheckBox>(panel).Single(c => AutomationProperties.GetName(c) == "重新打开：读完第二章");
             detailCheck.IsChecked = false; Click(detailCheck);
             detailName.Text = "整理资料";
-            Click(All<Button>(panel).Single(b => Object.Equals(b.Content, "添加")));
+            Click(All<Button>(panel).Single(b => Object.Equals(b.Content, "整理成待办")));
+            Layout(panel); Click(All<Button>(panel).Single(b => Equals(b.Content, "确认加入待办"))); Layout(panel);
             Layout(card);
             Check(All<CheckBox>(card).Count() == 2 && All<CheckBox>(card).All(c => c.IsChecked == false) &&
                 Object.ReferenceEquals(editor, All<TextBox>(card).Single()) && editor.Text == "继续写轻窗草稿",
                 "Changes from notebook update rows without rebuilding quick input");
+            Click(add); Layout(panel);
             using (File.Open(Path.Combine(directory, "agenda.json.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                Click(add);
+                Click(All<Button>(panel).Single(b => Equals(b.Content, "确认加入待办")));
                 Check(editor.Text == "继续写轻窗草稿" && All<TextBlock>(card).Any(t => t.Text.Contains("无法读写待办")),
                     "Failed write keeps draft and explains error");
             }
             Build(panel, card, "BuildPocketFocus");
             Build(panel, card, "BuildPocketAgenda");
             Check(All<TextBox>(card).Single().Text == "继续写轻窗草稿", "Draft survives switching cards");
-            Click(All<Button>(card).Single()); Layout(card);
+            Click(All<Button>(panel).Single(b => Equals(b.Content, "确认加入待办"))); Layout(card);
             Check(store.Read().Count == 3 && All<CheckBox>(card).Count() == 2 &&
                 All<TextBox>(card).Single().Text.Length == 0, "Retry succeeds and row count stays bounded");
         }

@@ -14,6 +14,7 @@ namespace ZhihuPet
         private const uint Add = 0, Modify = 1, Delete = 2, SetVersion = 4;
         private const uint Message = 1, IconFlag = 2, Tip = 4, Info = 16, ShowTip = 128;
         private readonly Action recall, lost;
+        private Action openNotice;
         private readonly Icon icon;
         private readonly DispatcherTimer check = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         private readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
@@ -50,7 +51,7 @@ namespace ZhihuPet
 
         internal void SetStowed(bool stowed, string title)
         {
-            tip = stowed ? "知乎娘已收起 · 单击蓝色「知」叫她回来" : title;
+            tip = stowed ? "知乎娘已收起" : title;
             if (registered) EnsureRegistered();
             if (stowed && !disposed) check.Start(); else check.Stop();
         }
@@ -83,14 +84,16 @@ namespace ZhihuPet
             return Shell_NotifyIconGetRect(ref id, out rect) >= 0 && rect.Right > rect.Left && rect.Bottom > rect.Top;
         }
 
-        internal void ShowNotice(string title, string message)
+        internal bool ShowNotice(string title, string message, Action onClick = null)
         {
-            if (!registered || disposed) return;
+            if (!registered || disposed) return false;
             var data = Data(Info);
             data.InfoTitle = title.Length > 63 ? title.Substring(0, 63) : title;
             data.InfoText = message.Length > 255 ? message.Substring(0, 255) : message;
             data.InfoFlags = 1;
-            notify(Modify, ref data);
+            bool displayed = notify(Modify, ref data);
+            if (displayed) openNotice = onClick;
+            return displayed;
         }
 
         private IconData Data(uint flags)
@@ -115,7 +118,8 @@ namespace ZhihuPet
             int evt = (int)(payload & 0xffff);
             handled = true;
             const int select = 0x400, keySelect = 0x401, balloonClick = 0x405;
-            if (evt == select || evt == keySelect || evt == balloonClick || evt == 0x202) recall();
+            if (evt == balloonClick) (openNotice ?? recall)();
+            else if (evt == select || evt == keySelect || evt == 0x202) recall();
             if ((version4 && evt == 0x7B) || (!version4 && evt == 0x205))
             {
                 long pos = wParam.ToInt64();

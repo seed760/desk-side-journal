@@ -40,6 +40,7 @@ namespace ZhihuPet
                 .Select(source => Find<ContextMenu>(source.RootVisual)).First(m => m != null && m.IsOpen);
             var item = menu.Items.OfType<MenuItem>().Single(m =>
                 Convert.ToString(m.Header).StartsWith("暂时收起到托盘", StringComparison.Ordinal));
+            Check(String.IsNullOrEmpty(item.InputGestureText), "Stow has no extra menu caption");
             item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             menu.IsOpen = false;
         }
@@ -156,10 +157,12 @@ namespace ZhihuPet
                 finally { live.Hide(); live.Cleanup(); }
 
                 bool present = false, available = true, locatable = true;
+                string balloonTitle = null;
                 DesktopTray.ShellOperation shell = delegate(uint operation, ref DesktopTray.IconData value) {
                     if (operation == 2) { present = false; return true; }
                     if (!available) return false;
                     if (operation == 0) { if (present) return false; present = true; return true; }
+                    if ((value.Flags & 16) != 0) balloonTitle = value.InfoTitle;
                     return present;
                 };
                 var pet = new PetWindow(panel, data, shell, hwnd => present && locatable) { Opacity = 0, ShowActivated = false };
@@ -173,6 +176,13 @@ namespace ZhihuPet
                     StowUsingMenu(pet);
                     Check(!pet.IsVisible && present && TaskbarEntry(pet) == null && !app.Dispatcher.HasShutdownStarted,
                         "Stow must repair a lost registration before hiding");
+                    Check(balloonTitle == null, "Stowing does not send an instructional balloon.");
+                    panel.DesktopPrefs.Sleeping = true;
+                    typeof(PetWindow).GetMethod("OnAgendaReminder", PrivateInstance).Invoke(pet,new object[] { "钟点提醒" });
+                    Check(balloonTitle == "知乎娘提醒" && !pet.IsVisible, "A stowed or resting pet can send a task reminder.");
+                    TrayEvent(hwnd, 0x405); Pump(pet);
+                    Check(panel.IsVisible && panel.DesktopPrefs.Sleeping && !pet.IsVisible, "Clicking a reminder opens the notebook while the pet keeps resting.");
+                    panel.Hide(); panel.DesktopPrefs.Sleeping = false;
                     present = false;
                     SendMessage(hwnd, (int)RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
                     Check(present, "Registration is repaired on a shell restart");
@@ -198,6 +208,11 @@ namespace ZhihuPet
                     SendMessage(hwnd, (int)RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
                     Pump(pet);
                     Check(TaskbarEntry(pet) != null && !pet.IsVisible, "A failure after stow also produces a recovery entry");
+                    typeof(PetWindow).GetMethod("OnAgendaReminder", PrivateInstance).Invoke(pet,new object[] { "托盘不可用时仍应提醒" });
+                    var reminder = (Window)typeof(PetWindow).GetField("reminderPopup", PrivateInstance).GetValue(pet);
+                    Check(reminder != null && reminder.IsVisible && !reminder.ShowActivated && !pet.IsVisible,
+                        "No shell balloon: show a time-limited, nonactivating reminder while the pet stays hidden.");
+                    reminder.Close();
                     pet.Recall();
                     Check(pet.IsVisible && TaskbarEntry(pet) == null, "Relaunch closes the recovery entry and restores the pet");
                     available = true;

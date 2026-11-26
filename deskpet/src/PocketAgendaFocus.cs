@@ -31,11 +31,6 @@ namespace ZhihuPet
             if (handler != null) handler();
         }
 
-        internal bool AddPocketItem(string title)
-        {
-            return TryUpdate(() => store.Add(title, null, DateTimeOffset.Now));
-        }
-
         internal void TogglePocketItem(string id, bool done)
         {
             TryUpdate(() => store.SetDone(id, done));
@@ -45,9 +40,16 @@ namespace ZhihuPet
     public partial class DeskPanel
     {
         private string pocketAgendaDraft = "";
+        private TextBox pocketAgendaEditor;
         private bool pocketAgendaComposing;
         private TextBlock pocketClock, pocketFocusCaption;
         private Button pocketFocusButton;
+
+        public void OpenAgendaNotices()
+        {
+            Navigate("agenda");
+            agenda.ShowNotices();
+        }
 
         private UIElement BuildPocketAgenda()
         {
@@ -59,28 +61,34 @@ namespace ZhihuPet
             footer.ColumnDefinitions.Add(Paper.Col(true));
             footer.ColumnDefinitions.Add(Paper.Col());
             var editorFrame = new Grid();
-            var input = Paper.Input();
-            input.MaxLength = 120;
+            var input = Paper.Input(true);
+            pocketAgendaEditor = input;
+            input.MaxLength = 3000; input.MaxHeight = 66;
             input.Text = pocketAgendaDraft;
             input.Padding = new Thickness(6, 2, 6, 2);
             input.MinHeight = 27; input.FontSize = 12;
             AutomationProperties.SetName(input, "便笺待办名称");
             editorFrame.Children.Add(input);
-            var placeholder = Paper.Text("记一件事…", 12, Paper.Soft);
+            var placeholder = Paper.Text("粘贴消息，整理待办…", 12, Paper.Soft);
             placeholder.Margin = new Thickness(8, 0, 0, 0);
             placeholder.IsHitTestVisible = false;
             placeholder.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             editorFrame.Children.Add(placeholder);
             Paper.Put(footer, editorFrame);
             Action submit = delegate {
-                if (!String.IsNullOrWhiteSpace(input.Text) && agenda.AddPocketItem(input.Text)) input.Clear();
-                input.Focus();
+                string draft = input.Text;
+                if (String.IsNullOrWhiteSpace(draft)) return;
+                if (IsPocketVisible) ExpandPocket();
+                else Navigate("agenda");
+                agenda.StartPocketReview(draft, delegate {
+                    if (pocketAgendaDraft == draft) pocketAgendaEditor.Clear();
+                });
             };
-            var add = Paper.Button("＋", submit);
-            add.Width = 30; add.MinHeight = 27; add.Padding = new Thickness(0);
-            add.FontSize = 17; add.Margin = new Thickness(5, 0, 0, 0);
-            add.Foreground = Paper.Blue; add.ToolTip = "添加待办";
-            AutomationProperties.SetName(add, "添加待办");
+            var add = Paper.Button("整理", submit);
+            add.Width = 40; add.MinHeight = 27; add.Padding = new Thickness(0);
+            add.FontSize = 12; add.Margin = new Thickness(5, 0, 0, 0);
+            add.Foreground = Paper.Blue; add.ToolTip = "在手记中核对草稿";
+            AutomationProperties.SetName(add, "整理待办");
             Paper.Put(footer, add, 0, 1);
             add.IsEnabled = !String.IsNullOrWhiteSpace(input.Text);
             input.TextChanged += delegate {

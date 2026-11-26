@@ -89,6 +89,42 @@ namespace ZhihuPet
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
 
+        private static void FirstChoice(string directory)
+        {
+            var httpLog = new WeatherServer();
+            int prompts = 0, positions = 0;
+            bool approved = false;
+            var consent = new DevicePermissions(directory, (owner, feature) => {
+                Check(feature == DeviceFeature.Location, "Request only weather access");
+                prompts++; return approved;
+            });
+            Func<CancellationToken,Task<WeatherPlace>> device = token => { positions++; return Task.FromResult<WeatherPlace>(null); };
+            using (var http = new HttpClient(httpLog))
+            {
+                var work = new Rect(0,0,800,600); var anchor = new Rect(350,240,100,160);
+                var window = new WeatherWindow(directory,http,device,consent) { Opacity = 0 };
+                window.ShowCompact(work,anchor);
+                Until(() => !window.IsCompact && Elements<Expander>(window).Single().IsExpanded);
+                Check(prompts == 1 && positions == 0 && httpLog.Requests.Count == 0, "Refusal directly opens the city picker without location requests.");
+                var picker = Elements<Expander>(window).Single();
+                Elements<TextBox>(picker).Single().Text = "北京"; Click(picker,"搜索城市");
+                Until(() => Elements<ComboBox>(picker).Single().SelectedItem != null); Click(picker,"查看天气");
+                Until(() => File.Exists(Path.Combine(directory,"weather.json")));
+                window.Close();
+                var reopened = new DevicePermissions(directory, (owner, feature) => { throw new Exception("Asked twice"); });
+                window = new WeatherWindow(directory,http,device,reopened) { Opacity = 0 };
+                window.ShowCompact(work,anchor); Until(() => httpLog.Requests.Count == 3);
+                Check(positions == 0 && HasText(window,"北京"),"A previously selected manual city can refresh without asking again.");
+                window.Close();
+                consent.Set(DeviceFeature.Location,null); approved = true;
+                window = new WeatherWindow(directory,http,device,consent) { Opacity = 0 };
+                window.ShowCompact(work,anchor); Until(() => HasText(window,"网络估算"));
+                Check(positions == 1 && prompts == 2 && httpLog.Requests.Any(u => u.Host == "ipwho.is"), "Opt-in obtains the city forecast automatically.");
+                window.Close();
+                Check(reopened.Get(DeviceFeature.Location) == true && reopened.Get(DeviceFeature.Microphone) == null, "Each device has a separate persistent choice.");
+            }
+        }
+
         private static void PocketForecast(string directory)
         {
             string file = Path.Combine(directory, "weather.json");
@@ -138,6 +174,7 @@ namespace ZhihuPet
 
         private static void PocketExclusivity(string directory)
         {
+            new DevicePermissions(directory).Set(DeviceFeature.Location,true);
             var panel = new DeskPanel(new CompanionService("test persona", directory));
             var pet = new PetWindow(panel, directory) { Opacity = 0, ShowActivated = false };
             var server = new WeatherServer();
@@ -274,9 +311,11 @@ namespace ZhihuPet
             try
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+                new DevicePermissions(directory).Set(DeviceFeature.Location,true);
                 AutomaticForecast(directory);
                 PocketForecast(directory);
                 PocketExclusivity(Path.Combine(directory, "pocket-routing"));
+                FirstChoice(Path.Combine(directory,"consent"));
             }
             finally
             {

@@ -59,7 +59,7 @@ namespace ZhihuPet
                         while (true)
                         {
                             token.ThrowIfCancellationRequested();
-                            if (watcher.Permission == GeoPositionPermission.Denied) throw Denied();
+                            if (watcher.Permission == GeoPositionPermission.Denied) return null;
                             var fix = watcher.Position;
                             if (watcher.Permission == GeoPositionPermission.Granted && fix != null &&
                                 fix.Location != null && !fix.Location.IsUnknown &&
@@ -71,20 +71,15 @@ namespace ZhihuPet
                         }
                     }
                 }
-                catch (UnauthorizedAccessException) { throw Denied(); }
-                catch (SecurityException) { throw Denied(); }
-                catch (COMException ex)
+                catch (UnauthorizedAccessException) { return null; }
+                catch (SecurityException) { return null; }
+                catch (COMException)
                 {
-                    if (ex.ErrorCode == unchecked((int)0x80070005)) throw Denied();
                     return null;
                 }
                 catch (PlatformNotSupportedException) { return null; }
             }, token);
         }
 
-        private static WeatherLocationException Denied()
-        {
-            return new WeatherLocationException("Windows 未允许访问位置。可以手动选择城市，或在系统位置设置中开启权限。");
-        }
     }
 }

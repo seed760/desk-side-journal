@@ -198,6 +198,30 @@ namespace ZhihuPet
             probeStatus.Margin = new Thickness(0, 7, 0, 0); form.Children.Add(probeStatus);
             var location = Paper.Text("接口与聊天记录保存目录：" + service.ChatDataDirectory, 11, Paper.Soft);
             location.Margin = new Thickness(0, 9, 0, 0); form.Children.Add(location);
+            var devices = new StackPanel();
+            PermissionChoice(devices, DeviceFeature.Location, "天气定位");
+            PermissionChoice(devices, DeviceFeature.Microphone, "语音输入");
+            form.Children.Add(new Expander { Header = "设备权限", Content = devices, Margin = new Thickness(0,12,0,0) });
+        }
+
+        private void PermissionChoice(Panel panel, DeviceFeature feature, string label)
+        {
+            var choice = Paper.Choice();
+            choice.Items.Add("使用时询问"); choice.Items.Add("允许"); choice.Items.Add(feature == DeviceFeature.Location ? "手动选城" : "仅用键盘");
+            bool? saved;
+            try { saved = Permissions.Get(feature); }
+            catch (Exception ex)
+            {
+                if (!(ex is System.IO.IOException || ex is UnauthorizedAccessException)) throw;
+                panel.Children.Add(Paper.Text(label + "权限暂时无法读取。", 12, Paper.Coral)); return;
+            }
+            choice.SelectedIndex = !saved.HasValue ? 0 : saved.Value ? 1 : 2;
+            System.Windows.Automation.AutomationProperties.SetName(choice, label + "权限");
+            choice.SelectionChanged += delegate {
+                int index = choice.SelectedIndex;
+                SettingAction(delegate { Permissions.Set(feature, index == 0 ? (bool?)null : index == 1); }, label + "偏好已保存。");
+            };
+            Paper.Labelled(panel,label,choice);
         }
         private void BuildPersonaSettings(StackPanel form)
         {
