@@ -4,7 +4,8 @@ $project = $PSScriptRoot
 function Copy-Motions([string]$source, [string]$target) {
     $directory = Join-Path $target 'motions'
     $null = New-Item -ItemType Directory -Path $directory -Force
-    foreach ($name in @('idle2.zip','sleep.zip','phone.zip','spin.zip')) {
+    foreach ($name in @('idle2.zip','sleep.zip','phone.zip','spin.zip',
+                         'compare-sheet.zip','compare-png.zip','compare-mov.zip')) {
         Copy-Item -LiteralPath (Join-Path $source $name) -Destination $directory -Force
     }
 }

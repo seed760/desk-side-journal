@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -117,7 +117,7 @@ namespace ZhihuPet
             {
                 ReanchorTools();
                 RefreshFigureMotion();
-                ShowBubble(prefs.Sleeping ? "动作测试版 · 右键试播。点我就醒。" : "动作测试版 · 右键试播", 7);
+                ShowBubble(prefs.Sleeping ? "动作测试版 · 点我就醒。" : "右键 → 三种格式对比", 7);
             };
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
             {
@@ -366,9 +366,15 @@ namespace ZhihuPet
         {
             menuOpen = true;
             DismissTools();
+            BuildPetMenu().IsOpen = true;
+        }
+
+        internal ContextMenu BuildPetMenu()
+        {
             var menu = new ContextMenu { PlacementTarget = this, Placement = PlacementMode.MousePoint, FontSize = 14,
                 FontFamily = Paper.Face, Background = Paper.White, Foreground = Paper.Ink, BorderBrush = Paper.Line };
             menu.Closed += delegate { menuOpen = false; if (stacking != null) stacking.QueueRefresh(); };
+            menu.Items.Add(BuildComparisonMenu());
             menu.Items.Add(BuildMotionMenu());
             Add(menu, "打开桌边手记", delegate { OpenPage("journal"); });
             Add(menu, "聊聊", delegate { OpenPage("chat"); }, null, "L");
@@ -405,7 +411,7 @@ namespace ZhihuPet
             Add(menu, prefs.Sleeping ? "叫醒她" : "让她休息", ToggleSleep, null, "Z");
             Add(menu, "暂时收起到托盘", HideToTray);
             Add(menu, "退出桌宠", ExitApp);
-            menu.IsOpen = true;
+            return menu;
         }
 
         static void Add(ItemsControl menu, string title, Action action, bool? check = null, string keyHint = "")
@@ -555,6 +561,11 @@ namespace ZhihuPet
         {
             if (shortcuts != null) shortcuts.Refresh();
             if (pressing || !IsVisible) return;
+            if (IsComparison(currentAction))
+            {
+                velocity = new Point();
+                return;
+            }
             if (Math.Abs(velocity.X) + Math.Abs(velocity.Y) > 1)
             {
                 Point desired = new Point(Left + velocity.X, Top + velocity.Y);

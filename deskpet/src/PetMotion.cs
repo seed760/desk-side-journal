@@ -38,14 +38,33 @@ namespace ZhihuPet
         internal MenuItem BuildMotionMenu()
         {
             var group = new MenuItem { Header = "动作试播", FontFamily = Paper.Face };
-            var actions = new[] { PetAction.Automatic, PetAction.Idle1, PetAction.Idle2, PetAction.Spin, PetAction.Phone, PetAction.Sleep };
-            var names = new[] { "自动待机", "待机一", "待机二", "转圈", "玩手机", "睡觉" };
-            for (int i = 0; i < actions.Length; i++)
-            {
-                var choice = actions[i];
-                Add(group, names[i], delegate { SelectAction(choice); }, choice == (prefs.Sleeping ? PetAction.Sleep : selectedAction));
-            }
+            AddAction(group, "自动待机", PetAction.Automatic);
+            AddAction(group, "待机一", PetAction.Idle1);
+            AddAction(group, "待机二", PetAction.Idle2);
+            AddAction(group, "转圈", PetAction.Spin);
+            AddAction(group, "玩手机", PetAction.Phone);
+            AddAction(group, "睡觉", PetAction.Sleep);
             return group;
+        }
+
+        private MenuItem BuildComparisonMenu()
+        {
+            var group = new MenuItem { Header = "三种格式对比", FontFamily = Paper.Face,
+                ToolTip = "从头播放同一段动作，停在最后一帧。再次选择即可重播。" };
+            AddAction(group, "精灵图集", PetAction.CompareSheet);
+            AddAction(group, "PNG 帧序列", PetAction.ComparePng);
+            AddAction(group, "透明 MOV", PetAction.CompareMov);
+            return group;
+        }
+
+        private void AddAction(MenuItem group, string title, PetAction action)
+        {
+            Add(group, title, delegate { SelectAction(action); }, action == (prefs.Sleeping ? PetAction.Sleep : selectedAction));
+        }
+
+        private static bool IsComparison(PetAction action)
+        {
+            return action == PetAction.CompareSheet || action == PetAction.ComparePng || action == PetAction.CompareMov;
         }
 
         private void SelectAction(PetAction action)
@@ -58,6 +77,14 @@ namespace ZhihuPet
                 return;
             }
             if (prefs.Sleeping) ToggleSleep();
+            if (IsComparison(action))
+            {
+                velocity = new Point();
+                bubbleTimer.Stop();
+                bubble.Visibility = Visibility.Hidden;
+                HideKnowledge();
+                DelayKnowledge();
+            }
             selectedAction = action;
             StartMotion(action == PetAction.Automatic ? FirstIdle() : action, false);
         }
@@ -105,7 +132,7 @@ namespace ZhihuPet
             }
             if (lastFrameShown)
             {
-                if (currentAction == PetAction.Phone || currentAction == PetAction.Sleep)
+                if (currentAction == PetAction.Phone || currentAction == PetAction.Sleep || IsComparison(currentAction))
                 {
                     heldPose = true;
                     StopDecoder();
@@ -126,6 +153,7 @@ namespace ZhihuPet
             {
                 if (player.Finished && player.Error != null)
                 {
+                    if (IsComparison(currentAction)) ShowBubble("这份对比素材无法读取。", 5);
                     failedMotions.Add(currentAction);
                     StopDecoder();
                     if (!prefs.Sleeping &&
@@ -168,8 +196,8 @@ namespace ZhihuPet
             figure.Opacity = prefs.Sleeping ? .83 : 1;
             if (!visible)
             {
-                // A hidden seated pet returns directly to its resting pose when recalled.
-                heldPose = prefs.Sleeping || selectedAction == PetAction.Phone;
+                // A seated pet or finished comparison recalls its last pose. An interrupted comparison restarts.
+                heldPose = prefs.Sleeping || selectedAction == PetAction.Phone || (IsComparison(selectedAction) && heldPose);
                 if (selectedAction == PetAction.Spin) selectedAction = PetAction.Automatic;
                 motionVisible = false;
                 StopDecoder();

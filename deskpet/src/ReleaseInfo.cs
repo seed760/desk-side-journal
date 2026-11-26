@@ -4,7 +4,7 @@ using System.Reflection;
 [assembly: AssemblyProduct("知乎娘桌宠")]
 [assembly: AssemblyVersion(ZhihuPet.ReleaseInfo.Version)]
 [assembly: AssemblyFileVersion(ZhihuPet.ReleaseInfo.Version + ".0")]
-[assembly: AssemblyInformationalVersion(ZhihuPet.ReleaseInfo.Version + "-motion-preview.1")]
+[assembly: AssemblyInformationalVersion(ZhihuPet.ReleaseInfo.Version + "-motion-preview.2")]
 
 namespace ZhihuPet
 {

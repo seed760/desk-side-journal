@@ -7,7 +7,7 @@ using System.Windows.Media.Imaging;
 
 namespace ZhihuPet
 {
-    internal enum PetAction { Automatic, Idle1, Idle2, Spin, Phone, Sleep }
+    internal enum PetAction { Automatic, Idle1, Idle2, Spin, Phone, Sleep, CompareSheet, ComparePng, CompareMov }
 
     internal sealed class IdleMotion : IDisposable
     {
@@ -32,6 +32,9 @@ namespace ZhihuPet
                 case PetAction.Spin: name = "spin"; break;
                 case PetAction.Phone: name = "phone"; break;
                 case PetAction.Sleep: name = "sleep"; break;
+                case PetAction.CompareSheet: name = "compare-sheet"; break;
+                case PetAction.ComparePng: name = "compare-png"; break;
+                case PetAction.CompareMov: name = "compare-mov"; break;
                 default: throw new ArgumentOutOfRangeException("action");
             }
             var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "motions", name + ".zip");

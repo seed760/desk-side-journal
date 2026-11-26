@@ -74,7 +74,7 @@ try {
     foreach ($name in @('Microsoft.Web.WebView2.Wpf.dll','Microsoft.Web.WebView2.Core.dll','runtimes/win-x64/native/WebView2Loader.dll','runtimes/win-arm64/native/WebView2Loader.dll','runtimes/win-x86/native/WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $name)).Hash + '  ' + $name)) { throw "Missing WebView2 package asset $name" }
     }
-    foreach ($name in @('idle2','sleep','phone','spin')) {
+    foreach ($name in @('idle2','sleep','phone','spin','compare-sheet','compare-png','compare-mov')) {
         $asset = 'motions/' + $name + '.zip'
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $asset)).Hash + '  ' + $asset)) {
             throw ('Missing motion archive: ' + $asset)

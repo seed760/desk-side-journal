@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
@@ -63,6 +64,107 @@ namespace ZhihuPet
             return left.SequenceEqual(right);
         }
 
+        static readonly string[] formatNames = { "精灵图集", "PNG 帧序列", "透明 MOV" };
+        static readonly PetAction[] formats = { PetAction.CompareSheet, PetAction.ComparePng, PetAction.CompareMov };
+
+        static MenuItem Comparison(PetWindow pet, int index)
+        {
+            var group = (MenuItem)pet.BuildPetMenu().Items[0];
+            Check((string)group.Header == "三种格式对比" && group.Items.Count == formats.Length,
+                "The three-format preview is the first submenu on the pet");
+            var item = (MenuItem)group.Items[index];
+            Check((string)item.Header == formatNames[index], "The format menu names and order match the source exports");
+            return item;
+        }
+
+        static void StartComparison(PetWindow pet, int index)
+        {
+            Comparison(pet,index).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(pet.CurrentAction == formats[index] && pet.MotionActive && !pet.HoldingPose && Comparison(pet,index).IsChecked,
+                "A format click starts a fresh run and checks its menu entry");
+        }
+
+        static void TestComparisonAssets()
+        {
+            using (var sheet = IdleMotion.Open(PetAction.CompareSheet))
+            using (var png = IdleMotion.Open(PetAction.ComparePng))
+            using (var mov = IdleMotion.Open(PetAction.CompareMov))
+            {
+                foreach (var clip in new[] { sheet, png, mov })
+                    Check(clip.Count == 44 && clip.RateNumerator == 12 && clip.RateDenominator == 1,
+                        "All three comparisons use the selected 44 frames at source speed");
+                bool sheetDiffers = false;
+                for (int i = 0; i < 44; i++)
+                {
+                    var a = sheet.Frame(i); var b = png.Frame(i); var c = mov.Frame(i);
+                    Check(a.PixelWidth == 416 && b.PixelWidth == 416 && c.PixelWidth == 416 &&
+                        a.PixelHeight == 384 && b.PixelHeight == 384 && c.PixelHeight == 384,
+                        "The three formats share one untrimmed canvas");
+                    Check(SamePixels(b, c), "PNG and MOV have identical decoded pixels at frame " + i);
+                    if (i % 11 == 0) sheetDiffers |= !SamePixels(a,b);
+                }
+                Check(sheetDiffers, "The sheet preserves its different partially transparent edges");
+            }
+        }
+
+        static void TestComparisonControls(PetWindow pet, Image figure, DeskPanel panel)
+        {
+            var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var velocity = typeof(PetWindow).GetField("velocity", flags);
+            var nextRoam = typeof(PetWindow).GetField("nextRoam", flags);
+            var movement = typeof(PetWindow).GetMethod("TickMovement", flags);
+            panel.DesktopPrefs.Roam = true;
+            var anchor = new Point(pet.Left,pet.Top);
+            for (int i = 0; i < formats.Length; i++)
+            {
+                using (var clip = IdleMotion.Open(formats[i]))
+                {
+                    var first = clip.Frame(0); var last = clip.Frame(clip.Count-1);
+                    velocity.SetValue(pet, new Point(24, 3));
+                    StartComparison(pet, i);
+                    nextRoam.SetValue(pet, DateTime.MinValue);
+                    movement.Invoke(pet, new object[] { null, EventArgs.Empty });
+                    movement.Invoke(pet, new object[] { null, EventArgs.Empty });
+                    Check(anchor == new Point(pet.Left,pet.Top) && (Point)velocity.GetValue(pet) == new Point(),
+                        "Starting a comparison cancels motion and prevents roaming");
+                    WaitFor(() => figure.Source != null && ((BitmapSource)figure.Source).PixelWidth == first.PixelWidth &&
+                        SamePixels((BitmapSource)figure.Source,first), "The comparison displays its first frame");
+                    WaitFor(() => pet.HoldingPose && !pet.MotionActive, "The comparison stops at its last frame");
+                    Check(SamePixels((BitmapSource)figure.Source,last) && anchor == new Point(pet.Left,pet.Top),
+                        "All formats remain at the same window anchor");
+                    if (i == 0)
+                    {
+                        StartComparison(pet,i);
+                        WaitFor(() => SamePixels((BitmapSource)figure.Source,first), "A second click replays from the start");
+                    }
+                    if (i == 1)
+                    {
+                        pet.Hide();
+                        Check(!pet.MotionActive && figure.Source == Art.Figure, "Hiding releases the comparison");
+                        pet.Show();
+                        WaitFor(() => pet.HoldingPose && !pet.MotionActive, "A completed comparison recalls its held pose");
+                        Check(SamePixels((BitmapSource)figure.Source,last), "Recall keeps the chosen comparison frame");
+                    }
+                }
+            }
+            Click(pet,"睡觉");
+            WaitFor(() => pet.HoldingPose && panel.DesktopPrefs.Sleeping, "Sleep supersedes a completed comparison");
+            StartComparison(pet,0);
+            Check(!panel.DesktopPrefs.Sleeping, "Choosing a format wakes the pet at normal opacity");
+            StartComparison(pet,2);
+            pet.Hide();
+            Check(!pet.MotionActive, "An interrupted hidden comparison releases its decoder");
+            pet.Show();
+            using (var clip = IdleMotion.Open(formats[2]))
+            {
+                var first = clip.Frame(0);
+                WaitFor(() => pet.CurrentAction == formats[2] && ((BitmapSource)figure.Source).PixelWidth == first.PixelWidth &&
+                    SamePixels((BitmapSource)figure.Source, first), "An interrupted comparison restarts from its first frame on recall");
+            }
+            Click(pet, "自动待机");
+            Check(pet.MotionActive && pet.CurrentAction == PetAction.Idle1, "Returning to automatic idle exits the comparison");
+        }
+
         [STAThread]
         internal static void Main()
         {
@@ -84,6 +186,7 @@ namespace ZhihuPet
                     }
                 }
             }
+            TestComparisonAssets();
             bool rejected = false;
             try { using (IdleMotion.Read(new MemoryStream(new byte[] { 1, 2, 3 }),360,384)) { } }
             catch (Exception e) { rejected = IdleMotion.IsMediaError(e); }
@@ -91,7 +194,7 @@ namespace ZhihuPet
 
             byte[] narrow = ShortFixture(null);
             byte[] wide = ShortFixture(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "motions", "phone.zip"));
-            Func<PetAction, IdleMotion> open = a => a == PetAction.Idle1 ?
+            Func<PetAction, IdleMotion> open = a => formats.Contains(a) ? IdleMotion.Open(a) : a == PetAction.Idle1 ?
                 IdleMotion.Read(new MemoryStream(narrow), 360, 384) : IdleMotion.Read(new MemoryStream(wide), 416, 384);
             var data = Path.Combine(Path.GetTempPath(), "ZhihuPet-motion-" + Guid.NewGuid().ToString("N"));
             var panel = new DeskPanel(new CompanionService("test", data));
@@ -130,11 +233,12 @@ namespace ZhihuPet
                 Click(pet, "玩手机"); Click(pet, "待机一");
                 WaitFor(() => pet.CurrentAction == PetAction.Idle1 && ((BitmapSource)figure.Source).PixelWidth == 360,
                     "An interrupted clip cannot overwrite its successor");
+                TestComparisonControls(pet, figure, panel);
                 pet.Cleanup();
                 Check(!pet.MotionActive && figure.Source == poster, "Shutdown stops work and releases the current frame");
             }
             finally { pet.Hide(); pet.Cleanup(); panel.ShutdownPanel(); if (Directory.Exists(data)) Directory.Delete(data, true); }
-            Console.WriteLine("Motion playback passed: five actual packs, canvas scale, menu, idle rotation, one-shots, sleep, tray and cancellation.");
+            Console.WriteLine("Motion playback passed: five actions, three source-speed comparison packs, shared anchors, replay, hold, sleep, tray and cancellation.");
         }
     }
 }
