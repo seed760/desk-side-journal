@@ -26,7 +26,15 @@ function ExpectFailure([string]$Reason) {
 try {
     $null = New-Item -ItemType Directory -Path (Join-Path $pet 'src'),(Join-Path $pet 'tests'),$ignoreHooks
     Copy-Item -LiteralPath (Join-Path $project 'build.ps1'),(Join-Path $project 'app.manifest') -Destination $pet
-    Copy-Item -LiteralPath (Join-Path $project 'art') -Destination $pet -Recurse
+    $fixtureArt = Join-Path $pet 'art'
+    $fixtureMotions = Join-Path $fixtureArt 'motions'
+    $null = New-Item -ItemType Directory -Path $fixtureMotions -Force
+    Get-ChildItem -LiteralPath (Join-Path $project 'art') | Where-Object Name -ne 'motions' | Copy-Item -Destination $fixtureArt -Recurse
+    # IdleMotionTests decodes the real clips. This fixture tracks tagged, distinguishable
+    # files through the release pipeline without re-archiving every animation in a dummy repo.
+    foreach ($clip in Get-ChildItem -LiteralPath (Join-Path $project 'art\motions') -Filter '*.zip') {
+        [IO.File]::WriteAllText((Join-Path $fixtureMotions $clip.Name), 'tagged ' + $clip.Name)
+    }
     Copy-Item -LiteralPath (Join-Path $project 'vendor') -Destination $pet -Recurse
     $releaseInfo = Join-Path $project 'src\ReleaseInfo.cs'
     Copy-Item -LiteralPath $releaseInfo -Destination (Join-Path $pet 'src')
@@ -66,7 +74,7 @@ try {
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry($personaName) -or
-            !$zip.GetEntry('deskpet/art/idle-motion.zip') -or !$zip.GetEntry('deskpet/art/idle.png') -or
+            !$zip.GetEntry('deskpet/art/motions/idle2.zip') -or !$zip.GetEntry('deskpet/art/idle.png') -or
             !$zip.GetEntry('deskpet/art/chillround/ChillRoundF.ttf') -or !$zip.GetEntry('deskpet/art/chillround/LICENSE.txt') -or
             !$zip.GetEntry('deskpet/art/fontqu-smile/Smile.ttf') -or !$zip.GetEntry('deskpet/art/fontqu-smile/LICENSE.txt') -or
             !$zip.GetEntry('deskpet/art/maoken-zhuyuan/Zhuyuan.ttf') -or !$zip.GetEntry('deskpet/art/maoken-zhuyuan/LICENSE.txt') -or
@@ -79,6 +87,11 @@ try {
     $checksums = Get-Content -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
     foreach ($name in @('Microsoft.Web.WebView2.Wpf.dll','Microsoft.Web.WebView2.Core.dll','runtimes/win-x64/native/WebView2Loader.dll','runtimes/win-arm64/native/WebView2Loader.dll','runtimes/win-x86/native/WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $name)).Hash + '  ' + $name)) { throw "Missing WebView2 package asset $name" }
+    }
+    foreach ($name in @('idle2','idle1','cookie','book','spin','hug','pat','phone','sleep','think','thanks')) {
+        $file = "motions/$name.zip"
+        if ([IO.File]::ReadAllText((Join-Path $released $file)) -cne ("tagged $name.zip")) { throw "Wrong tagged motion $file" }
+        if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $file)).Hash + '  ' + $file)) { throw "Missing pet motion $file" }
     }
     $fontLicense = Join-Path $released 'ChillRound-LICENSE.txt'
     $sourceLicense = [IO.File]::ReadAllText((Join-Path $pet 'art\chillround\LICENSE.txt'))

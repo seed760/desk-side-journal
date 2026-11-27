@@ -80,9 +80,9 @@ namespace ZhihuPet
                         var scene = (Grid)((Viewbox)pet.Content).Child;
                         var figure = scene.Children.OfType<Image>().First();
                         Point imageOrigin = figure.TranslatePoint(new Point(0, 0), pet);
-                        // Frozen metadata measured independently from the bundled, resting 360 x 384 PNG at alpha >= 32.
+                        // Frozen metadata measured independently from the bundled, resting 416 x 384 PNG at alpha >= 32.
                         double unit = figure.ActualHeight * size / 384;
-                        var body = new Rect(imageOrigin.X + 15 * unit, imageOrigin.Y, 325 * unit, 371 * unit);
+                        var body = new Rect(imageOrigin.X + 43 * unit, imageOrigin.Y + unit, 324 * unit, 370 * unit);
                         CheckCorners(new Rect(-1920, -200, 1920, 1080), body, size);
                         var source = PresentationSource.FromVisual(pet);
                         Matrix fromDevice = source.CompositionTarget.TransformFromDevice;

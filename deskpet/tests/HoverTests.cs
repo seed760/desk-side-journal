@@ -76,7 +76,8 @@ namespace ZhihuPet
                 var heart = scene.Children.OfType<System.Windows.Shapes.Path>().Single();
                 pet.GreetKanshan();
                 RunDispatcher(TimeSpan.FromMilliseconds(230));
-                Check(heart.Opacity > 0 && !heart.IsHitTestVisible && figure.Width == width && figure.Height == height,
+                Check(heart.Opacity > 0 && !heart.IsHitTestVisible && figure.Width == width && figure.Height == height &&
+                    figure.RenderTransform.Value.IsIdentity,
                     "Greeting Kanshan shows a heart without resizing or blocking the figure");
                 pet.GreetKanshan();
                 RunDispatcher(TimeSpan.FromMilliseconds(1060));
@@ -86,7 +87,8 @@ namespace ZhihuPet
                 Check(DesktopPreferences.Load(data).Sleeping && AutomationProperties.GetName(sleep).StartsWith("叫醒"),
                     "Sleep updates state and wake action");
                 pet.GreetKanshan();
-                Check(figure.Source == Art.Figure && heart.Opacity == 0, "Sleep cancels and blocks greetings");
+                RunDispatcher(TimeSpan.FromMilliseconds(250));
+                Check(pet.CurrentAction == PetAction.Sleep && heart.Opacity == 0, "Sleep cancels and blocks greetings");
                 sleep.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(!DesktopPreferences.Load(data).Sleeping, "Wake via same button");
                 dock.Visibility = Visibility.Visible;

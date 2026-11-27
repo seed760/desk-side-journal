@@ -23,7 +23,6 @@ namespace ZhihuPet
         readonly DesktopPreferences prefs;
         readonly Grid scene = new Grid();
         readonly Image figure = new Image();
-        readonly ScaleTransform stretch = new ScaleTransform(1, 1);
         readonly RotateTransform tilt = new RotateTransform();
         readonly Border bubble = new Border();
         readonly TextBlock bubbleText = new TextBlock();
@@ -62,11 +61,12 @@ namespace ZhihuPet
             ShowInTaskbar = false;
             ShowActivated = false;
             WindowStartupLocation = WindowStartupLocation.Manual;
-            scene.Width = 268;
+            scene.Width = 278;
             scene.Height = 358;
             SizePet();
             Content = new Viewbox { Child = scene, Stretch = Stretch.Uniform };
             BuildScene();
+            InitializeMotion();
             InitializeKnowledge();
             RestorePosition();
             BuildTray(shell, locateTray);
@@ -182,14 +182,10 @@ namespace ZhihuPet
             figure.VerticalAlignment = VerticalAlignment.Bottom;
             figure.HorizontalAlignment = HorizontalAlignment.Center;
             figure.RenderTransformOrigin = new Point(.5, .97);
-            var group = new TransformGroup();
-            group.Children.Add(stretch);
-            group.Children.Add(greetingTilt);
-            group.Children.Add(tilt);
-            figure.RenderTransform = group;
+            figure.RenderTransform = tilt;
             RenderOptions.SetBitmapScalingMode(figure, BitmapScalingMode.HighQuality);
             figure.Cursor = Cursors.Hand;
-            AutomationProperties.SetName(figure, "知乎娘，点击身体聊天，点击左边的看山互动并看小知识，拖动换位置");
+            AutomationProperties.SetName(figure, "知乎娘，单击聊天，双击摸头，点击看山互动并看小知识，拖动换位置");
             figure.MouseLeftButtonDown += OnDown;
             figure.MouseMove += OnMove;
             figure.MouseLeftButtonUp += OnUp;
@@ -444,6 +440,7 @@ namespace ZhihuPet
         void OnDown(object sender, MouseButtonEventArgs e)
         {
             DelayKnowledge();
+            BeginFigurePress(e.ClickCount);
             pressing = true; dragged = false; velocity = new Point();
             if (shortcuts != null) shortcuts.SetActive(false);
             downScreen = PointToScreen(e.GetPosition(this));
@@ -486,16 +483,7 @@ namespace ZhihuPet
                 if ((DateTime.UtcNow - lastMove).TotalMilliseconds > 100) velocity = new Point();
                 Persist();
             }
-            else if (prefs.Sleeping) ToggleSleep();
-            else
-            {
-                if (HitsKanshan(onFigure, figure.RenderSize))
-                {
-                    GreetKanshan();
-                    RequestKnowledge(true);
-                }
-                else OpenPage("chat");
-            }
+            CompleteFigurePress(HitsCurrentKanshan(onFigure, figure.RenderSize), dragged);
             if (!dismissUntilLeave && CanUseShortcuts() && shortcuts != null) shortcuts.SetActive(true);
             e.Handled = true;
         }

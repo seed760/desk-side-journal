@@ -104,7 +104,17 @@ namespace ZhihuPet
         }
 
         [STAThread]
-        public static void Main()
+        public static int Main()
+        {
+            try { Run(); return 0; }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("Agenda journal failed: " + ex.GetType().FullName + ": " + ex.Message);
+                return 1;
+            }
+        }
+
+        private static void Run()
         {
             string dir = Path.Combine(Path.GetTempPath(), "ZhihuPet-agenda-journal-" + Guid.NewGuid().ToString("N"));
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

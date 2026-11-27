@@ -34,6 +34,14 @@ namespace ZhihuPet
         private ChatImageAttachment pendingImage;
         private DateTime conversationDate;
         private CancellationTokenSource sending;
+        internal bool WaitingForReply { get { return sending != null; } }
+        internal event Action ReplyWaitChanged;
+        private void SetSending(CancellationTokenSource value)
+        {
+            sending = value;
+            var changed = ReplyWaitChanged;
+            if (changed != null) changed();
+        }
         private bool quitting;
         private TextBox composer;
         private ScrollViewer chatScroll;
@@ -379,7 +387,7 @@ namespace ZhihuPet
             if (!active.HasKey && !IsLoopback(active.BaseUrl) && (image != null ||
                 (ChatMemoryCommand.Parse(text) == null && ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected) == null)))
             { chatError = "请先在「连接设置」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
-            var cts = new CancellationTokenSource(); sending = cts;
+            var cts = new CancellationTokenSource(); SetSending(cts);
             pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;
             DateTime sentAtUtc = DateTime.UtcNow;
             pendingMessage = new ChatEntry { Role = "user", Content = image == null ? text : ChatImageAttachment.TranscriptText(text), SentAtUtc = sentAtUtc };
@@ -405,7 +413,7 @@ namespace ZhihuPet
             }
             finally
             {
-                sending = null; pendingMessage = null; pendingImage = null; pendingPersona = ""; cts.Dispose();
+                SetSending(null); pendingMessage = null; pendingImage = null; pendingPersona = ""; cts.Dispose();
                 if (!quitting && currentPage == "chat") RefreshStage();
             }
         }

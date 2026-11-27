@@ -26,7 +26,8 @@ namespace ZhihuPet
         public static void Main()
         {
             var still = Art.Figure;
-            var motion = IdleMotion.Load();
+            using (var motion = IdleMotion.Open(PetAction.Idle2))
+            {
             Check(motion != null, "Embedded idle artwork has frames");
             int width = still.PixelWidth, height = still.PixelHeight;
             var canvas = new Int32Rect(0, 0, width, height);
@@ -36,9 +37,9 @@ namespace ZhihuPet
             var baseBody = Pixels(still, figureBody);
             var baseKanshan = Pixels(still, kanshan);
             int peakBody = 0, peakKanshan = 0;
-            for (int i = 0; i < motion.KeyFrames.Count; i++)
+            for (int i = 0; i < motion.Count; i++)
             {
-                var frame = (BitmapSource)motion.KeyFrames[i].Value;
+                var frame = motion.Frame(i);
                 var pixels = Pixels(frame, canvas);
                 if (i == 0) Check(basePixels.SequenceEqual(pixels), "The first frame and the fallback are visually identical");
                 int clear = 0, solid = 0, partial = 0;
@@ -50,7 +51,7 @@ namespace ZhihuPet
                     else partial++;
                 }
                 int area = width * height;
-                Check(clear > area / 5 && solid > area / 3 && partial > area / 100,
+                Check(clear > area / 5 && solid > area / 9 && partial > area / 100,
                     "Each frame retains transparent desktop, opaque character and soft alpha edges");
                 Check(pixels[3] == 0 && pixels[width * 4 - 1] == 0 && pixels[pixels.Length - 1] == 0,
                     "The desktop shows through the canvas corners");
@@ -58,9 +59,10 @@ namespace ZhihuPet
                 peakKanshan = Math.Max(peakKanshan, ChangedPixels(baseKanshan, Pixels(frame, kanshan)));
             }
             Check(peakBody > 600 && peakKanshan > 500, "Full action includes motion below the girl's face and in the toy");
-            var paw = Pixels(still, new Int32Rect((int)(width * .15), (int)(height * .93), 1, 1));
-            Check(paw[0] < 70 && paw[1] < 70 && paw[2] < 70 && paw[3] > 230,
-                "Kanshan's black foot must remain visible on a dark or light desktop");
+            var paw = Pixels(still, new Int32Rect(84, 325, 10, 25));
+            Check(Enumerable.Range(0, paw.Length / 4).Count(i => paw[4*i] < 70 && paw[4*i+1] < 70 &&
+                paw[4*i+2] < 70 && paw[4*i+3] > 225) > 35, "Kanshan retains a solid black paw.");
+            }
             Console.WriteLine("Idle art tests passed: true alpha on every frame, full character and toy motion, exact poster and black paw.");
         }
 

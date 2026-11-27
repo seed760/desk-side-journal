@@ -10,6 +10,13 @@ function Copy-WebViewSdk([string]$target) {
         Copy-Item -LiteralPath (Join-Path $sdk $name) -Destination (Join-Path $target ('WebView2-' + $name)) -Force
     }
 }
+function Copy-MotionClips([string]$artDirectory, [string]$target) {
+    $destination = Join-Path $target 'motions'
+    $null = New-Item -ItemType Directory -Path $destination -Force
+    foreach ($name in @('idle2','idle1','cookie','book','spin','hug','pat','phone','sleep','think','thanks')) {
+        Copy-Item -LiteralPath (Join-Path $artDirectory ("motions\" + $name + '.zip')) -Destination $destination -Force
+    }
+}
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (-not (Test-Path (Join-Path $framework 'csc.exe'))) {
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'
@@ -60,6 +67,7 @@ if ($Release) {
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\fontqu-smile\LICENSE.txt') -Destination (Join-Path $package 'FontQuSmile-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\maoken-zhuyuan\LICENSE.txt') -Destination (Join-Path $package 'MaokenZhuyuan-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\851mkpop\NOTICE.txt') -Destination (Join-Path $package '851MkPOP-NOTICE.txt')
+        Copy-MotionClips (Join-Path $export "deskpet\art") $package
         Copy-WebViewSdk $package
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\naikai\LICENSE.txt') -Destination (Join-Path $package 'Naikai-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\notebook\sounds\NOTICE.txt') -Destination (Join-Path $package 'Kenney-Audio-NOTICE.txt')
@@ -83,6 +91,7 @@ $outDir = Join-Path $project ('dist\v' + $version)
 $null = New-Item -ItemType Directory -Force -Path $outDir
 $argsBase = @('/nologo','/langversion:5','/utf8output','/codepage:65001','/optimize+','/platform:anycpu')
 Copy-WebViewSdk $outDir
+Copy-MotionClips (Join-Path $project "art") $outDir
 foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll')) {
     $argsBase += '/reference:' + (Join-Path $outDir $name)
 }
@@ -96,7 +105,6 @@ foreach ($lib in @('PresentationFramework','PresentationCore','WindowsBase','Sys
 $personaName = ([char]0x77e5).ToString() + [char]0x4e4e + [char]0x5a18 + '-' + [char]0x521d + [char]0x59cb + [char]0x4eba + [char]0x683c + '.md'
 $persona = Join-Path (Split-Path $project) $personaName
 $argsBase += @('/resource:' + (Join-Path $project 'art\idle.png') + ',pet.idle')
-$argsBase += @('/resource:' + (Join-Path $project 'art\idle-motion.zip') + ',pet.idle.clip')
 $argsBase += @('/resource:' + (Join-Path $project 'art\portrait.png') + ',pet.portrait')
 $argsBase += @('/resource:' + (Join-Path $project 'art\pet.ico') + ',pet.ico')
 $argsBase += @('/resource:' + (Join-Path $project 'art\tray.ico') + ',pet.tray')
@@ -138,6 +146,7 @@ if ($Test) {
     $null = New-Item -ItemType Directory -Path $testDir
     try {
         Copy-WebViewSdk $testDir
+        Copy-MotionClips (Join-Path $project "art") $testDir
         foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
             $testExe = Join-Path $testDir ($suite.BaseName + '.exe')
             $raw = [IO.File]::ReadAllText($suite.FullName)
