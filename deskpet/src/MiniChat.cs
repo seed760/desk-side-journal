@@ -171,11 +171,11 @@ namespace ZhihuPet
             var stack = new StackPanel();
             var entry = new Grid();
             var hint = Paper.Text("说点什么…", 15, Paper.Soft);
-            hint.FontFamily = Paper.Face;
+            Paper.FontRole(hint, "Face");
             hint.Margin = new Thickness(2, 2, 0, 0); hint.IsHitTestVisible = false;
             hint.VerticalAlignment = VerticalAlignment.Top;
             composer = MakeChatEditor();
-            composer.FontFamily = Paper.Face;
+            Paper.FontRole(composer, "Face");
             composer.VerticalContentAlignment = VerticalAlignment.Top;
             composer.FontSize = 15; composer.BorderThickness = new Thickness(0);
             composer.Background = Brushes.Transparent; composer.Padding = new Thickness(0, 1, 0, 1);

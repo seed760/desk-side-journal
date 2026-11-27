@@ -32,10 +32,13 @@ namespace ZhihuPet
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
             var tabs = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             DockPanel.SetDock(tabs, Dock.Right); head.Children.Add(tabs);
-            foreach (var id in new[] { "api", "zhihu", "persona", "memory" })
+            head.SizeChanged += delegate {
+                DockPanel.SetDock(tabs, head.ActualWidth < 355 ? Dock.Bottom : Dock.Right);
+            };
+            foreach (var id in new[] { "api", "zhihu", "persona", "memory", "appearance" })
             {
                 var tab = id;
-                var b = Paper.Button(tab == "api" ? "接口" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : "记忆",
+                var b = Paper.Button(tab == "api" ? "接口" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : tab == "memory" ? "记忆" : "外观",
                     delegate { settingsPart = tab; settingsMessage = ""; RefreshStage(); });
                 bool active = id == settingsPart || (id == "zhihu" && settingsPart == "reading");
                 b.Template = Paper.ButtonSkin(3);
@@ -55,6 +58,7 @@ namespace ZhihuPet
             else if (settingsPart == "zhihu") BuildZhihuSettings(form);
             else if (settingsPart == "reading") BuildReadingDesk(form);
             else if (settingsPart == "persona") BuildPersonaSettings(form);
+            else if (settingsPart == "appearance") BuildAppearance(form);
             else BuildMemory(form);
             var scroll = Paper.Scroll(form); scroll.Padding = new Thickness(0, 0, 4, 0);
             Paper.Put(page, Paper.Card(scroll, new Thickness(15, 9, 10, 11), NotebookInserts.Ruled, Paper.Line, 5), 2); return page;

@@ -16,7 +16,8 @@ namespace ZhihuPet
         private static readonly string[] JournalPages = { "chat", "agenda", "focus", "game", "settings" };
         private static readonly string[] JournalLabels = { "聊天", "待办", "专注", "三子棋", "设置" };
         private static readonly string[] JournalTints = { "#C9DFF4", "#C9E1DE", "#E1D8ED", "#F4DFB0", "#CAD8E8" };
-        private Grid book, sheet;
+        private Grid book, writing;
+        private readonly NotebookPage[] leaves = new NotebookPage[JournalPages.Length];
         private NotebookTurn turn;
         private TextBlock folio;
         private TranslateTransform gridDrift;
@@ -34,15 +35,11 @@ namespace ZhihuPet
                 BorderThickness = new Thickness(1), BorderBrush = Paper.ColorOf("#597DA3"), Effect = new DropShadowEffect {
                     Color = Color.FromRgb(47, 73, 100), BlurRadius = 9, ShadowDepth = 3, Opacity = .27 } };
             book.Children.Add(cover);
-            var pageEdges = new NotebookEdges { IsHitTestVisible = false };
-            book.Children.Add(pageEdges);
-            var bookmarks = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
-            for (int i = 0; i < JournalPages.Length; i++) AddBookmark(bookmarks, i);
-            book.Children.Add(bookmarks);
-
-            sheet = new Grid();
-            sheet.Children.Add(new NotebookLeaf { IsHitTestVisible = false });
-            var writing = new Grid();
+            for (int i = 0; i < leaves.Length; i++) {
+                leaves[i] = new NotebookPage(MakeBookmark(i));
+                book.Children.Add(leaves[i]);
+            }
+            writing = new Grid();
             writing.RowDefinitions.Add(Paper.Row()); writing.RowDefinitions.Add(Paper.Row(true));
             var heading = new DockPanel { LastChildFill = true };
             var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -56,7 +53,7 @@ namespace ZhihuPet
             tools.Children.Add(JournalFeedback.SoundButton(DesktopPrefs, service.DataDirectory));
             DockPanel.SetDock(tools, Dock.Right); heading.Children.Add(tools);
             var name = Paper.Text("桌边手记", 32, Paper.Ink, false);
-            name.FontFamily = Paper.Hand; name.TextWrapping = TextWrapping.NoWrap;
+            Paper.FontRole(name, "Hand"); name.TextWrapping = TextWrapping.NoWrap;
             var title = new StackPanel { Orientation = Orientation.Horizontal };
             var bookMark = new Path { Data = Geometry.Parse("M1,4 Q6,3 10,6 Q15,3 20,4 L20,16 Q14,15 10,18 Q6,15 1,16 Z M10,6 L10,18 M4,7 L7,8 M13,8 L16,7"),
                 Stroke = Paper.ColorOf("#436B98"), StrokeThickness = 1.4, StrokeLineJoin = PenLineJoin.Round,
@@ -66,35 +63,37 @@ namespace ZhihuPet
             var rule = new Border { Child = heading, BorderBrush = Paper.ColorOf("#BECDDC"), BorderThickness = new Thickness(0,0,0,1) };
             Paper.Put(writing, rule);
             stage.Margin = new Thickness(0, 9, 0, 0);
-            Paper.Put(writing, stage, 1); sheet.Children.Add(writing);
+            Paper.Put(writing, stage, 1);
             folio = Paper.Text("", 9, Paper.ColorOf("#6684A1"));
             folio.FontFamily = new FontFamily("Consolas, Segoe UI");
             folio.HorizontalAlignment = HorizontalAlignment.Right; folio.VerticalAlignment = VerticalAlignment.Bottom;
             folio.Margin = new Thickness(0, 0, 28, 4); folio.IsHitTestVisible = false;
-            sheet.Children.Add(folio); book.Children.Add(sheet);
             turn = new NotebookTurn();
             book.Children.Add(turn);
             var stitches = new NotebookStitches { HorizontalAlignment = HorizontalAlignment.Left, Width = 30, IsHitTestVisible = false };
+            Panel.SetZIndex(stitches, NotebookTurn.BindingLayer);
             book.Children.Add(stitches);
 
             Action fit = delegate {
                 bool small = shell.ActualWidth > 0 && shell.ActualWidth < 565;
                 bool low = shell.ActualHeight > 0 && shell.ActualHeight < 405;
-                double extension = small ? 47 : 59;
+                double extension = small ? 57 : 69;
                 book.Margin = small ? new Thickness(5, 5, 5, 5) : new Thickness(12, 13, 10, 13);
-                cover.Margin = new Thickness(0, 3, extension - 5, 0);
-                pageEdges.Margin = new Thickness(7, 2, extension - 1, 3);
-                sheet.Margin = new Thickness(10, 0, extension + 3, 8);
-                writing.Margin = small ? new Thickness(22, 4, 11, low ? 8 : 14) : new Thickness(36, 7, 18, 16);
+                cover.Margin = new Thickness(0, 4, extension - 9, 0);
+                // Reserve the adhesive ends beside the writing so no tab overlaps a control.
+                writing.Margin = small ? new Thickness(22, 4, extension, low ? 8 : 14) :
+                    new Thickness(36, 7, extension + 2, 16);
                 folio.Visibility = low ? Visibility.Collapsed : Visibility.Visible;
                 name.FontSize = low ? 24 : 32;
                 stage.Margin = new Thickness(0, low ? 5 : 9, 0, 0);
-                bookmarks.Width = extension + 14;
-                bookmarks.Margin = new Thickness(0, low ? 34 : 61, 0, 0);
-                foreach (var item in menu.Values) {
-                    item.Height = low ? 35 : 43;
-                    item.Margin = new Thickness(0, 0, 0, low ? 6 : 9);
-                    var mark = (NotebookTab)item.Content;
+                for (int i = 0; i < leaves.Length; i++) {
+                    var leaf = leaves[i];
+                    leaf.Body.Margin = new Thickness(10, 0, extension + 3, 9);
+                    leaf.Ink.Margin = leaf.Body.Margin;
+                    leaf.Tab.Width = (extension - 3) * 2;
+                    leaf.Tab.Height = low ? 26 : 30;
+                    leaf.Tab.Margin = new Thickness(0, (low ? 47 : 70) + i * (low ? 38 : 52), 6, 0);
+                    var mark = (NotebookTab)leaf.Tab.Content;
                     mark.Compact = small; mark.InvalidateVisual();
                 }
             };
@@ -132,20 +131,21 @@ namespace ZhihuPet
             gridMoving = false;
         }
 
-        private void AddBookmark(Panel strip, int index)
+        private Button MakeBookmark(int index)
         {
             string page = JournalPages[index], label = JournalLabels[index];
             var button = Paper.Button(label, delegate { Navigate(page); });
             button.Content = new NotebookTab(index, label, Paper.ColorOf(JournalTints[index]));
             button.Background = Brushes.Transparent; button.BorderThickness = new Thickness(0);
             button.Padding = new Thickness(); button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            button.HorizontalAlignment = HorizontalAlignment.Right; button.VerticalAlignment = VerticalAlignment.Top;
             var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
             presenter.SetValue(UIElement.SnapsToDevicePixelsProperty, true);
             button.Template = new ControlTemplate(typeof(Button)) { VisualTree = presenter };
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetAutomationId(button, "JournalBookmark");
             button.ToolTip = label;
-            menu.Add(page, button); strip.Children.Add(button);
+            menu.Add(page, button); return button;
         }
 
         private void SelectNotebookPage()
@@ -155,28 +155,73 @@ namespace ZhihuPet
                 var button = menu[JournalPages[i]];
                 var mark = (NotebookTab)button.Content;
                 mark.Selected = i == active; mark.InvalidateVisual();
+                leaves[i].Ink.IsHitTestVisible = i == active;
                 AutomationProperties.SetItemStatus(button, mark.Selected ? "当前页" : "");
             }
-            if (active >= 0) folio.Text = (active + 1).ToString("00") + " / 05";
+            if (active < 0) return;
+            var page = leaves[active];
+            // Controls belong to the live business view; only the foremost sheet needs that view.
+            if (writing.Parent != page.Ink) {
+                if (writing.Parent != null) {
+                    var old = (Panel)writing.Parent;
+                    old.Children.Remove(writing); old.Children.Remove(folio);
+                }
+                page.Ink.Children.Add(writing); page.Ink.Children.Add(folio);
+            }
+            if (!turn.Running) StackPages(active);
+            folio.Text = (active + 1).ToString("00") + " / 05";
         }
 
-        private NotebookFrame PrepareNotebookTurn(string from)
+        private int Depth(int page, int top) { return (page - top + leaves.Length) % leaves.Length; }
+
+        private void StackPages(int top)
+        {
+            for (int i = 0; i < leaves.Length; i++) {
+                int depth = Depth(i, top);
+                leaves[i].SetDepth(depth);
+                Panel.SetZIndex(leaves[i], 20 - depth);
+            }
+        }
+
+        private ImageSource PrepareNotebookTurn(string from)
         {
             turn.Stop();
+            int i = Array.IndexOf(JournalPages, from);
             if (!IsVisible || WindowState == WindowState.Minimized || !SystemParameters.ClientAreaAnimation ||
-                String.IsNullOrEmpty(from) || !menu.ContainsKey(from) || sheet.ActualWidth < 20 || !sheet.IsVisible) return null;
+                i < 0 || leaves[i].Ink.ActualWidth < 20 || !leaves[i].IsVisible) return null;
             book.UpdateLayout();
-            return NotebookFrame.Capture(book, sheet, menu[from]);
+            return NotebookFrame.CaptureInk(leaves[i].Ink);
         }
 
-        private void StartNotebookTurn(NotebookFrame previous, string previousPage, string nextPage)
+        private void StartNotebookTurn(ImageSource previous, string previousPage, string nextPage)
         {
             if (previous == null) return;
+            int from = Array.IndexOf(JournalPages, previousPage), to = Array.IndexOf(JournalPages, nextPage);
+            int distance = Depth(to, from);
+            bool backward = distance > leaves.Length / 2;
+            int count = backward ? leaves.Length - distance : distance;
+            var packet = new NotebookPage[count];
+            int upper = backward ? to : from;
+            for (int i = 0; i < count; i++) packet[i] = leaves[(upper + i) % leaves.Length];
+            var oldInk = new Image { Source = previous, Stretch = Stretch.Fill, IsHitTestVisible = false };
+            leaves[from].Ink.Children.Add(oldInk);
+            StackPages(upper);
             book.UpdateLayout();
-            bool back = Array.IndexOf(JournalPages, previousPage) > Array.IndexOf(JournalPages, nextPage);
-            var tab = menu[back ? nextPage : previousPage];
-            var moving = back ? NotebookFrame.Capture(book, sheet, tab) : previous;
-            turn.Play(moving, back ? previous : null, back, tab, (NotebookTab)menu[nextPage].Content);
+            var moving = NotebookFrame.Capture(book, packet);
+            StackPages(backward ? from : to);
+            if (moving == null) { leaves[from].Ink.Children.Remove(oldInk); StackPages(to); return; }
+            foreach (var leaf in packet) leaf.Opacity = 0;
+            int beneath = leaves.Length - count;
+            turn.Play(moving, backward, beneath, delegate(double amount) {
+                // The stationary leaves settle by precisely the thickness of the pages that passed them.
+                for (int i = 0; i < leaves.Length; i++)
+                    if (Array.IndexOf(packet, leaves[i]) < 0)
+                        leaves[i].SetDepth(Depth(i, from) * (1 - amount) + Depth(i, to) * amount);
+            }, delegate {
+                leaves[from].Ink.Children.Remove(oldInk);
+                foreach (var leaf in packet) leaf.Opacity = 1;
+                StackPages(to);
+            });
         }
     }
 }

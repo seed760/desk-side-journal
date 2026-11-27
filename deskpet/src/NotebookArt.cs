@@ -16,7 +16,7 @@ namespace ZhihuPet
         internal static readonly Brush Edge = Paper.ColorOf("#9FAEB8");
         internal static readonly Pen Hair = Stroke("#BCC7CD", .75), Line = Stroke("#D9E4EA", .7);
         internal static readonly Pen MarginPen = Stroke("#CAD9E0", .75);
-        internal static readonly Brush TabInk = Paper.ColorOf("#344F69"), BlueTab = Paper.ColorOf("#436F9C");
+        internal static readonly Brush TabInk = Paper.ColorOf("#344F69");
 
         internal static LinearGradientBrush Fade(params string[] colors)
         {
@@ -98,16 +98,21 @@ namespace ZhihuPet
         }
     }
 
-    internal sealed class NotebookEdges : FrameworkElement
+    internal sealed class NotebookPage : Grid
     {
-        private static readonly Brush[] Sheets = { Paper.ColorOf("#B6C0C6"), Paper.ColorOf("#E9E8DF"), Paper.ColorOf("#F5F3E9") };
-        protected override void OnRender(DrawingContext dc)
+        internal const double EdgeX = 1.1, EdgeY = 1.55;
+        internal readonly NotebookLeaf Body = new NotebookLeaf();
+        internal readonly Grid Ink = new Grid { Background = Brushes.Transparent };
+        internal readonly Button Tab;
+        private readonly TranslateTransform offset = new TranslateTransform();
+        internal NotebookPage(Button tab)
         {
-            double w = ActualWidth, h = ActualHeight;
-            if (w < 20 || h < 20) return;
-            for (int i=0; i<Sheets.Length; i++)
-                dc.DrawRoundedRectangle(Sheets[i], NotebookArt.Hair,
-                    new Rect(.5, .5, w-1-i*1.6, h-1-i*1.5), 7, 7);
+            Tab = tab; RenderTransform = offset;
+            Children.Add(Body); Children.Add(tab); Children.Add(Ink);
+        }
+        internal void SetDepth(double depth)
+        {
+            offset.X = depth * EdgeX; offset.Y = depth * EdgeY;
         }
     }
 
@@ -155,7 +160,7 @@ namespace ZhihuPet
             Geometry.Parse("M1,3L13,3 M1,8L13,8 M5,1L5,5 M10,6L10,10 M1,12L13,12 M4,10L4,14")
         };
         internal NotebookTab(int index, string label, Brush tint) { this.index=index; this.label=label; Tint=tint; }
-        protected override Size MeasureOverride(Size constraint) { return new Size(Compact ? 60 : 72, Compact ? 35 : 43); }
+        protected override Size MeasureOverride(Size constraint) { return new Size(Compact ? 108 : 132, Compact ? 26 : 30); }
         internal static StreamGeometry Shape(double w, double h)
         {
             var outline = new StreamGeometry();
@@ -176,22 +181,23 @@ namespace ZhihuPet
             var silhouette = Shape(w,h);
             dc.PushTransform(new TranslateTransform(0,1.3));
             dc.DrawGeometry(Paper.ColorOf("#3D627B93"),null,silhouette); dc.Pop();
-            var fill = Selected ? NotebookArt.BlueTab : Tint;
-            dc.DrawGeometry(fill, NotebookArt.Stroke(Selected ? "#385E85" : "#94AABA", .8), silhouette);
+            dc.DrawGeometry(Tint, NotebookArt.Stroke("#94AABA", .8), silhouette);
             dc.PushClip(silhouette);
             dc.DrawRectangle(NotebookArt.Grain,null,new Rect(0,0,w,h));
-            var line = NotebookArt.Stroke(Selected ? "#9DBCD7" : "#AABEC9",.7);
-            dc.DrawLine(line,new Point(2,4),new Point(w-9,3.5));
-            dc.DrawLine(line,new Point(2,h-4.5),new Point(w-6,h-4.5));
-            var ink = Selected ? Brushes.White : NotebookArt.TabInk;
-            double center = (w+12)/2, iconScale = Compact ? .67 : .72;
-            dc.PushTransform(new TranslateTransform(center-7*iconScale, Compact ? 4.8 : 6.5));
+            // A translucent adhesive root is visible only on the sheet at the top.
+            dc.DrawRectangle(Paper.ColorOf("#9AFFFEF8"),null,new Rect(0,0,w/2,h));
+            dc.DrawLine(NotebookArt.Stroke("#9CA4B6BF",.65),new Point(w/2,3),new Point(w/2,h-4));
+            dc.DrawLine(NotebookArt.Stroke("#65FFFFFF",.85),new Point(3,3.5),new Point(w-9,3));
+            var ink = NotebookArt.TabInk;
+            var type = new Typeface(Paper.Face, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+            var caption = new FormattedText(label, CultureInfo.GetCultureInfo("zh-CN"), FlowDirection.LeftToRight,
+                type,Compact ? 11 : 13, ink, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            double iconScale = Compact ? .7 : .8, iconWidth = 14*iconScale;
+            double left = w*.75 - (iconWidth + 3 + caption.Width)/2;
+            dc.PushTransform(new TranslateTransform(left,(h-iconWidth)/2-.5));
             dc.PushTransform(new ScaleTransform(iconScale,iconScale));
             dc.DrawGeometry(null,new Pen(ink,1.2){LineJoin=PenLineJoin.Round, StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round},Icons[index]); dc.Pop(); dc.Pop();
-            var type = new Typeface(Paper.Face, FontStyles.Normal, Selected ? FontWeights.SemiBold : FontWeights.Normal,FontStretches.Normal);
-            var caption = new FormattedText(label, CultureInfo.GetCultureInfo("zh-CN"), FlowDirection.LeftToRight,
-                type,Compact ? 12.5 : 14, ink, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-            dc.DrawText(caption,new Point(center-caption.Width/2, Compact ? 14.3 : 19));
+            dc.DrawText(caption,new Point(left+iconWidth+3,(h-caption.Height)/2-.5));
             dc.Pop();
         }
     }

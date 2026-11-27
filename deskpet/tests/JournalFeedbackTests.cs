@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Media;
+using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Automation;
@@ -37,20 +40,40 @@ namespace ZhihuPet
 
         private static void CheckResources()
         {
-            foreach (string sound in new[] { "pencil-tap.wav", "turn-page.wav" })
+            var signatures = new HashSet<string>();
+            foreach (string palette in new[] { "paper", "pencil", "wood" })
+            foreach (string cue in new[] { "button", "blank", "page" })
             {
-                using (var wav = new BinaryReader(Art.Open("notebook." + sound)))
+                string resource = "notebook." + palette + "-" + cue + ".wav";
+                using (var wav = new BinaryReader(Art.Open(resource)))
                 {
-                    Check(Encoding.ASCII.GetString(wav.ReadBytes(4)) == "RIFF", "RIFF sound " + sound);
-                    wav.BaseStream.Position = 8;
-                    Check(Encoding.ASCII.GetString(wav.ReadBytes(4)) == "WAVE", "PCM soundtrack");
-                    wav.BaseStream.Position = 20;
-                    Check(wav.ReadInt16() == 1 && wav.ReadInt16() == 1 && wav.ReadInt32() == 22050, "Mono PCM format");
-                    wav.BaseStream.Position = 40;
-                    int samples = wav.ReadInt32() / 2;
-                    Check(samples > 1000 && samples < 8000, "Short UI cue");
-                    var values = Enumerable.Range(0, samples).Select(_ => Math.Abs((int)wav.ReadInt16())).ToList();
-                    Check(values.Max() > 800 && values.Max() < 14000, "Audible, unclipped waveform");
+                    Check(Encoding.ASCII.GetString(wav.ReadBytes(4)) == "RIFF" &&
+                        wav.ReadUInt32() + 8 == wav.BaseStream.Length &&
+                        Encoding.ASCII.GetString(wav.ReadBytes(4)) == "WAVE", "Complete RIFF/WAVE file: " + resource);
+                    bool format = false;
+                    byte[] data = null;
+                    while (wav.BaseStream.Position + 8 <= wav.BaseStream.Length)
+                    {
+                        string chunk = Encoding.ASCII.GetString(wav.ReadBytes(4));
+                        int length = wav.ReadInt32();
+                        long end = wav.BaseStream.Position + length;
+                        Check(length >= 0 && end <= wav.BaseStream.Length, "Complete WAV chunk: " + resource);
+                        if (chunk == "fmt ") {
+                            format = length >= 16 && wav.ReadUInt16() == 1 && wav.ReadUInt16() == 1 &&
+                                wav.ReadUInt32() == 22050 && wav.ReadUInt32() == 44100 &&
+                                wav.ReadUInt16() == 2 && wav.ReadUInt16() == 16;
+                        } else if (chunk == "data") data = wav.ReadBytes(length);
+                        wav.BaseStream.Position = end + (length & 1);
+                    }
+                    Check(format && data != null && data.Length % 2 == 0, "22,050 Hz mono 16-bit PCM: " + resource);
+                    double seconds = data.Length / 44100d;
+                    int peak = Enumerable.Range(0, data.Length / 2).Max(i => Math.Abs((int)BitConverter.ToInt16(data, i * 2)));
+                    Check(seconds >= .05 && seconds <= .68 && peak > 800 && peak / 32768d <= .43,
+                        "Short, audible, gently limited cue: " + resource);
+                    using (var sha = SHA256.Create())
+                        Check(signatures.Add(Convert.ToBase64String(sha.ComputeHash(data))), "Distinct recording: " + resource);
+                    wav.BaseStream.Position = 0;
+                    using (var player = new SoundPlayer(wav.BaseStream)) { player.Load(); Check(player.IsLoadCompleted, resource); }
                 }
             }
             foreach (string name in new[] { "paper-arrow.cur", "pencil.cur" })
@@ -66,6 +89,76 @@ namespace ZhihuPet
                     cur.ReadInt32(); cur.ReadInt32();
                 }
             }
+        }
+
+        private static IEnumerable<T> Find<T>(DependencyObject node) where T : DependencyObject
+        {
+            if (node is T) yield return (T)node;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                foreach (var child in Find<T>(VisualTreeHelper.GetChild(node, i))) yield return child;
+        }
+
+        private static void MouseEvent(UIElement target, RoutedEvent route, MouseButton button = MouseButton.Left)
+        {
+            target.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, button) { RoutedEvent = route });
+        }
+
+        private static void Tap(UIElement down, UIElement up, MouseButton button = MouseButton.Left)
+        {
+            MouseEvent(down, Mouse.PreviewMouseDownEvent, button);
+            MouseEvent(up, Mouse.PreviewMouseUpEvent, button);
+        }
+
+        private static void SoundRoutes(DesktopPreferences settings, List<string> sounds, string directory, Panel root,
+            TextBox editor, Button button)
+        {
+            var text = new TextBlock { Text = "书页边注" };
+            var slider = new Slider();
+            root.Children.Add(text); root.Children.Add(slider); root.UpdateLayout();
+            var thumb = Find<Thumb>(slider).Single();
+            var face = (UIElement)VisualTreeHelper.GetChild(button, 0);
+            settings.SoundPalette = "paper";
+            MouseEvent(root, Mouse.PreviewMouseDownEvent);
+            Check(sounds.Count == 0, "A held pointer has not clicked the page.");
+            MouseEvent(root, Mouse.PreviewMouseUpEvent);
+            Tap(text, text); Tap(root, root, MouseButton.Right);
+            Tap(editor, editor); Tap(thumb, thumb); Tap(face, face); Tap(root, face); Tap(face, root);
+            Check(sounds.SequenceEqual(new[] { "paper-blank", "paper-blank" }),
+                "Background and margin text sound once; controls, mixed endpoints and right-click stay quiet.");
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(sounds.Last() == "paper-button" && sounds.Count == 3, "Button mouse route and keyboard click share one cue.");
+            sounds.Clear();
+            var journal = new DeskPanel(new CompanionService("测试", directory)) {
+                Left = -2000, Top = -2000, WindowStartupLocation = WindowStartupLocation.Manual,
+                ShowInTaskbar = false, ShowActivated = false };
+            try {
+                journal.Show(); journal.UpdateLayout();
+                var tabs = Find<Button>(journal).Where(b => AutomationProperties.GetAutomationId(b) == "JournalBookmark").ToList();
+                var chat = tabs.Single(b => AutomationProperties.GetName(b) == "聊天");
+                var agenda = tabs.Single(b => AutomationProperties.GetName(b) == "待办");
+                settings.SoundPalette = "wood";
+                chat.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                agenda.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); journal.UpdateLayout();
+                agenda.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(sounds.SequenceEqual(new[] { "wood-page" }), "Only a changed, real journal bookmark plays the page cue.");
+                journal.Navigate("settings"); journal.UpdateLayout();
+                Find<Button>(journal).Single(b => Equals(b.Content, "外观")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                journal.UpdateLayout();
+                var selector = Find<ComboBox>(journal).Single(c => AutomationProperties.GetName(c) == "交互音效");
+                selector.SelectedIndex = 1;
+                var preview = Find<Button>(journal).Single(b => AutomationProperties.GetAutomationId(b) == "JournalSoundPreview" &&
+                    Equals(b.Content, "听空白处"));
+                sounds.Clear();
+                preview.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(sounds.SequenceEqual(new[] { "pencil-blank" }), "Appearance preview plays exactly the selected palette sample.");
+                settings.MuteInterfaceSounds = true; journal.DesktopPrefs.MuteInterfaceSounds = true;
+                preview.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); Tap(text, text);
+                button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); chat.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(sounds.Count == 1, "Mute covers preview, blank paper, actions and page turns.");
+                settings.MuteInterfaceSounds = false;
+            } finally { journal.ShutdownPanel(); }
+            root.Children.Remove(text); root.Children.Remove(slider);
+            Pump(480);
         }
 
         private static void Picker(ComboBox combo, PasswordBox password)
@@ -122,7 +215,8 @@ namespace ZhihuPet
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             string directory = Path.Combine(Path.GetFullPath(fixtureRoot), "ZhihuPet-feedback-" + Guid.NewGuid().ToString("N"));
             var settings = new DesktopPreferences();
-            JournalFeedback.Install(settings); JournalFeedback.Install(settings);
+            var sounds = new List<string>();
+            JournalFeedback.Install(settings, sounds.Add); JournalFeedback.Install(settings, sounds.Add);
             var sound = JournalFeedback.SoundButton(settings, directory);
             var editor = Paper.Input(); var readOnly = new TextBox { IsReadOnly = true };
             var password = Paper.Secret();
@@ -139,6 +233,7 @@ namespace ZhihuPet
             try
             {
                 win.Show(); win.UpdateLayout();
+                SoundRoutes(settings, sounds, directory, root, editor, button); actions = 0;
                 sound.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(settings.MuteInterfaceSounds && DesktopPreferences.Load(directory).MuteInterfaceSounds &&
                     AutomationProperties.GetName(sound) == "开启手记音效", "Mute control survives a restart: " + sound.ToolTip);
@@ -180,7 +275,7 @@ namespace ZhihuPet
                 win.Close();
                 string preferenceFile = Path.Combine(directory, "desktop.json");
                 if (File.Exists(preferenceFile)) File.Delete(preferenceFile);
-                if (Directory.Exists(directory)) Directory.Delete(directory);
+                if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 app.Shutdown();
             }
         }

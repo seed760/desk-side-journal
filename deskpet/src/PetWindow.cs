@@ -204,7 +204,7 @@ namespace ZhihuPet
             bubble.BorderBrush = Paper.Line;
             bubble.BorderThickness = new Thickness(1);
             bubble.CornerRadius = new CornerRadius(17, 17, 17, 4);
-            bubbleText.FontFamily = Paper.Face;
+            Paper.FontRole(bubbleText, "Face");
             bubbleText.FontSize = 13;
             bubbleText.Foreground = Paper.Ink;
             bubbleText.TextWrapping = TextWrapping.Wrap;

@@ -234,7 +234,7 @@ namespace ZhihuPet
             };
             Paper.Put(row, check);
             var time = SmallButton(DueLabel(item), delegate { ChangeDeadline(item); });
-            time.HorizontalAlignment = HorizontalAlignment.Left; time.FontFamily = Paper.BodyFace;
+            time.HorizontalAlignment = HorizontalAlignment.Left; Paper.FontRole(time, "Body");
             time.FontSize = 14; time.MinHeight = 27; time.Padding = new Thickness(7, 1, 7, 1);
             time.Background = item.DueUtc == null ? Paper.Muted : Paper.BlueTint;
             time.Foreground = item.DueUtc == null ? Paper.Soft : Paper.Blue;

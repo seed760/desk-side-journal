@@ -63,6 +63,14 @@ namespace ZhihuPet
                 }
                 using (var license = new StreamReader(Art.Open("MaokenZhuyuan.LICENSE.txt")))
                     Check(license.ReadToEnd().Contains("RocknRoll Project Authors"), "Round heading font credits.");
+                foreach (var id in new[] { "wangxing", "longcang" })
+                {
+                    Stationery.Apply(new DesktopPreferences { JournalFont = id });
+                    CheckLettering(Paper.BodyFace, FontWeights.Normal, id == "wangxing" ? "wangxing.ttf" : "longcang.otf");
+                    CheckLettering(Paper.TitleFace, FontWeights.Normal, id == "wangxing" ? "wangxing.ttf" : "longcang.otf");
+                    using (var license = new StreamReader(Art.Open(id + ".LICENSE.txt")))
+                        Check(license.ReadToEnd().Contains("SIL OPEN FONT LICENSE Version 1.1"), "New font includes its license.");
+                }
                 Console.WriteLine("Font tests passed: bundled headings, handwriting and chat type, real simplified Chinese glyph runs and licenses.");
             }
             finally { app.Shutdown(); }

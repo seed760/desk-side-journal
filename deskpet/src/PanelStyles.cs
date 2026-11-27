@@ -13,16 +13,30 @@ namespace ZhihuPet
             Blue = ColorOf("#355E96"), BlueTint = ColorOf("#E2EEFA"), Canvas = ColorOf("#E2ECF5"),
             Cream = ColorOf("#FFFCF5"), White = ColorOf("#FFFEFA"), Line = ColorOf("#C7D5E0"), Coral = ColorOf("#A05040"),
             Peach = ColorOf("#F7E2D8"), Muted = ColorOf("#EFF4F8"), Green = ColorOf("#3C7069");
-        internal static readonly FontFamily Face = new FontFamily(
+        internal static readonly FontFamily Round = new FontFamily(
             System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
             "./fonts/#ChillRoundF, Microsoft YaHei UI, Microsoft YaHei, Segoe UI Emoji");
-        internal static readonly FontFamily BodyFace = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI");
-        internal static readonly FontFamily Hand = new FontFamily(
+        internal static readonly FontFamily Reading = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI");
+        internal static readonly FontFamily Smile = new FontFamily(
             System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
             "./fonts/#FontQu Smile 常规, ./fonts/#ChillRoundF, Microsoft YaHei UI");
-        internal static readonly FontFamily TitleFace = new FontFamily(
+        internal static readonly FontFamily Zhuyuan = new FontFamily(
             System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
             "./fonts/#MaokenZhuyuanTi, ./fonts/#ChillRoundF, Microsoft YaHei UI");
+        internal static FontFamily Face { get { return Stationery.SelectedFont ?? Round; } }
+        internal static FontFamily BodyFace { get { return Stationery.SelectedFont ?? Reading; } }
+        internal static FontFamily Hand { get { return Stationery.SelectedFont ?? Smile; } }
+        internal static FontFamily TitleFace { get { return Stationery.SelectedFont ?? Zhuyuan; } }
+
+        internal static void FontRole(FrameworkElement element, string role)
+        {
+            var key = "Notebook.Font." + role;
+            if (Application.Current != null && Application.Current.Resources.Contains(key))
+                element.SetResourceReference(System.Windows.Documents.TextElement.FontFamilyProperty, key);
+            else
+                element.SetValue(System.Windows.Documents.TextElement.FontFamilyProperty,
+                    role == "Hand" ? Hand : role == "Title" ? TitleFace : role == "Body" ? BodyFace : Face);
+        }
         internal static readonly DrawingBrush GridPaper = MakeGridPaper();
         private static DrawingBrush MakeGridPaper()
         {
@@ -48,9 +62,11 @@ namespace ZhihuPet
         internal static TextBlock Text(string value, double size, Brush brush = null, bool strong = false)
         {
             bool heading = strong && size >= 22;
-            return new TextBlock { Text = value, FontFamily = heading ? TitleFace : strong || size >= 17 ? Face : BodyFace, FontSize = size, Foreground = brush ?? Ink,
+            var text = new TextBlock { Text = value, FontSize = size, Foreground = brush ?? Ink,
                 FontWeight = strong && !heading ? FontWeights.SemiBold : FontWeights.Normal, TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Center };
+            FontRole(text, heading ? "Title" : strong || size >= 17 ? "Face" : "Body");
+            return text;
         }
         internal static Border Card(UIElement content, Thickness padding, Brush fill = null, Brush stroke = null, double radius = 16)
         {
@@ -88,7 +104,7 @@ namespace ZhihuPet
             template.Triggers.Add(focused);
             return template;
         }
-        private static readonly ControlTemplate CommonButtonSkin = ButtonSkin(8);
+        internal static readonly ControlTemplate CommonButtonSkin = ButtonSkin(8);
         internal static readonly ControlTemplate TaskTick = MakeTaskTick();
         private static ControlTemplate MakeTaskTick()
         {
@@ -118,22 +134,28 @@ namespace ZhihuPet
         }
         internal static Button Button(string label, Action click, bool primary = false)
         {
-            var b = new Button { Content = label, FontFamily = Face, FontSize = 13, FontWeight = FontWeights.SemiBold,
+            var b = new Button { Content = label, FontSize = 13, FontWeight = FontWeights.SemiBold,
                 Background = primary ? Blue : White, Foreground = primary ? White : Ink,
                 BorderBrush = primary ? Blue : Line, BorderThickness = new Thickness(1),
                 Padding = new Thickness(13, 7, 13, 7), MinHeight = 32, Template = CommonButtonSkin,
-                Cursor = System.Windows.Input.Cursors.Hand, VerticalContentAlignment = VerticalAlignment.Center };
+                Cursor = System.Windows.Input.Cursors.Hand, HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center };
+            FontRole(b, "Face");
+            if (Application.Current != null && Application.Current.Resources.Contains(Stationery.ButtonKey))
+                b.SetResourceReference(Control.TemplateProperty, Stationery.ButtonKey);
             if (click != null) b.Click += delegate { click(); };
             return b;
         }
         internal static TextBox Input(bool multiline = false)
         {
-            return new TextBox { Background = White, BorderBrush = Line, BorderThickness = new Thickness(1),
-                Padding = new Thickness(9, 6, 9, 6), FontSize = 14, FontFamily = BodyFace, Foreground = Ink,
+            var input = new TextBox { Background = White, BorderBrush = Line, BorderThickness = new Thickness(1),
+                Padding = new Thickness(9, 6, 9, 6), FontSize = 14, Foreground = Ink,
                 Template = NoteField, SelectionBrush = BlueTint, SelectionOpacity = .9, CaretBrush = Blue,
                 VerticalContentAlignment = multiline ? VerticalAlignment.Top : VerticalAlignment.Center,
                 AcceptsReturn = multiline, TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
                 VerticalScrollBarVisibility = multiline ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden };
+            FontRole(input, "Body");
+            return input;
         }
         private static readonly ControlTemplate NoteField = MakeNoteField(typeof(TextBox));
         private static ControlTemplate MakeNoteField(Type editorType)
@@ -167,7 +189,8 @@ namespace ZhihuPet
         }
         internal static ComboBox Choice()
         {
-            var choice = new ComboBox { FontFamily = BodyFace, FontSize = 13, MinHeight = 30 };
+            var choice = new ComboBox { FontSize = 13, MinHeight = 30 };
+            FontRole(choice, "Body");
             if (!SystemParameters.HighContrast) choice.Style = PickerResource.Value;
             return choice;
         }
@@ -195,6 +218,11 @@ namespace ZhihuPet
             return stack;
         }
         internal static ScrollViewer Scroll(UIElement body)
-        { return new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }; }
+        {
+            var viewer = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            if (!SystemParameters.HighContrast) viewer.Style = (Style)Stationery.Resources["PageScroll"];
+            return viewer;
+        }
     }
 }

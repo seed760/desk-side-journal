@@ -52,6 +52,23 @@ namespace ZhihuPet
             panel.Width = 746; panel.Height = 556; panel.Show(); panel.UpdateLayout();
             if (!String.IsNullOrEmpty(preview)) ExportPreview(root,Path.Combine(Path.GetDirectoryName(preview),"before.png"));
             var turn = Controls<NotebookTurn>(root).Single();
+            var leaves = Controls<NotebookPage>(root).ToArray();
+            var binding = Controls<NotebookStitches>(root).Single();
+            var chat = leaves.Single(p => AutomationProperties.GetName(p.Tab) == "聊天");
+            var agenda = leaves.Single(p => AutomationProperties.GetName(p.Tab) == "待办");
+            var markColors = leaves.Select(p => SampleTint((NotebookTab)p.Tab.Content)).ToArray();
+            Check(markColors.Distinct().Count() == 5, "Five material colors are visibly distinct.");
+            Check(leaves.Length == 5 && leaves.All(p => p.Tab.Parent == p && p.Body.Parent == p),
+                "Five independently stacked leaves each own their sticker.");
+            foreach (var leaf in leaves) {
+                var sticker = leaf.Tab.TranslatePoint(new Point(), leaf);
+                double right = leaf.Body.TranslatePoint(new Point(leaf.Body.ActualWidth, 0),leaf).X;
+                Check(Math.Abs(right - (sticker.X + leaf.Tab.ActualWidth / 2)) < 2 && leaf.Tab.ActualHeight <= 32,
+                    "Half of each slender index is adhered to its sheet.");
+                var hit = (DependencyObject)root.InputHitTest(leaf.Tab.TranslatePoint(new Point(leaf.Tab.ActualWidth*.75, 12),root));
+                while (hit != null && !(hit is Button)) hit = VisualTreeHelper.GetParent(hit);
+                Check(hit == leaf.Tab, "All five exposed labels are independently clickable.");
+            }
             var drift = (TranslateTransform)((DrawingBrush)((Grid)root).Background).Transform;
             panel.Navigate("agenda"); panel.UpdateLayout();
             if (SystemParameters.ClientAreaAnimation)
@@ -63,24 +80,39 @@ namespace ZhihuPet
                 var model = (Model3DGroup)((ModelVisual3D)Controls<Viewport3D>(turn).Single().Children[0]).Content;
                 var mesh = (MeshGeometry3D)model.Children.OfType<GeometryModel3D>().Single().Geometry;
                 // Sample the production curl at specific positions, independent of machine animation speed.
-                turn.BeginAnimation(amount, null); turn.SetValue(amount, .52d);
+                turn.BeginAnimation(amount, null); turn.SetValue(amount, .32d);
                 Check(mesh.Positions.Max(p=>p.Z)>16 && mesh.Normals.Any(n=>n.Z<-.75) && mesh.Normals.Any(n=>n.Z>.75),
                     "Page has a curved spine and both facing surfaces in mid-turn.");
-                if (!String.IsNullOrEmpty(preview)) ExportTurn(root,turn,amount,Path.Combine(Path.GetDirectoryName(preview),"forward"),false);
-                panel.Navigate("settings"); panel.UpdateLayout();
-                Check(turn.Running && !turn.Backward && Controls<Button>(root).Single(b => AutomationProperties.GetName(b)=="聊天").Opacity == 1,
-                    "Rapid forward navigation releases the previous moving tab.");
+                var ringOverlay = Controls<NotebookStitches>(turn).Single();
+                bool coversRings = false;
+                for (int i = 1; i < 18; i++) {
+                    turn.SetValue(amount, i / 32d);
+                    if (ringOverlay.Clip != null && !ringOverlay.Clip.FillContains(new Point(13, 27))) coversRings = true;
+                }
+                Check(coversRings && chat.Opacity == 0 && Panel.GetZIndex(turn) > Panel.GetZIndex(binding),
+                    "Raised paper crosses over the binding and occludes the ring near the top hole.");
+                turn.SetValue(amount, .82d);
+                Check(Panel.GetZIndex(turn) < leaves.Min(p=>Panel.GetZIndex(p)) && chat.Opacity == 0,
+                    "The same textured leaf completes the return leg beneath the stack.");
+                if (!String.IsNullOrEmpty(preview)) ExportTurn(root,turn,amount,Path.Combine(Path.GetDirectoryName(preview),"forward"));
+                panel.Navigate("focus"); panel.UpdateLayout();
+                Check(turn.Running && !turn.Backward && chat.Opacity == 1, "Rapid navigation releases the previous moving sheet.");
                 panel.Navigate("agenda"); panel.UpdateLayout();
-                Check(turn.Running && turn.Backward && Controls<Button>(root).Single(b => AutomationProperties.GetName(b)=="待办").Opacity == 0,
-                    "Returning through exposed tabs pulls the incoming leaf and its own bookmark forward.");
-                var frame = new DispatcherFrame(); var timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(800) };
+                Check(turn.Running && turn.Backward && agenda.Opacity == 0 && Panel.GetZIndex(turn)<Panel.GetZIndex(binding),
+                    "Backward turns begin with the incoming sheet and sticker at the bottom.");
+                var frame = new DispatcherFrame(); var timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(920) };
                 timer.Tick += delegate { timer.Stop(); frame.Continue=false; }; timer.Start(); Dispatcher.PushFrame(frame);
-                Check(!turn.Running && Controls<Button>(root).Single(b => AutomationProperties.GetName(b)=="待办").Opacity == 1,
-                    "The turn finishes, releases its textures, and leaves the destination bookmark attached.");
+                Check(!turn.Running && agenda.Opacity == 1 && Panel.GetZIndex(agenda) == leaves.Max(p=>Panel.GetZIndex(p)) &&
+                    Panel.GetZIndex(chat) == leaves.Min(p=>Panel.GetZIndex(p)), "Former top is now physically the bottom sheet.");
+                Check(markColors.SequenceEqual(leaves.Select(p=>SampleTint((NotebookTab)p.Tab.Content))),
+                    "Every tab keeps its paper color on active, exposed and buried sheets.");
+                panel.Navigate("settings"); panel.UpdateLayout();
+                Check(turn.Backward && leaves.Count(p=>p.Opacity == 0)==2, "A distant bookmark carries the intermediate sheet with it.");
+                panel.Navigate("agenda"); panel.UpdateLayout(); turn.Stop();
                 if (!String.IsNullOrEmpty(preview)) {
                     ExportPreview(root,Path.Combine(Path.GetDirectoryName(preview),"after.png"));
                     panel.Navigate("chat"); panel.UpdateLayout();
-                    ExportTurn(root,turn,amount,Path.Combine(Path.GetDirectoryName(preview),"back"),true);
+                    ExportTurn(root,turn,amount,Path.Combine(Path.GetDirectoryName(preview),"back"));
                 }
                 panel.Navigate("focus"); panel.WindowState=WindowState.Minimized; panel.UpdateLayout();
                 Check(!turn.Running && !drift.HasAnimatedProperties, "Minimizing freezes the notebook.");
@@ -91,13 +123,23 @@ namespace ZhihuPet
             Check(!turn.Running && !drift.HasAnimatedProperties, "Hidden windows allocate no animation tasks.");
         }
 
-        private static void ExportTurn(FrameworkElement root, NotebookTurn turn, DependencyProperty amount, string folder, bool reverse)
+        private static int SampleTint(FrameworkElement mark)
+        {
+            var stamp = new RenderTargetBitmap((int)mark.ActualWidth,(int)mark.ActualHeight,96,96,PixelFormats.Pbgra32);
+            stamp.Render(mark);
+            var pixel = new byte[4];
+            stamp.CopyPixels(new Int32Rect((int)mark.ActualWidth-8,(int)mark.ActualHeight-7,1,1),pixel,4,0);
+            return BitConverter.ToInt32(pixel,0);
+        }
+
+        private static void ExportTurn(FrameworkElement root, NotebookTurn turn, DependencyProperty amount, string folder)
         {
             Directory.CreateDirectory(folder);
             turn.BeginAnimation(amount,null);
             for (int i=0;i<=18;i++) {
                 double phase=(1-Math.Cos(Math.PI*i/18))*.5d;
-                turn.SetValue(amount,reverse ? 1-phase : phase);
+                turn.SetValue(amount,phase);
+                root.UpdateLayout();
                 ExportPreview(root,Path.Combine(folder,i.ToString("00")+".png"));
             }
         }

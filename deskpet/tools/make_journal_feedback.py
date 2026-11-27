@@ -1,10 +1,7 @@
-"""Rebuild the original notebook cursors and interaction sounds. Requires Pillow."""
+"""Rebuild the notebook cursors. Requires Pillow."""
 
 from pathlib import Path
-import math
-import random
 import struct
-import wave
 
 from PIL import Image, ImageDraw
 
@@ -79,35 +76,7 @@ def write_cursor(name, pencil, hotspot):
     (DEST / (name + ".cur")).write_bytes(directory + b"".join(frame for _, frame in variants))
 
 
-def write_sound(name, page):
-    rate = 22050
-    duration = .32 if page else .115
-    noise = random.Random(427 if page else 743)
-    last = 0
-    samples = bytearray()
-    for i in range(round(duration * rate)):
-        t = i / rate
-        current = noise.uniform(-1, 1)
-        if page:
-            # Broad rustle, then a shorter, higher crease as the sheet settles.
-            envelope = math.exp(-((t - .105) / .065) ** 2) + .62 * math.exp(-((t - .234) / .034) ** 2)
-            texture = .75 + .25 * math.sin(2 * math.pi * (68 * t + 260 * t * t))
-            value = .115 * envelope * (current - .64 * last) * texture
-        else:
-            # A soft pencil tapping the desk, with a short wood resonance.
-            body = .64 * math.sin(2 * math.pi * 850 * t) + .25 * math.sin(2 * math.pi * 1390 * t)
-            value = .145 * math.exp(-t * 55) * body + .07 * math.exp(-t * 240) * current
-        fade = min(1, t / .002, (duration - t) / .008)
-        samples.extend(struct.pack("<h", round(32767 * value * fade)))
-        last = current
-    with wave.open(str(DEST / (name + ".wav")), "wb") as file:
-        file.setparams((1, 2, rate, 0, "NONE", "not compressed"))
-        file.writeframes(samples)
-
-
 if __name__ == "__main__":
     DEST.mkdir(parents=True, exist_ok=True)
     write_cursor("paper-arrow", False, (3, 3))
     write_cursor("pencil", True, (3, 28))
-    write_sound("pencil-tap", False)
-    write_sound("turn-page", True)

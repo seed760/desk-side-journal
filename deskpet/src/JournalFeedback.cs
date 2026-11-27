@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Media;
 using System.Windows;
@@ -17,18 +18,23 @@ namespace ZhihuPet
         private static DesktopPreferences preferences;
         private static bool installed;
         private static Cursor arrow, pencil;
-        private static SoundPlayer tapSound, pageSound;
+        private static readonly Dictionary<string, SoundPlayer> players = new Dictionary<string, SoundPlayer>();
+        private static Action<string> playback = PlayRecording;
+        private static Window blankPress;
+        private static Point pressPosition;
         private const string MuteId = "JournalSoundSwitch";
 
-        internal static void Install(DesktopPreferences settings)
+        internal static void Install(DesktopPreferences settings, Action<string> soundOutput = null)
         {
             preferences = settings;
+            playback = soundOutput ?? PlayRecording;
             if (installed) return;
             installed = true;
             arrow = NotebookCursor.Load("paper-arrow.cur", Cursors.Arrow);
             pencil = NotebookCursor.Load("pencil.cur", Cursors.IBeam);
             EventManager.RegisterClassHandler(typeof(Window), Mouse.QueryCursorEvent, new QueryCursorEventHandler(QueryCursor), true);
             EventManager.RegisterClassHandler(typeof(Window), Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(OnMouseDown), true);
+            EventManager.RegisterClassHandler(typeof(Window), Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(OnMouseUp), true);
             EventManager.RegisterClassHandler(typeof(ButtonBase), ButtonBase.ClickEvent, new RoutedEventHandler(OnButtonClick), true);
         }
 
@@ -55,9 +61,36 @@ namespace ZhihuPet
 
         private static void OnMouseDown(object sender, MouseButtonEventArgs args)
         {
-            if (args.ChangedButton != MouseButton.Left || !AllowMotion) return;
-            var root = ((Window)sender).Content as FrameworkElement;
+            if (args.ChangedButton != MouseButton.Left) return;
+            var window = (Window)sender;
+            blankPress = BlankSurface(args.OriginalSource as DependencyObject) ? window : null;
+            if (blankPress != null) pressPosition = args.GetPosition(window);
+            if (!AllowMotion) return;
+            var root = window.Content as FrameworkElement;
             if (root != null && root.IsVisible) ShowSpark(root, args.GetPosition(root));
+        }
+
+        private static bool BlankSurface(DependencyObject source)
+        {
+            for (var node = source; node != null; )
+            {
+                if (node is Window) return true;
+                if (node is ButtonBase || node is TextBoxBase || node is PasswordBox || node is Selector ||
+                    node is RangeBase || node is Thumb || node is MenuItem || node is Hyperlink || node is DatePicker) return false;
+                var content = node as FrameworkContentElement;
+                node = content != null ? content.Parent : node is Visual ? VisualTreeHelper.GetParent(node) : null;
+            }
+            return false;
+        }
+
+        private static void OnMouseUp(object sender, MouseButtonEventArgs args)
+        {
+            if (args.ChangedButton != MouseButton.Left) return;
+            var candidate = blankPress; blankPress = null;
+            if (candidate != sender || !BlankSurface(args.OriginalSource as DependencyObject)) return;
+            var travel = args.GetPosition(candidate) - pressPosition;
+            if (Math.Abs(travel.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(travel.Y) < SystemParameters.MinimumVerticalDragDistance) Play("blank");
         }
 
         internal static bool AllowMotion { get { return SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast; } }
@@ -67,7 +100,12 @@ namespace ZhihuPet
             var button = (ButtonBase)sender;
             if (button != args.OriginalSource || !button.IsEnabled || !button.IsVisible) return;
             string id = AutomationProperties.GetAutomationId(button);
-            if (id != MuteId) Play(id == "JournalBookmark");
+            if (id == "JournalBookmark")
+            {
+                if (String.IsNullOrEmpty(AutomationProperties.GetItemStatus(button))) Play("page");
+            }
+            else if (id != MuteId && id != "JournalSoundPreview" && !(button is RepeatButton))
+                Play("button");
             if (!AllowMotion) return;
             var window = Window.GetWindow(button);
             var root = window == null ? null : window.Content as FrameworkElement;
@@ -102,14 +140,31 @@ namespace ZhihuPet
             feedback.Start();
         }
 
-        private static void Play(bool page)
+        internal static void Preview(string palette, string cue)
         {
             if (preferences == null || preferences.MuteInterfaceSounds) return;
+            if (cue != "page" && cue != "button" && cue != "blank") return;
+            if (palette != "pencil" && palette != "wood") palette = "paper";
+            playback(palette + "-" + cue);
+        }
+
+        private static void Play(string cue)
+        {
+            if (preferences != null) Preview(preferences.SoundPalette, cue);
+        }
+
+        private static void PlayRecording(string key)
+        {
             try
             {
-                if (page && pageSound == null) pageSound = new SoundPlayer(Art.Open("notebook.turn-page.wav"));
-                if (!page && tapSound == null) tapSound = new SoundPlayer(Art.Open("notebook.pencil-tap.wav"));
-                (page ? pageSound : tapSound).Play();
+                SoundPlayer sound;
+                if (!players.TryGetValue(key, out sound))
+                {
+                    sound = new SoundPlayer(Art.Open("notebook." + key + ".wav"));
+                    sound.Load();
+                    players.Add(key, sound);
+                }
+                sound.Play();
             }
             catch (IOException) { } // Interaction is still usable with no playback device.
             catch (InvalidOperationException) { }
@@ -150,7 +205,7 @@ namespace ZhihuPet
                     button.ToolTip = "无法保存音效设置"; return;
                 }
                 refresh();
-                if (!settings.MuteInterfaceSounds) Play(false);
+                if (!settings.MuteInterfaceSounds) Play("button");
             };
             return button;
         }

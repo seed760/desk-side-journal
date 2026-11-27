@@ -52,6 +52,7 @@ namespace ZhihuPet
             voiceInput = dictation ?? new VoiceInput();
             Permissions = permissions ?? new DevicePermissions(service.DataDirectory);
             DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
+            Stationery.Apply(DesktopPrefs);
             Knowledge = new ZhihuKnowledgeService(service.ChatDataDirectory, service.Zhihu);
             Reader = new ZhihuReadingService(service);
             Reader.SetPace(DesktopPrefs.ReadingPace);
@@ -60,7 +61,7 @@ namespace ZhihuPet
             service.LetterDelivered += OnChatLetterDelivered;
             ZhihuAccount.Changed += RefreshChatTimeline;
             Title = "知乎娘 · 桌边手记  v" + ReleaseInfo.Version;
-            FontFamily = Paper.BodyFace;
+            Paper.FontRole(this, "Body");
             Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN");
             Background = Paper.Canvas;
             var area = SystemParameters.WorkArea;

@@ -195,10 +195,11 @@ namespace ZhihuPet
             }
             if (!String.IsNullOrEmpty(text))
             {
-                var message = new TextBox { Text = text, IsReadOnly = true, IsTabStop = false, FontFamily = Paper.BodyFace,
+                var message = new TextBox { Text = text, IsReadOnly = true, IsTabStop = false,
                     FontSize = 14, TextWrapping = TextWrapping.Wrap, Background = Brushes.Transparent, Foreground = Paper.Ink,
                     BorderThickness = new Thickness(0), Padding = new Thickness(0),
                     VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+                Paper.FontRole(message, "Body");
                 var bubble = Paper.Card(message, new Thickness(10, 7, 10, 7),
                     mine ? Paper.ColorOf("#DDEDFC") : Paper.White, mine ? Paper.ColorOf("#BDDAED") : Paper.ColorOf("#CFDDE4"), 11);
                 bubble.CornerRadius = mine ? new CornerRadius(11, 3, 11, 11) : new CornerRadius(3, 11, 11, 11);
