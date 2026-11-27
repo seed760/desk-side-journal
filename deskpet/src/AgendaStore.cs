@@ -38,6 +38,7 @@ namespace ZhihuPet
         public int? LastNoticeHours { get; set; }
         public int? NoticeHours { get; set; }
         public string NoticeUtc { get; set; }
+        public bool NoticeViewed { get; set; }
         public int? ManualOrder { get; set; }
     }
 
@@ -237,7 +238,25 @@ namespace ZhihuPet
         }
 
         private static void ClearNotice(AgendaItem item)
-        { item.NoticeHours = null; item.NoticeUtc = null; }
+        { item.NoticeHours = null; item.NoticeUtc = null; item.NoticeViewed = false; }
+
+        internal List<AgendaItem> MarkNoticesViewed(IEnumerable<AgendaItem> displayed)
+        {
+            var visible = displayed.Where(i => i.NoticeHours.HasValue && !i.NoticeViewed)
+                .ToDictionary(i => i.Id, i => i.NoticeUtc);
+            return Change(items => {
+                bool changed = false;
+                foreach (var item in items)
+                {
+                    string stamp;
+                    if (!item.NoticeHours.HasValue || item.NoticeViewed || !visible.TryGetValue(item.Id, out stamp) ||
+                        stamp != item.NoticeUtc) continue;
+                    item.NoticeViewed = true;
+                    changed = true;
+                }
+                return changed;
+            });
+        }
 
         internal List<AgendaItem> DismissNotice(string id, int hours, string noticeUtc = null)
         {
@@ -298,6 +317,7 @@ namespace ZhihuPet
                     if (!stage.HasValue) continue;
                     item.LastNoticeHours = stage;
                     item.NoticeHours = stage;
+                    item.NoticeViewed = false;
                     item.NoticeUtc = Stamp(now);
                     fresh.Add(item);
                 }

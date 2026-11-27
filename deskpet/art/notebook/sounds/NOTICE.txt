@@ -1,7 +1,16 @@
-paper-page.wav and button-tap.wav are derived from Kenney RPG Audio
-(bookFlip2 and bookPlace1 respectively). The mouse-click.wav recording is
-provided by the project author as 鼠标点击.mp3 and is outside the Kenney license.
-MP3 source SHA-256: d8eff6d313fcf070a84ddd5c263cedb822019904abd09d83a6cae3b71e226312
+Current application sounds, v0.14.1
+
+mouse-click.wav uses the project-provided recording 原视频/声音/点击.mp3,
+from 0.571 s to 0.820 s (one click). Original MP3 SHA-256
+7ecf4c8fd2a42d2784efc150512d3b996f5540efe76103e6f2d4733c58af595a
+
+paper-page.wav uses the project-provided recording 原视频/声音/翻页.mp3,
+from 0.604 s to 2.120 s (one page turn). Original MP3 SHA-256
+543118ab2c6c9268b0ab0070ebdb1ec29d5cabd12bceeee67af184ccb3c39c51
+
+button-tap.wav uses bookPlace1 from Kenney RPG Audio, CC0 1.0.
+The two project recordings have their own provenance. The CC0 grant below
+applies to Kenney's originals.
 
 Original v0.13 stationery recordings by Kenney Vleugels (Kenney.nl), CC0 1.0.
 RPG Audio: https://kenney.nl/assets/rpg-audio
@@ -9,9 +18,9 @@ Interface Sounds: https://kenney.nl/assets/interface-sounds
 Author's distribution on OpenGameArt: https://opengameart.org/content/interface-sounds
 License: https://creativecommons.org/publicdomain/zero/1.0/
 
-The application redistributes selected clips, trimmed, level-adjusted and converted to
-mono PCM WAV. The source filenames for all nine sounds are mapped in
-deskpet/tools/import_stationery_sounds.py. Original package notices follow.
+The stationery sounds are trimmed, level-adjusted mono PCM WAV files.
+deskpet/tools/import_stationery_sounds.py maps the nine original v0.13
+Kenney cues. The original package notices follow.
 
 kenney-rpg-audio.zip
 SHA-256 6dbeaf8544da958d8f2adcb4a4a4b76c1ade34a05f8ab9edccd327da7375f38b

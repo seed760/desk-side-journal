@@ -604,10 +604,43 @@ internal static class ServiceTests
         }
     }
 
+    private static void ReplyParts(string dir)
+    {
+        var service = new CompanionService("人设", dir);
+        var json = new JavaScriptSerializer();
+        using (var api = new LocalApi())
+        {
+            service.SaveProfile(null, "本地接口", api.Url, "chat", "", true);
+            string[] parts = { "终于等到那片小叶子了。", "看山凑过去看了半天。" };
+            api.Body = json.Serialize(new { choices = new[] { new { message = new { content = String.Join("\n[[next]]\n",parts) } } } });
+            Check(Send(api, service, "窗台的小薄荷长出新叶子了。") == String.Join("\n", parts), "One clean text from a natural multi-bubble reply");
+            var restarted = new CompanionService("人设",dir);
+            var history = restarted.History;
+            Check(history.Count == 2 && history[1].BubbleBreaks.Length == 1 &&
+                restarted.Transcript.Skip(1).Select(t => t.Content).SequenceEqual(parts), "One round persists and expands into two ordinary bubbles after restart");
+            api.Body = json.Serialize(new { choices = new[] { new { message = new { content = "{\"notes\":[]}" } } } });
+            var learning = api.AcceptOne();
+            Check(restarted.LearnPendingMemoriesAsync(CancellationToken.None).Result == 0 && learning.Wait(5000), "Memory learning answers the fixture");
+            var learnedRequest = json.Deserialize<Dictionary<string,object>>(api.LastRequest);
+            var learnedMessages = ((System.Collections.IEnumerable)learnedRequest["messages"]).Cast<Dictionary<string,object>>();
+            var learningInput = json.Deserialize<Dictionary<string,object>>((string)learnedMessages.Last()["content"]);
+            var row = ((System.Collections.IEnumerable)learningInput["dialogue"]).Cast<Dictionary<string,object>>().Single();
+            Check((string)row["assistant"] == history[1].Content && restarted.History[0].LearningReviewed, "One complete assistant reply in one memory-learning row");
+            api.Body = json.Serialize(new { choices = new[] { new { message = new { content = "我这边一次只回一条，不能自己连着刷一串。" } } } });
+            string demonstration = Send(api, restarted, "你什么能把连续发多条消息吗");
+            var request = json.Deserialize<Dictionary<string,object>>(api.LastRequest);
+            var messages = ((System.Collections.IEnumerable)request["messages"]).Cast<Dictionary<string,object>>().ToArray();
+            Check(messages.Length == 4 && (string)messages[2]["role"] == "assistant" &&
+                (string)messages[2]["content"] == history[1].Content, "Context replays one complete clean assistant turn");
+            Check(((string)messages[0]["content"]).Contains("实际发几条") && !demonstration.Contains("只回一条") &&
+                ChatReplyBubbles.Read(restarted.History.Last()).Length == 2, "The reported capability question actually demonstrates two messages even on a single-message model denial");
+        }
+    }
+
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); ImageChat(Path.Combine(dir, "visual"));
+        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

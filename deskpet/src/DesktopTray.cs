@@ -15,14 +15,18 @@ namespace ZhihuPet
         private const uint Message = 1, IconFlag = 2, Tip = 4, Info = 16, ShowTip = 128;
         private readonly Action recall, lost;
         private Action openNotice;
-        private readonly Icon icon, unreadIcon;
+        private readonly Icon icon;
+        private readonly System.Windows.Media.Imaging.BitmapSource plainImage;
+        private Icon unreadIcon;
         private readonly DispatcherTimer check = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         private readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
         private HwndSource source;
         private string tip;
-        private bool registered, version4, disposed, red;
+        private bool registered, version4, disposed;
+        private int unread;
         private int lastMouseCallback, lastMouseCallbackAt;
         internal readonly Forms.ContextMenuStrip ContextMenuStrip;
+        internal event Action TaskbarRestored;
         internal delegate bool ShellOperation(uint operation, ref IconData data);
         private readonly ShellOperation notify;
         private readonly Func<IntPtr, bool> locate;
@@ -40,19 +44,9 @@ namespace ZhihuPet
             using (var stream = Art.Open("pet.tray"))
             using (var resource = new Icon(stream, size))
                 icon = (Icon)resource.Clone();
-            using (var bitmap = icon.ToBitmap())
-            {
-                using (var graphics = Graphics.FromImage(bitmap))
-                {
-                    graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                    int d = Math.Max(8, bitmap.Width * 3 / 5);
-                    graphics.FillEllipse(Brushes.White, bitmap.Width - d, 0, d, d);
-                    graphics.FillEllipse(Brushes.Crimson, bitmap.Width - d + 1, 1, d - 2, d - 2);
-                }
-                var h = bitmap.GetHicon();
-                try { using (var borrowed = Icon.FromHandle(h)) unreadIcon = (Icon)borrowed.Clone(); }
-                finally { DestroyIcon(h); }
-            }
+            plainImage = Imaging.CreateBitmapSourceFromHIcon(icon.Handle, System.Windows.Int32Rect.Empty,
+                System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+            plainImage.Freeze();
             check.Tick += delegate { if (!CanRecoverFromTray()) lost(); };
         }
 
@@ -91,11 +85,33 @@ namespace ZhihuPet
             return EnsureRegistered() && locate(source.Handle);
         }
 
-        internal void SetUnreadPhase(bool highlighted)
+        internal void SetUnreadCount(int count)
         {
-            if (red == highlighted || disposed) return;
-            red = highlighted;
+            if (unread == count || disposed) return;
+            if (Math.Min(10, unread) != Math.Min(10, count))
+            {
+                var old = unreadIcon;
+                unreadIcon = count > 0 ? MakeBadgeIcon(count) : null;
+                if (old != null) old.Dispose();
+            }
+            unread = count;
             if (source != null) EnsureRegistered();
+        }
+
+        private Icon MakeBadgeIcon(int count)
+        {
+            var image = UnreadBadge.Render(plainImage, count, icon.Width);
+            using (var bitmap = new Bitmap(image.PixelWidth, image.PixelHeight,
+                System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+            {
+                var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height),
+                    System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
+                try { image.CopyPixels(System.Windows.Int32Rect.Empty, data.Scan0, data.Stride * bitmap.Height, data.Stride); }
+                finally { bitmap.UnlockBits(data); }
+                var handle = bitmap.GetHicon();
+                try { using (var borrowed = Icon.FromHandle(handle)) return (Icon)borrowed.Clone(); }
+                finally { DestroyIcon(handle); }
+            }
         }
 
         internal static bool HasShellPosition(IntPtr hwnd)
@@ -103,6 +119,20 @@ namespace ZhihuPet
             var id = new IconIdentifier { Size = (uint)Marshal.SizeOf(typeof(IconIdentifier)), Window = hwnd, Id = IconId };
             IconRect rect;
             return Shell_NotifyIconGetRect(ref id, out rect) >= 0 && rect.Right > rect.Left && rect.Bottom > rect.Top;
+        }
+
+        internal static bool HasDesktopTaskbar()
+        {
+            IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+            if (taskbar == IntPtr.Zero) return false;
+            // WPF can attach windows on a private desktop while Explorer is running elsewhere
+            // in the same session. Verify the taskbar belongs to this UI thread's desktop.
+            bool found = false;
+            EnumDesktopWindows(IntPtr.Zero, delegate(IntPtr hwnd, IntPtr unused) {
+                found = hwnd == taskbar;
+                return !found;
+            }, IntPtr.Zero);
+            return found;
         }
 
         internal bool ShowNotice(string title, string message, Action onClick = null)
@@ -120,7 +150,8 @@ namespace ZhihuPet
         private IconData Data(uint flags)
         {
             return new IconData { Size = (uint)Marshal.SizeOf(typeof(IconData)), Window = source.Handle,
-                Id = IconId, Flags = flags, Callback = CallbackMessage, Icon = (red ? unreadIcon : icon).Handle, Tip = tip };
+                Id = IconId, Flags = flags, Callback = CallbackMessage, Icon = (unreadIcon ?? icon).Handle,
+                Tip = unread > 0 ? "知乎娘 · " + unread + " 条未读" : tip };
         }
 
         private IntPtr WindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -131,6 +162,7 @@ namespace ZhihuPet
                 registered = false;
                 if (check.IsEnabled) { if (!CanRecoverFromTray()) lost(); }
                 else EnsureRegistered();
+                if (TaskbarRestored != null) TaskbarRestored();
                 return IntPtr.Zero;
             }
             if (message != CallbackMessage) return IntPtr.Zero;
@@ -182,7 +214,7 @@ namespace ZhihuPet
             }
             ContextMenuStrip.Dispose();
             icon.Dispose();
-            unreadIcon.Dispose();
+            if (unreadIcon != null) unreadIcon.Dispose();
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -213,6 +245,11 @@ namespace ZhihuPet
         private static extern int Shell_NotifyIconGetRect(ref IconIdentifier id, out IconRect rectangle);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern uint RegisterWindowMessage(string name);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string className, string title);
+        private delegate bool EnumWindow(IntPtr hwnd, IntPtr unused);
+        [DllImport("user32.dll")]
+        private static extern bool EnumDesktopWindows(IntPtr desktop, EnumWindow callback, IntPtr data);
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr window);
         [DllImport("user32.dll")]

@@ -9,24 +9,12 @@ namespace ZhihuPet
 {
     internal sealed partial class PetWindow
     {
-        private bool unreadLetter, unreadReminder, lastWasLetter, redPhase;
-        private readonly DispatcherTimer unreadClock = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(850) };
+        private int unreadLetters, unreadReminders;
+        private bool lastWasLetter, updatingBadge;
         private Window notificationEntry;
         private ReadingShare bubbleLetter;
         private string[] letterParts;
         private int nextPart;
-        private static readonly ImageSource RedDot = DrawUnreadDot();
-
-        private static ImageSource DrawUnreadDot()
-        {
-            var drawing = new DrawingGroup();
-            using (var dc = drawing.Open())
-            {
-                dc.DrawRectangle(Brushes.Transparent, null, new Rect(0,0,16,16));
-                dc.DrawEllipse(Paper.ColorOf("#E33E44"), new Pen(Brushes.White,1.3), new Point(8,8),6.5,6.5);
-            }
-            var icon = new DrawingImage(drawing); icon.Freeze(); return icon;
-        }
 
         private void ShowLetterNotification(ReadingShare share)
         {
@@ -64,66 +52,65 @@ namespace ZhihuPet
 
         private void SetUnread(bool letter)
         {
-            if (letter) unreadLetter = !panel.ViewingLetters;
-            else unreadReminder = !panel.ViewingReminders;
             lastWasLetter = letter;
-            if (!unreadLetter && !unreadReminder) { StopUnreadAttention(); return; }
-            if (!unreadClock.IsEnabled)
-            {
-                unreadClock.Tick += BlinkUnread;
-                unreadClock.Start();
-            }
-            redPhase = true; UpdateAttention();
+            ClearViewedNotifications();
         }
 
         private void ClearViewedNotifications()
         {
-            if (unreadLetter && panel.ViewingLetters) { unreadLetter = false; StopLetterBubbles(); }
-            if (unreadReminder && panel.ViewingReminders) {
-                unreadReminder = false;
-                if (reminderPopup != null) reminderPopup.Close();
+            if (cleaned || exiting || updatingBadge) return;
+            updatingBadge = true;
+            try
+            {
+                int letters = panel.UpdateUnreadLetters(), reminders = panel.UpdateUnreadReminders();
+                if (unreadLetters > letters && panel.ViewingLetters) StopLetterBubbles();
+                if (unreadReminders > reminders && panel.ViewingReminders && reminderPopup != null) reminderPopup.Close();
+                unreadLetters = letters; unreadReminders = reminders;
+                UpdateAttention();
             }
-            if (!unreadLetter && !unreadReminder && unreadClock.IsEnabled) StopUnreadAttention();
-        }
-
-        private void BlinkUnread(object sender, EventArgs e)
-        {
-            redPhase = !redPhase; UpdateAttention();
+            finally { updatingBadge = false; }
         }
 
         private void SyncTaskbarAttention(object sender, DependencyPropertyChangedEventArgs e)
         {
-            if (unreadClock.IsEnabled) UpdateAttention();
+            if (!cleaned && !exiting && unreadLetters + unreadReminders > 0) UpdateAttention();
         }
 
         private void UpdateAttention()
         {
-            tray.SetUnreadPhase(redPhase);
-            // Explorer only draws an overlay for an actual taskbar window. Use the journal if visible,
-            // its existing recovery entry if stowed, or a minimized non-activating notification entry.
+            int count = unreadLetters + unreadReminders;
+            tray.SetUnreadCount(count);
+            SetTaskbarBadge(panel, count);
+            SetTaskbarBadge(trayRecovery, count);
+            if (count == 0) { CloseNotificationEntry(); return; }
             Window target;
             if (panel.IsVisible && panel.ShowInTaskbar) target = panel;
             else if (trayRecovery != null && trayRecovery.IsVisible) target = trayRecovery;
             else target = GetNotificationEntry();
             if (target != notificationEntry) CloseNotificationEntry();
-            SetOverlay(panel, target == panel && redPhase);
-            SetOverlay(trayRecovery, target == trayRecovery && redPhase);
             if (target != null)
             {
-                if (target == notificationEntry) target.Title = lastWasLetter && unreadLetter || !unreadReminder ? "知乎娘来信" : "知乎娘提醒";
-                SetOverlay(target, redPhase);
+                if (target == notificationEntry) target.Title = (OpenLettersFirst ? "知乎娘来信" : "知乎娘提醒") + " · " + count + " 条未读";
+                SetTaskbarBadge(target, count);
             }
         }
 
-        private static void SetOverlay(Window target, bool highlighted)
+        private bool OpenLettersFirst { get { return unreadLetters > 0 && (lastWasLetter || unreadReminders == 0); } }
+
+        private static void SetTaskbarBadge(Window target, int count)
         {
             if (target == null) return;
-            if (target.TaskbarItemInfo == null)
-            {
-                if (!highlighted) return;
-                target.TaskbarItemInfo = new TaskbarItemInfo();
-            }
-            target.TaskbarItemInfo.Overlay = highlighted ? RedDot : null;
+            var icon = UnreadBadge.WindowIcon(count);
+            if (target.Icon != icon) target.Icon = icon;
+            // Grouped and pinned buttons can use Explorer's cached application image instead of
+            // the HWND icon. Give those buttons the same number through the shell overlay API.
+            if (target.TaskbarItemInfo == null && (count == 0 || !target.IsVisible || !target.ShowInTaskbar)) return;
+            // Attaching this object installs WPF callbacks that call ITaskbarList.HrInit again
+            // when the window is shown. Keep shell-free desktops on the HWND icon alone.
+            if (!DesktopTray.HasDesktopTaskbar()) return;
+            if (target.TaskbarItemInfo == null) target.TaskbarItemInfo = new TaskbarItemInfo();
+            target.TaskbarItemInfo.Overlay = UnreadBadge.ShellOverlay(count);
+            target.TaskbarItemInfo.Description = count > 0 ? "知乎娘 · " + count + " 条未读" : "";
         }
 
         private Window GetNotificationEntry()
@@ -159,17 +146,15 @@ namespace ZhihuPet
         private void OpenNotificationOrRecall()
         {
             if (cleaned || exiting) return;
-            if (unreadLetter && (lastWasLetter || !unreadReminder)) OpenPage("history");
-            else if (unreadReminder) OpenPage("notices");
+            if (OpenLettersFirst) OpenPage("history");
+            else if (unreadReminders > 0) OpenPage("notices");
             else Recall();
         }
 
         private void StopUnreadAttention()
         {
-            unreadClock.Stop(); unreadClock.Tick -= BlinkUnread;
-            unreadLetter = unreadReminder = redPhase = false;
-            if (tray != null) tray.SetUnreadPhase(false);
-            SetOverlay(panel, false); SetOverlay(trayRecovery, false);
+            if (tray != null) tray.SetUnreadCount(0);
+            SetTaskbarBadge(panel, 0); SetTaskbarBadge(trayRecovery, 0);
             CloseNotificationEntry();
         }
     }

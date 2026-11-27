@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Media;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -18,16 +16,15 @@ namespace ZhihuPet
         private static DesktopPreferences preferences;
         private static bool installed;
         private static Cursor arrow, pencil;
-        private static readonly Dictionary<string, SoundPlayer> players = new Dictionary<string, SoundPlayer>();
-        private static Action<string> playback = PlayRecording;
-        private static Window blankPress;
+        private static Action<string> playback = InterfaceAudio.Play;
+        private static WeakReference blankPress;
         private static Point pressPosition;
         private const string MuteId = "JournalSoundSwitch";
 
         internal static void Install(DesktopPreferences settings, Action<string> soundOutput = null)
         {
             preferences = settings;
-            playback = soundOutput ?? PlayRecording;
+            playback = soundOutput ?? InterfaceAudio.Play;
             if (installed) return;
             installed = true;
             arrow = NotebookCursor.Load("paper-arrow.cur", Cursors.Arrow);
@@ -37,16 +34,31 @@ namespace ZhihuPet
             EventManager.RegisterClassHandler(typeof(Window), Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(OnMouseUp), true);
             EventManager.RegisterClassHandler(typeof(ButtonBase), ButtonBase.ClickEvent, new RoutedEventHandler(OnButtonClick), true);
             EventManager.RegisterClassHandler(typeof(MenuItem), MenuItem.ClickEvent, new RoutedEventHandler(OnMenuClick), true);
+            EventManager.RegisterClassHandler(typeof(Hyperlink), Hyperlink.ClickEvent, new RoutedEventHandler(OnLinkClick), true);
+            // A dropdown lives in its own HWND; ComboBoxItem commits on release without raising ButtonBase.Click.
+            EventManager.RegisterClassHandler(typeof(ComboBoxItem), Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(OnChoiceRelease), true);
         }
 
         private static void OnMenuClick(object sender, RoutedEventArgs args)
-        { if (sender == args.OriginalSource) Play("button"); }
+        { if (sender == args.OriginalSource && ((MenuItem)sender).IsEnabled) Play("button-tap"); }
+
+        private static void OnLinkClick(object sender, RoutedEventArgs args)
+        { if (sender == args.OriginalSource && ((Hyperlink)sender).IsEnabled) Play("button-tap"); }
+
+        private static void OnChoiceRelease(object sender, MouseButtonEventArgs args)
+        {
+            var row = (ComboBoxItem)sender;
+            var combo = ItemsControl.ItemsControlFromItemContainer(row) as ComboBox;
+            if (args.ChangedButton == MouseButton.Left && row.IsEnabled && combo != null && combo.IsDropDownOpen &&
+                PointerSurface(args.OriginalSource as DependencyObject) == row)
+                Play("button-tap");
+        }
 
         internal static void ConnectTrayMenu(System.Windows.Forms.ContextMenuStrip menu)
         {
             foreach (System.Windows.Forms.ToolStripItem item in menu.Items)
                 if (item is System.Windows.Forms.ToolStripMenuItem)
-                    item.Click += delegate { Play("button"); };
+                    item.Click += delegate { Play("button-tap"); };
         }
 
         private static void QueryCursor(object sender, QueryCursorEventArgs args)
@@ -74,36 +86,37 @@ namespace ZhihuPet
         {
             if (args.ChangedButton != MouseButton.Left) return;
             var window = (Window)sender;
-            blankPress = PointerSurface(args.OriginalSource as DependencyObject) ? window : null;
+            blankPress = PointerSurface(args.OriginalSource as DependencyObject) == window ? new WeakReference(window) : null;
             if (blankPress != null) pressPosition = args.GetPosition(window);
             if (!AllowMotion) return;
             var root = window.Content as FrameworkElement;
             if (root != null && root.IsVisible) ShowSpark(root, args.GetPosition(root));
         }
 
-        private static bool PointerSurface(DependencyObject source)
+        private static DependencyObject PointerSurface(DependencyObject source)
         {
+            bool editor = false;
             for (var node = source; node != null; )
             {
-                if (node is Window) return true;
-                if (node is ButtonBase || node is RangeBase || node is Thumb || node is MenuItem ||
-                    node is Selector || node is Hyperlink || node is DatePicker) return false;
-                // Text editors and read-only conversation bubbles are ordinary mouse clicks.
-                if (node is TextBoxBase || node is PasswordBox) return true;
+                if (node is Window || node is ButtonBase || node is RangeBase || node is Thumb || node is MenuItem ||
+                    node is Hyperlink || node is ComboBoxItem) return node;
+                if (node is TextBoxBase || node is PasswordBox) editor = true;
+                if (!editor && (node is Selector || node is DatePicker)) return node;
                 var content = node as FrameworkContentElement;
                 node = content != null ? content.Parent : node is Visual ? VisualTreeHelper.GetParent(node) : null;
             }
-            return false;
+            return null;
         }
 
         private static void OnMouseUp(object sender, MouseButtonEventArgs args)
         {
             if (args.ChangedButton != MouseButton.Left) return;
-            var candidate = blankPress; blankPress = null;
-            if (candidate != sender || !PointerSurface(args.OriginalSource as DependencyObject)) return;
+            var candidate = blankPress == null ? null : blankPress.Target as Window;
+            blankPress = null;
+            if (candidate != sender || PointerSurface(args.OriginalSource as DependencyObject) != candidate) return;
             var travel = args.GetPosition(candidate) - pressPosition;
             if (Math.Abs(travel.X) < SystemParameters.MinimumHorizontalDragDistance &&
-                Math.Abs(travel.Y) < SystemParameters.MinimumVerticalDragDistance) Play("blank");
+                Math.Abs(travel.Y) < SystemParameters.MinimumVerticalDragDistance) Play("mouse-click");
         }
 
         internal static bool AllowMotion { get { return SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast; } }
@@ -115,10 +128,10 @@ namespace ZhihuPet
             string id = AutomationProperties.GetAutomationId(button);
             if (id == "JournalBookmark")
             {
-                if (String.IsNullOrEmpty(AutomationProperties.GetItemStatus(button))) Play("page");
+                if (String.IsNullOrEmpty(AutomationProperties.GetItemStatus(button))) Play("paper-page");
             }
             else if (id != MuteId && !(button is RepeatButton))
-                Play("button");
+                Play("button-tap");
             if (!AllowMotion) return;
             var window = Window.GetWindow(button);
             var root = window == null ? null : window.Content as FrameworkElement;
@@ -156,25 +169,7 @@ namespace ZhihuPet
         private static void Play(string cue)
         {
             if (preferences == null || preferences.MuteInterfaceSounds) return;
-            playback(cue == "button" ? "button-tap" : cue == "blank" ? "mouse-click" : "paper-page");
-        }
-
-        private static void PlayRecording(string key)
-        {
-            try
-            {
-                SoundPlayer sound;
-                if (!players.TryGetValue(key, out sound))
-                {
-                    sound = new SoundPlayer(Art.Open("notebook." + key + ".wav"));
-                    sound.Load();
-                    players.Add(key, sound);
-                }
-                sound.Play();
-            }
-            catch (IOException) { } // Interaction is still usable with no playback device.
-            catch (InvalidOperationException) { }
-            catch (TimeoutException) { }
+            playback(cue);
         }
 
         internal static Button SoundButton(DesktopPreferences settings, string directory)
@@ -211,7 +206,7 @@ namespace ZhihuPet
                     button.ToolTip = "无法保存音效设置"; return;
                 }
                 refresh();
-                if (!settings.MuteInterfaceSounds) Play("button");
+                if (!settings.MuteInterfaceSounds) Play("button-tap");
             };
             return button;
         }

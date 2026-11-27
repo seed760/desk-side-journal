@@ -153,6 +153,9 @@ namespace ZhihuPet
             var post = new ZhihuPost { Title = "晚间阅读", Url = "https://www.zhihu.com/question/17/answer/29" };
             service.DeliverLetter(service.GetReadingPersona(), service.Zhihu.ReadingScope, post, "你可能也会喜欢这一段。",
                 ZhihuOfficialClient.PostKey(post.Url), DateTime.UtcNow);
+            Pump();
+            Check(!DesktopTray.HasDesktopTaskbar() && panel.TaskbarItemInfo == null && panel.Icon == UnreadBadge.WindowIcon(1),
+                "A shell-free desktop retains the numbered HWND image without installing WPF taskbar callbacks");
             foreach (var route in new[] { "查看完整对话", "连接与人设设置", "查看知乎娘来信" })
             {
                 panel.Show(); panel.WindowState = WindowState.Minimized; editor.Activate();

@@ -7,7 +7,7 @@ using System.Windows.Media.Imaging;
 
 namespace ZhihuPet
 {
-    internal enum PetAction { Idle2, Idle1, Spin, Cookie, Book, Hug, Pat, Phone, Sleep, Think, Thanks }
+    internal enum PetAction { Idle2, Idle1, Spin, Cookie, Book, Hug, Pat, Phone, Sleep, Think, Thanks, Idle1To2, Idle2To1 }
 
     internal sealed class IdleMotion : IDisposable
     {

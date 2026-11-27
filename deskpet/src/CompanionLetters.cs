@@ -15,6 +15,7 @@ namespace ZhihuPet
         public string Url { get; set; }
         public string Body { get; set; }
         public bool HasSegments { get; set; }
+        public bool Unread { get; set; }
         public string MemoryId { get; set; }
         public long AfterRound { get; set; }
         public DateTime? SentAtUtc { get; set; }
@@ -42,6 +43,19 @@ namespace ZhihuPet
     public sealed partial class CompanionService
     {
         internal event Action<string> LetterDelivered;
+        internal int CountUnreadLetters(bool markRead)
+        {
+            int found = Access(s => {
+                var letters = s.Character(s.PersonaId).Letters;
+                if (letters == null) return 0;
+                string scope = Zhihu.ReadingScope;
+                var unread = letters.Where(l => l.Unread && !String.IsNullOrEmpty(l.Body) &&
+                    (l.Binding == null || l.Binding == scope)).ToList();
+                if (markRead) foreach (var letter in unread) letter.Unread = false;
+                return unread.Count;
+            }, markRead, count => count != 0);
+            return markRead ? 0 : found;
+        }
         private const string QuietLetterSource = "知乎娘来信 · 聊天里的小事";
         private const string PersonaLetterSource = "知乎娘来信 · 随想";
         internal const int MaxLetterLength = 48;
@@ -100,7 +114,12 @@ namespace ZhihuPet
                         if (i < owner.Turns.Count)
                         {
                             InsertTranscriptQuestion(messages, owner.Turns[i]);
-                            messages.Add(owner.Turns[i+1]);
+                            var answer = owner.Turns[i+1];
+                            var parts = ChatReplyBubbles.Read(answer);
+                            if (parts.Length == 1) messages.Add(answer);
+                            else for (int n = 0; n < parts.Length; n++)
+                                messages.Add(new ChatEntry { Role = answer.Role, Content = parts[n], SentAtUtc = answer.SentAtUtc,
+                                    ReadingScope = answer.ReadingScope, Sources = n == parts.Length - 1 ? answer.Sources : null });
                         }
                     }
                     return messages;
@@ -191,7 +210,7 @@ namespace ZhihuPet
                 owner.Memories.Add(note);
                 s.LastLetterUtcTicks = now.ToUniversalTime().Ticks;
                 owner.Letters.Add(new ChatLetter { Binding = binding, Receipt = deliveryId, Title = post == null ? null : post.Title,
-                    Body = note.Text, HasSegments = note.Text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
+                    Body = note.Text, Unread = true, HasSegments = note.Text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
                     AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) });
                 if (owner.Letters.Count > 256) owner.Letters.RemoveAt(0);
                 return LetterDelivery.Added;

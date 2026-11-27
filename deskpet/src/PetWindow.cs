@@ -70,10 +70,12 @@ namespace ZhihuPet
             InitializeKnowledge();
             RestorePosition();
             BuildTray(shell, locateTray);
+            tray.TaskbarRestored += ClearViewedNotifications;
             SourceInitialized += delegate
             {
                 var source = (HwndSource)PresentationSource.FromVisual(this);
                 tray.Attach(source);
+                ClearViewedNotifications();
                 shortcuts = new HoverShortcuts(source, CanUseShortcuts, RunShortcut, PaintKeyHints);
                 stacking = new PetStacking(source, RestoreStacking);
                 UpdateStacking();
@@ -96,7 +98,8 @@ namespace ZhihuPet
             panel.NoticeViewChanged += ClearViewedNotifications;
             panel.IsVisibleChanged += SyncTaskbarAttention;
             panel.ActivityChanged += delegate(string value) { activity = value; ScheduleRoam(); DelayKnowledge(); };
-            panel.ReplyReceived += OnReply;
+            panel.ReplyBubbleReceived += OnReplyBubble;
+            panel.ReplyReceived += SpeakReply;
             bubbleTimer.Tick += delegate { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; NextLetterBubble(); };
             hideDock.Interval = TimeSpan.FromMilliseconds(350);
             hideDock.Tick += delegate { hideDock.Stop(); if (!IsMouseOver) dock.Visibility = Visibility.Hidden; };
@@ -351,11 +354,15 @@ namespace ZhihuPet
             reminderPopup = window; window.Show(); timeout.Start();
         }
 
-        void OnReply(string text)
+        void OnReplyBubble(string text)
         {
-            if (prefs.Sleeping) return;
+            if (cleaned || exiting || prefs.Sleeping || !IsVisible || (bubble.IsVisible && bubbleOpensAgenda)) return;
             ShowBubble(text, 8, true);
-            if (!prefs.Speak) return;
+        }
+
+        void SpeakReply(string text)
+        {
+            if (cleaned || exiting || prefs.Sleeping || !IsVisible || !prefs.Speak) return;
             try
             {
                 if (voice == null) voice = new SpeechSynthesizer();
@@ -383,6 +390,7 @@ namespace ZhihuPet
             Add(menu, "一起下三子棋", delegate { OpenPage("game"); }, null, "G");
             Add(menu, "查天气", OpenWeather, null, "W");
             Add(menu, "看山的小知识", delegate { RequestKnowledge(true); });
+            Add(menu, PhoneActive ? "收起手机" : "看看手机", TogglePhone).IsEnabled = !prefs.Sleeping && !panel.WaitingForReply;
             Add(menu, "打开知乎热榜", delegate { panel.OpenZhihuBrowser(ZhihuBrowserWindow.HotUrl); });
             Add(menu, "允许她自己看知乎", ToggleReading, prefs.AllowZhihuReading);
             Add(menu, "阅读手帐", delegate { OpenPage("reading"); });
@@ -413,12 +421,13 @@ namespace ZhihuPet
             menu.IsOpen = true;
         }
 
-        static void Add(ItemsControl menu, string title, Action action, bool? check = null, string keyHint = "")
+        static MenuItem Add(ItemsControl menu, string title, Action action, bool? check = null, string keyHint = "")
         {
             var item = new MenuItem { Header = title, InputGestureText = keyHint, FontFamily = Paper.Face };
             if (check.HasValue) { item.IsCheckable = true; item.IsChecked = check.Value; }
             item.Click += delegate { action(); };
             menu.Items.Add(item);
+            return item;
         }
 
         void ToggleSleep()
@@ -707,6 +716,7 @@ namespace ZhihuPet
                 window.Show();
                 if (!window.IsVisible || new WindowInteropHelper(window).Handle == IntPtr.Zero) { window.Close(); return false; }
                 trayRecovery = window;
+                if (unreadLetters + unreadReminders > 0) UpdateAttention();
                 return true;
             }
             catch (System.ComponentModel.Win32Exception) { return false; }
@@ -718,6 +728,7 @@ namespace ZhihuPet
             var old = trayRecovery;
             trayRecovery = null;
             if (old != null) old.Close();
+            if (old != null && !cleaned && !exiting && unreadLetters + unreadReminders > 0) UpdateAttention();
         }
 
         internal void Recall()
@@ -760,6 +771,8 @@ namespace ZhihuPet
             cleaned = true;
             if (reminderPopup != null) reminderPopup.Close();
             panel.CompanionNotice -= OnNotice;
+            panel.ReplyBubbleReceived -= OnReplyBubble;
+            panel.ReplyReceived -= SpeakReply;
             panel.AgendaReminder -= OnAgendaReminder;
             panel.NoticeViewChanged -= ClearViewedNotifications;
             panel.IsVisibleChanged -= SyncTaskbarAttention;

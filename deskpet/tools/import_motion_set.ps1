@@ -20,6 +20,8 @@ $catalog = [ordered]@{
     sleep = [string]::Concat([char]0x7761,[char]0x89c9)
     think = [string]::Concat([char]0x601d,[char]0x8003)
     thanks = [string]::Concat([char]0x611f,[char]0x8c22)
+    idle1to2 = [string]::Concat([char]0x5f85,[char]0x673a,'1',[char]0x5207,'2')
+    idle2to1 = [string]::Concat([char]0x5f85,[char]0x673a,'2',[char]0x5207,'1')
 }
 $entryDate = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
 foreach ($id in $Only) { if (!$catalog.Contains($id)) { throw "Unknown action: $id" } }

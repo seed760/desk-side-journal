@@ -38,6 +38,11 @@ namespace ZhihuPet
         public event Action<string> ReminderDue;
         internal event Action NoticePageOpened;
         internal bool ShowsNotices { get { return notices; } }
+        internal int UnseenNotices { get { return items.Count(i => i.NoticeHours.HasValue && !i.NoticeViewed); } }
+        internal void AcknowledgeDisplayedNotices()
+        {
+            if (UnseenNotices != 0) TryUpdate(() => store.MarkNoticesViewed(items));
+        }
 
         public AgendaView(string dataDirectory) : this(dataDirectory, null) {}
         internal AgendaView(CompanionService companion) : this(companion.DataDirectory, companion) {}
@@ -149,7 +154,7 @@ namespace ZhihuPet
 
         private void Render()
         {
-            int unread = items.Count(i => i.NoticeHours.HasValue);
+            int unread = UnseenNotices;
             noticesButton.Content = notices ? "返回待办" : "知乎娘提醒" + (unread == 0 ? "" : "  " + unread);
             AutomationProperties.SetName(noticesButton, notices ? "返回待办" : "知乎娘提醒");
             if (reviewing && !notices) return;
@@ -157,7 +162,8 @@ namespace ZhihuPet
             list.Children.Clear();
             if (notices)
             {
-                counts.Text = unread == 0 ? "没有未读提醒" : unread + " 条未读";
+                int total = items.Count(i => i.NoticeHours.HasValue);
+                counts.Text = total == 0 ? "没有提醒" : total + " 条提醒";
                 foreach (var item in items.Where(i => i.NoticeHours.HasValue).OrderByDescending(i => i.NoticeUtc))
                     list.Children.Add(NoticeRow(item));
                 return;

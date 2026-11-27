@@ -15,7 +15,7 @@ namespace ZhihuPet
         private TextBlock settingsFeedback;
         private void SettingAction(Action operation, string message)
         {
-            try { operation(); settingsError = false; settingsMessage = message; chatError = ""; RefreshStage(); }
+            try { operation(); unreadLetters = null; settingsError = false; settingsMessage = message; chatError = ""; RefreshStage(); }
             catch (Exception ex)
             {
                 settingsError = true; settingsMessage = ex.Message;

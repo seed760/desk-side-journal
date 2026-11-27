@@ -40,6 +40,7 @@ namespace ZhihuPet
         public List<ChatSource> Sources { get; set; }
         public bool ExcludeFromContext { get; set; }
         public List<string> MemoryIds { get; set; }
+        public int[] BubbleBreaks { get; set; }
         public string ReadingScope { get; set; }
         public string LearningId { get; set; }
         public bool LearningReviewed { get; set; }
@@ -157,6 +158,17 @@ namespace ZhihuPet
         public ApiProfile ActiveProfile { get { return Access(s => s.Api(s.ApiId).Snapshot()); } }
         public PersonaProfile ActivePersona { get { return Access(s => s.Character(s.PersonaId).Snapshot()); } }
         public List<ChatEntry> History { get { return Access(s => s.Character(s.PersonaId).Turns); } }
+
+        internal bool IsLatestReply(string persona, DateTime? stamp, string content)
+        {
+            return Access(s => {
+                if (s.PersonaId != persona || !stamp.HasValue) return false;
+                var last = s.Character(persona).Turns.LastOrDefault();
+                return last != null && last.SentAtUtc.HasValue && last.Content == content &&
+                    last.SentAtUtc.Value.Ticks / TimeSpan.TicksPerMillisecond == stamp.Value.Ticks / TimeSpan.TicksPerMillisecond &&
+                    (last.ReadingScope == null || last.ReadingScope == Zhihu.ReadingScope);
+            });
+        }
 
         public string SaveProfile(string id, string name, string baseUrl, string model, string apiKey, bool activate = false)
         {
@@ -281,6 +293,11 @@ namespace ZhihuPet
 
         internal async Task<string> SendAsync(string message, CancellationToken cancellation, DateTime sentAtUtc, ChatImageAttachment image)
         {
+            return (await SendTurnAsync(message, cancellation, sentAtUtc, image).ConfigureAwait(false)).Content;
+        }
+
+        internal async Task<ChatEntry> SendTurnAsync(string message, CancellationToken cancellation, DateTime sentAtUtc, ChatImageAttachment image)
+        {
             string userText = image != null && String.IsNullOrWhiteSpace(message) ? ChatImageAttachment.DefaultQuestion : Required(message, "消息", 4000);
             if (!await sendGate.WaitAsync(0, cancellation).ConfigureAwait(false))
                 throw new InvalidOperationException("上一条消息还在等回复。");
@@ -301,9 +318,10 @@ namespace ZhihuPet
                         var owner = s.Character(atStart.PersonaId);
                         string response = ApplyMemoryCommand(owner, command, Zhihu.ReadingScope);
                         question.ExcludeFromContext = true;
-                        AppendTurns(owner, question, new ChatEntry { Role = "assistant", Content = response });
+                        var receipt = new ChatEntry { Role = "assistant", Content = response };
+                        AppendTurns(owner, question, receipt);
                         s.ConversationRevision++;
-                        return response;
+                        return receipt;
                     }, true, cleanPictures: true);
                 }
                 var lookup = image == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected) : null;
@@ -328,9 +346,10 @@ namespace ZhihuPet
                     if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
                     string reply = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey),
                         context, cancellation, image: image).ConfigureAwait(false);
-                    answer = new ChatEntry { Role = "assistant", Content = reply,
+                    answer = new ChatEntry { Role = "assistant",
                         ReadingScope = usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
                         MemoryIds = usedIds.Count == 0 ? null : usedIds };
+                    ChatReplyBubbles.Store(answer, ChatReplyBubbles.Parse(reply, userText));
                 }
                 cancellation.ThrowIfCancellationRequested();
                 Access(s => {
@@ -348,7 +367,7 @@ namespace ZhihuPet
                     return question;
                 }, true, cleanPictures: true, newPicture: image);
                 ScheduleMemoryLearning();
-                return answer.Content;
+                return answer;
             }
             finally { sendGate.Release(); }
         }
@@ -419,7 +438,9 @@ namespace ZhihuPet
             }
             bool useDefaultExamples = persona.Id == "default" && persona.Prompt == defaultPersona;
             messages.Add(Message("system", ConversationVoice.SystemPrompt(persona.Prompt, useDefaultExamples,
-                lastReplyWasQuestion, zhihuConnected)));
+                lastReplyWasQuestion, zhihuConnected) + (ChatReplyBubbles.Requested(input)
+                    ? "\n对方这次明确提到分条，直接用独占一行的 [[next]] 实际发几条给对方。"
+                    : "")));
             foreach (var pair in pairs)
             {
                 messages.Add(Message("user", pair.Key));

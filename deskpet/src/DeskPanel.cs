@@ -50,10 +50,28 @@ namespace ZhihuPet
         private bool listening;
         private StackPanel conversationList;
         public event Action<string> CompanionNotice, ActivityChanged, ReplyReceived;
+        internal event Action<string> ReplyBubbleReceived;
         internal event Action<string> AgendaReminder;
         internal event Action NoticeViewChanged;
-        internal bool ViewingLetters { get { return IsActive && IsVisible && !miniMode && currentPage == "chat"; } }
-        internal bool ViewingReminders { get { return IsActive && IsVisible && !miniMode && currentPage == "agenda" && agenda.ShowsNotices; } }
+        private int? unreadLetters;
+        private bool ViewingJournal { get { return IsActive && IsVisible && WindowState != WindowState.Minimized && !miniMode; } }
+        internal bool ViewingLetters { get { return ViewingJournal && currentPage == "chat"; } }
+        internal bool ViewingReminders { get { return ViewingJournal && currentPage == "agenda" && agenda.ShowsNotices; } }
+        internal int UpdateUnreadLetters()
+        {
+            if (!unreadLetters.HasValue || (ViewingLetters && unreadLetters != 0))
+            {
+                try { unreadLetters = service.CountUnreadLetters(ViewingLetters); }
+                catch (System.IO.IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return unreadLetters.GetValueOrDefault();
+        }
+        internal int UpdateUnreadReminders()
+        {
+            if (ViewingReminders) agenda.AcknowledgeDisplayedNotices();
+            return agenda.UnseenNotices;
+        }
         private void CheckNoticeView() { if (NoticeViewChanged != null) NoticeViewChanged(); }
 
         public DeskPanel(CompanionService service) : this(service, null) { }
@@ -72,6 +90,7 @@ namespace ZhihuPet
             service.LetterDelivered += OnChatLetterDelivered;
             ZhihuAccount.Changed += RefreshChatTimeline;
             Title = "知乎娘 · 桌边手记  v" + ReleaseInfo.Version;
+            Icon = Art.Portrait;
             Paper.FontRole(this, "Body");
             Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN");
             Background = Paper.Canvas;
@@ -83,6 +102,7 @@ namespace ZhihuPet
             UseLayoutRounding = true;
             Content = BuildNotebook();
             agenda = new AgendaView(service);
+            agenda.AgendaChanged += CheckNoticeView;
             agenda.NoticePageOpened += CheckNoticeView;
             agenda.ReminderDue += delegate(string text) {
                 var notify = AgendaReminder;
@@ -163,6 +183,7 @@ namespace ZhihuPet
         {
             if (quitting) return;
             quitting = true;
+            StopReplyPresentation();
             ZhihuAccount.Changed -= OnReadingBindingChanged;
             ZhihuAccount.Changed -= RefreshChatTimeline;
             service.LetterDelivered -= OnChatLetterDelivered;
@@ -229,7 +250,10 @@ namespace ZhihuPet
         {
             if (Dispatcher.HasShutdownStarted) return;
             Dispatcher.BeginInvoke(new Action(delegate {
-                if (quitting || currentPage != "chat") return;
+                if (quitting) return;
+                unreadLetters = null;
+                CheckNoticeView();
+                if (currentPage != "chat") return;
                 if (miniMode) UpdateMiniSources();
                 else FillConversation();
             }));
@@ -242,6 +266,7 @@ namespace ZhihuPet
             if (list == null) return;
             list.Children.Clear();
             var history = service.Transcript; var activePersona = service.ActivePersona;
+            ApplyReplyPresentation(history, activePersona.Id);
             string persona = activePersona.Name;
             if (pendingMessage != null && pendingPersona == activePersona.Id)
                 IncludePendingMessage(history, pendingMessage);
@@ -388,6 +413,7 @@ namespace ZhihuPet
                 (ChatMemoryCommand.Parse(text) == null && ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected) == null)))
             { chatError = "请先在「连接设置」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); SetSending(cts);
+            StopReplyPresentation();
             pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;
             DateTime sentAtUtc = DateTime.UtcNow;
             pendingMessage = new ChatEntry { Role = "user", Content = image == null ? text : ChatImageAttachment.TranscriptText(text), SentAtUtc = sentAtUtc };
@@ -395,9 +421,12 @@ namespace ZhihuPet
             chatError = ""; drafts[senderId] = ""; draftImages.Remove(senderId); RefreshStage();
             try
             {
-                var reply = await service.SendAsync(text, cts.Token, sentAtUtc, image);
+                var reply = await service.SendTurnAsync(text, cts.Token, sentAtUtc, image);
                 if (!quitting && senderId == service.ActivePersona.Id)
-                { var cb = ReplyReceived; if (cb != null) cb(reply); }
+                {
+                    PresentReply(reply, senderId);
+                    var cb = ReplyReceived; if (cb != null) cb(reply.Content);
+                }
             }
             catch (OperationCanceledException)
             {

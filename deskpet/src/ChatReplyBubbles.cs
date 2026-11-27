@@ -1,0 +1,123 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace ZhihuPet
+{
+    internal static class ChatReplyBubbles
+    {
+        internal const string Marker = "[[next]]";
+        internal const int MaxParts = 4;
+        private static readonly Regex RequestsParts = new Regex(@"(?:连(?:续|着)?发|分(?:成|开)?[两二三四几多234]?条(?:消息)?(?:说|发|回|聊)?|分开(?:发|回)|(?:发|回)(?:送)?[两二三四几多234]条(?:消息|给我))");
+        private static readonly Regex DeclinesParts = new Regex(@"(?:不要|别|不用|无需|不想|禁止)(?:再|你)?(?:分|连)|(?:合[成并]|只(?:用|要|发|回))一条");
+        private static readonly Regex Count = new Regex(@"([两二三四234])条");
+        // Only a request about the ability itself warrants a canned demonstration.
+        // A request containing a subject (a story, a task, another app) keeps the model's actual answer.
+        private static readonly Regex DemoOnly = new Regex(@"^[\s，,。.!！?？你我能不能可否会以是否给请发回送复消息信息条句话说聊两二三四几多234分成开连续着把什么怎么试一试看下演示现在子到底那这样真的同时还来次个吧呢嘛吗呀啊]+$");
+        private static readonly Regex DeniesAbility = new Regex(@"(?:一次|每次|一回).{0,6}(?:只|仅).{0,5}一条|(?:不能|没法|无法|做不到|不支持|不会).{0,9}(?:连|分开|分条|多条|好几条)");
+        private static readonly Regex ExactFormat = new Regex(@"原样|原封不动|逐字|逐行|照抄|照录|原格式|诗|代码|表格|逐句翻译|一字不改|JSON|Markdown", RegexOptions.IgnoreCase);
+        private static readonly Regex Structured = new Regex(@"(?m)^(?:[ \t]*(?:`{3,}|~{3,}|[>#|]|[-*+]\s|\d+[.、)]\s*)| {4}|\t)|^\s*[{\[]|https?://|[`「」“”""]", RegexOptions.IgnoreCase);
+        private static readonly Regex FenceOrMarker = new Regex(@"(?m)^ {0,3}(?:(?<fence>`{3,}|~{3,})[^\r\n]*|(?<marker>\[\[next\]\])[ \t]*)\r?$");
+
+        internal static bool Requested(string user)
+        { return RequestsParts.IsMatch(user) && !DeclinesParts.IsMatch(user) && !ExactFormat.IsMatch(user) && !user.Contains(Marker); }
+
+        private static List<string> MarkedParts(string text)
+        {
+            var parts = new List<string>();
+            int start = 0; string fence = null;
+            foreach (Match token in FenceOrMarker.Matches(text))
+            {
+                if (token.Groups["fence"].Success)
+                {
+                    string run = token.Groups["fence"].Value;
+                    if (fence == null) fence = run;
+                    else if (run.StartsWith(fence, StringComparison.Ordinal) && token.Value.Trim() == run) fence = null;
+                }
+                else if (fence == null)
+                {
+                    string part = text.Substring(start, token.Index - start).Trim('\r','\n');
+                    if (!String.IsNullOrWhiteSpace(part)) parts.Add(part);
+                    start = token.Index + token.Length;
+                }
+            }
+            string last = text.Substring(start).Trim('\r','\n');
+            if (!String.IsNullOrWhiteSpace(last)) parts.Add(last);
+            return parts;
+        }
+
+        internal static string[] Parse(string reply, string user)
+        {
+            // The delimiter only has a special meaning on a line of its own in casual chat.
+            if (ExactFormat.IsMatch(user) || user.Contains(Marker)) return new[] { reply };
+            var parts = reply.Contains(Marker) ? MarkedParts(reply) : new List<string> { reply };
+            if (parts.Count == 0) throw new System.IO.InvalidDataException("模型只返回了分隔符，请再发一次。");
+            if (DeclinesParts.IsMatch(user)) return new[] { String.Join("\n", parts) };
+            bool requested = Requested(user);
+            bool demo = requested && DemoOnly.IsMatch(user);
+            int desired = MaxParts;
+            var count = Count.Match(user);
+            if (requested && count.Success) desired = "两二2".Contains(count.Groups[1].Value) ? 2 :
+                "三3".Contains(count.Groups[1].Value) ? 3 : 4;
+            if (demo && parts.Any(p => DeniesAbility.IsMatch(p))) return Demonstrate(count.Success ? desired : 2);
+            if (parts.Count == 1 && requested && !Structured.IsMatch(parts[0]))
+            {
+                string body = parts[0];
+                var boundaries = Regex.Matches(body, @"(?:\r?\n)+|[。！？!?；;]+|(?<=\.)\s+|(?<=\u2026)\s+").Cast<Match>().ToList();
+                if (!boundaries.Any(m => m.Index + m.Length < body.Length))
+                    boundaries = Regex.Matches(body, @"[，、]|(?<!\d),|,(?!\d)").Cast<Match>().ToList();
+                parts.Clear();
+                int start = 0;
+                foreach (var match in boundaries)
+                {
+                    int end = match.Index + match.Length;
+                    if (parts.Count + 1 >= desired || end == body.Length) break;
+                    string part = body.Substring(start,end - start).Trim();
+                    if (part.Length > 0) parts.Add(part);
+                    start = end;
+                }
+                parts.Add(body.Substring(start).Trim());
+                if (parts.Count == 1 && demo && body.Length <= 16)
+                    return Demonstrate(count.Success ? desired : 2);
+            }
+            if (parts.Count > desired)
+                parts = parts.Take(desired - 1).Concat(new[] { String.Join("\n",parts.Skip(desired - 1)) }).ToList();
+            return parts.ToArray();
+        }
+
+        private static string[] Demonstrate(int count)
+        {
+            return new[] { "嗯，看这里。", "这一条是单独发的。", "第三条也到了。", "最后一条。" }.Take(count).ToArray();
+        }
+
+        internal static void Store(ChatEntry entry, string[] parts)
+        {
+            entry.Content = String.Join("\n", parts);
+            if (parts.Length == 1) return;
+            entry.BubbleBreaks = new int[parts.Length - 1];
+            int index = 0;
+            for (int i = 0; i < entry.BubbleBreaks.Length; i++)
+            {
+                index += parts[i].Length;
+                entry.BubbleBreaks[i] = index;
+                index++;
+            }
+        }
+
+        internal static string[] Read(ChatEntry entry)
+        {
+            var breaks = entry.BubbleBreaks;
+            if (breaks == null || breaks.Length == 0 || breaks.Length >= MaxParts) return new[] { entry.Content };
+            var parts = new List<string>(); int start = 0;
+            foreach (int at in breaks)
+            {
+                if (at <= start || at >= entry.Content.Length - 1 || entry.Content[at] != '\n') return new[] { entry.Content };
+                parts.Add(entry.Content.Substring(start, at - start));
+                start = at + 1;
+            }
+            parts.Add(entry.Content.Substring(start));
+            return parts.ToArray();
+        }
+    }
+}

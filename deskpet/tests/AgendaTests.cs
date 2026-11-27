@@ -41,6 +41,13 @@ namespace ZhihuPet
             var notices = new List<AgendaItem>();
             store.Advance(now.AddHours(1), notices);
             Verify(notices.Single().Id == first, "Reminder exists before quick rescheduling");
+            var earlierStage = notices.ToList();
+            Verify(store.MarkNoticesViewed(earlierStage).Single(i => i.Id == first).NoticeViewed,
+                "Viewing the incoming item persists its badge receipt without removing the task");
+            notices.Clear(); store.Advance(now.AddHours(2), notices);
+            var newer = store.MarkNoticesViewed(earlierStage).Where(i => i.NoticeHours.HasValue && !i.NoticeViewed).ToArray();
+            Verify(newer.Length == 1 && newer[0].Id == first && newer[0].NoticeHours == 0,
+                "The same task has one new badge at the next threshold, and a stale view cannot mark it read");
             var revised = store.Reschedule(first, now.AddDays(12), now.AddHours(1)).Single(i => i.Id == first);
             Verify(revised.LastNoticeHours == null && revised.NoticeHours == null && !revised.Reminded,
                 "Quick rescheduling clears the earlier reminder stage and receipt");
