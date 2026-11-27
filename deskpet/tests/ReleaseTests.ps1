@@ -70,8 +70,10 @@ try {
             !$zip.GetEntry('deskpet/art/chillround/ChillRoundF.ttf') -or !$zip.GetEntry('deskpet/art/chillround/LICENSE.txt') -or
             !$zip.GetEntry('deskpet/art/fontqu-smile/Smile.ttf') -or !$zip.GetEntry('deskpet/art/fontqu-smile/LICENSE.txt') -or
             !$zip.GetEntry('deskpet/art/maoken-zhuyuan/Zhuyuan.ttf') -or !$zip.GetEntry('deskpet/art/maoken-zhuyuan/LICENSE.txt') -or
-            !$zip.GetEntry('deskpet/art/wangxing/WangXing.ttf') -or !$zip.GetEntry('deskpet/art/longcang/LongCang.otf') -or
+            !$zip.GetEntry('deskpet/art/851mkpop/851MkPOP.ttf') -or !$zip.GetEntry('deskpet/art/851mkpop/NOTICE.txt') -or
             !$zip.GetEntry('deskpet/art/notebook/sounds/paper-page.wav') -or !$zip.GetEntry('deskpet/art/notebook/sounds/NOTICE.txt') -or
+            !$zip.GetEntry('deskpet/art/naikai/NaikaiLight.ttf') -or !$zip.GetEntry('deskpet/art/naikai/LICENSE.txt') -or
+            !$zip.GetEntry('deskpet/art/notebook/sounds/mouse-click.wav') -or !$zip.GetEntry('deskpet/art/notebook/sounds/button-tap.wav') -or
             $zip.GetEntry('local.key') -or $zip.GetEntry('deskpet/src/LocalOnly.cs')) { throw 'Incorrect Git archive contents.' }
     } finally { $zip.Dispose() }
     $checksums = Get-Content -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
@@ -84,7 +86,7 @@ try {
         throw 'Released font license must match the distributed font.'
     }
     foreach ($path in @($exePath,$zipPath,$fontLicense,(Join-Path $released 'FontQuSmile-LICENSE.txt'),(Join-Path $released 'MaokenZhuyuan-LICENSE.txt'),
-        (Join-Path $released 'wangxing-LICENSE.txt'),(Join-Path $released 'longcang-LICENSE.txt'),(Join-Path $released 'Kenney-Audio-NOTICE.txt'))) {
+        (Join-Path $released '851MkPOP-NOTICE.txt'),(Join-Path $released 'Kenney-Audio-NOTICE.txt'))) {
         $expected = (Get-FileHash -LiteralPath $path).Hash + '  ' + [IO.Path]::GetFileName($path)
         if ($checksums -notcontains $expected) { throw ('Checksum mismatch: ' + $path) }
     }

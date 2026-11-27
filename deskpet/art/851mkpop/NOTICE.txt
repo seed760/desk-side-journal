@@ -1,0 +1,8 @@
+851マカポップ / 851MkPOP, version 1.00
+Author and copyright holder: 8:51:22 pm
+Font: https://pm85122.onamae.jp/851mkpop.html
+Terms of use: https://pm85122.onamae.jp/851fontTerm.html
+
+The unmodified font supplied for this project is embedded for game status text.
+The author permits redistribution, noncommercial and commercial use, including
+embedding in software and games. The author's original terms apply.

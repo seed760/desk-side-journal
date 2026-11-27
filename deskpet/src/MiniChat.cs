@@ -58,7 +58,7 @@ namespace ZhihuPet
         private void InitializeMiniWindow()
         {
             miniWindow = new Window {
-                Title = "知乎娘 · 说点什么", FontFamily = Paper.Face, Language = Language,
+                Title = "知乎娘 · 说点什么", FontFamily = DesktopBalloon.Face, Language = Language,
                 WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent,
                 ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, Topmost = true,
                 SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.Manual,
@@ -171,11 +171,11 @@ namespace ZhihuPet
             var stack = new StackPanel();
             var entry = new Grid();
             var hint = Paper.Text("说点什么…", 15, Paper.Soft);
-            Paper.FontRole(hint, "Face");
+            DesktopBalloon.Lettering(hint);
             hint.Margin = new Thickness(2, 2, 0, 0); hint.IsHitTestVisible = false;
             hint.VerticalAlignment = VerticalAlignment.Top;
             composer = MakeChatEditor();
-            Paper.FontRole(composer, "Face");
+            DesktopBalloon.Lettering(composer);
             composer.VerticalContentAlignment = VerticalAlignment.Top;
             composer.FontSize = 15; composer.BorderThickness = new Thickness(0);
             composer.Background = Brushes.Transparent; composer.Padding = new Thickness(0, 1, 0, 1);
@@ -189,6 +189,7 @@ namespace ZhihuPet
             AddDraftPreview(stack);
 
             miniStatus = Paper.Text("", 11, Paper.Soft);
+            DesktopBalloon.Lettering(miniStatus);
             miniStatus.Margin = new Thickness(2, 3, 0, 1);
             stack.Children.Add(miniStatus); stack.Children.Add(CreateDictationActions());
             miniSources = new StackPanel(); stack.Children.Add(miniSources); UpdateMiniSources();
@@ -220,10 +221,9 @@ namespace ZhihuPet
             };
             input.TextChanged += delegate { syncText(); };
             syncText();
-            var card = Paper.Card(stack, new Thickness(12, 8, 10, 8), Paper.White, Paper.Line, 15);
+            var card = Paper.Card(stack, new Thickness(12, 8, 10, 8));
+            DesktopBalloon.Frame(card, DesktopBalloon.Speech, new CornerRadius(14, 14, 14, 5));
             card.Margin = new Thickness(6, 5, 6, 7);
-            card.Effect = new DropShadowEffect { BlurRadius = 9, ShadowDepth = 2,
-                Color = Color.FromRgb(53, 64, 93), Opacity = .19 };
             miniWindow.Content = card;
             UpdateMiniStatus();
             if (IsMiniChatVisible) FocusMiniEditor();
@@ -251,6 +251,7 @@ namespace ZhihuPet
             {
                 var button = Paper.Button("", delegate { ExpandMiniChat("chat"); });
                 var label = Paper.Text(last.Content.Replace('\n', ' '), 12, Paper.Ink);
+                DesktopBalloon.Lettering(label);
                 label.TextWrapping = TextWrapping.NoWrap;
                 label.TextTrimming = TextTrimming.CharacterEllipsis;
                 button.Content = label; button.ToolTip = last.Content;

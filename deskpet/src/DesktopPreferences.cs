@@ -15,13 +15,12 @@ namespace ZhihuPet
         public bool Sleeping { get; set; }
         public bool MuteKnowledge { get; set; }
         public bool MuteLetters { get; set; }
-        public string JournalFont { get; set; }
-        public string JournalButtons { get; set; }
-        public string SoundPalette { get; set; }
+        public string LastJournalPage { get; set; }
         public bool MuteInterfaceSounds { get; set; }
         public bool AllowZhihuReading { get; set; }
         public int ReadingPace { get; set; }
         public long? SpeechRemainingTicks { get; set; }
+        public long? KnowledgeRemainingTicks { get; set; }
         public bool Topmost { get; set; }
         public DesktopPreferences() { Size = 1; Topmost = true; ReadingPace = 1; }
 
@@ -37,6 +36,8 @@ namespace ZhihuPet
                 if (result.ReadingPace < 0 || result.ReadingPace > 2) result.ReadingPace = 1;
                 if (result.SpeechRemainingTicks < 0 || result.SpeechRemainingTicks > TimeSpan.FromHours(2).Ticks)
                     result.SpeechRemainingTicks = null;
+                if (result.KnowledgeRemainingTicks < 0 || result.KnowledgeRemainingTicks > TimeSpan.FromHours(2).Ticks)
+                    result.KnowledgeRemainingTicks = null;
                 return result;
             }
             catch (IOException) { return new DesktopPreferences(); }

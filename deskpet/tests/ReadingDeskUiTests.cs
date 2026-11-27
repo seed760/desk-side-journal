@@ -43,7 +43,9 @@ namespace ZhihuPet
             private readonly System.Net.Sockets.TcpListener listener =
                 new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
             internal const string Thought = "她教我先认月亮旁边的亮星，比一下子背一张星图亲切多了。";
-            internal const string Letter = "今晚要不要试着认一颗星？我刚读到一个从月亮旁边开始的小办法。";
+            internal const string FirstLine = "今晚要不要试着认一颗星？";
+            internal const string SecondLine = "看山觉得月亮旁边那颗好找。";
+            internal const string Letter = FirstLine + "\n" + SecondLine;
             internal string Url { get; private set; }
             internal ReadingModel()
             {
@@ -134,9 +136,15 @@ namespace ZhihuPet
             PetField("nextRead").SetValue(pet,read ? TimeSpan.Zero : TimeSpan.MaxValue);
             pet.OnReadingClock(); Pump(pet);
         }
-        private static TimeSpan SpeechWait(PetWindow pet)
+        private static void DueFact(PetWindow pet)
         {
-            return (TimeSpan)PetField("nextSpeech").GetValue(pet) - Elapsed(pet);
+            PetField("nextIdleCard").SetValue(pet,TimeSpan.Zero);
+            PetField("nextKnowledge").SetValue(pet,TimeSpan.Zero);
+            pet.OnReadingClock(); Pump(pet);
+        }
+        private static TimeSpan SpeechWait(PetWindow pet, bool fact = false)
+        {
+            return (TimeSpan)PetField(fact ? "nextKnowledge" : "nextSpeech").GetValue(pet) - Elapsed(pet);
         }
         private static TimeSpan Elapsed(PetWindow pet)
         {
@@ -156,7 +164,7 @@ namespace ZhihuPet
         private static void CheckNewWait(PetWindow pet)
         {
             double minutes = SpeechWait(pet).TotalMinutes;
-            Check(minutes >= 19.8 && minutes <= 120, "Awake opportunity is within 20–120 minutes.");
+            Check(minutes >= 9.8 && minutes <= 45, "Personal-letter opportunity is within 10–45 minutes.");
         }
         private static void SleepOrWake(PetWindow pet)
         {
@@ -325,14 +333,24 @@ namespace ZhihuPet
                     CheckNewWait(pet);
                     Due(pet,false); // In chat, the only eligible channel is the prepared letter.
                     CheckNewWait(pet);
-                    Check(service.Transcript.Count(t => t.Role == "letter" && t.Content == ReadingModel.Letter) == 1 &&
+                    Check(service.Transcript.Where(t => t.Role == "letter").Select(t => t.Content)
+                        .SequenceEqual(new[] { ReadingModel.FirstLine, ReadingModel.SecondLine }) &&
                         service.GetMemoryNodes(persona).Count(n => n.Kind == MemoryKind.Letter && n.Url == entry.Url) == 1 &&
                         !panel.Reader.MarkShown(prepared),"Automatic silent delivery writes one real chat letter and one memory.");
-                    Until(panel,() => Find<TextBox>(panel).Any(t => t.IsReadOnly && t.IsVisible && t.Text == ReadingModel.Letter),
+                    Until(panel,() => Find<TextBox>(panel).Any(t => t.IsReadOnly && t.IsVisible && t.Text == ReadingModel.SecondLine),
                         "An already-open chat didn't receive the independently delivered letter.");
                     Check(Find<TextBox>(panel).Single(t => !t.IsReadOnly).Text == "我正在写的草稿" &&
                         Find<Button>(panel).Any(b => b.IsVisible && AutomationProperties.GetName(b) == "打开知乎原帖：" + entry.Title),
                         "Live delivery keeps the draft and includes the actual source link.");
+                    var letterBubble = (Border)PetField("bubble").GetValue(pet);
+                    var bubbleText = (TextBlock)PetField("bubbleText").GetValue(pet);
+                    Check(letterBubble.IsVisible && bubbleText.Text == ReadingModel.FirstLine &&
+                        AutomationProperties.GetName(letterBubble) == "知乎娘来信，点开聊天", "First short message appears at the pet.");
+                    typeof(PetWindow).GetMethod("OnAgendaReminder", BindingFlags.NonPublic | BindingFlags.Instance)
+                        .Invoke(pet,new object[] {"交读书报告"});
+                    Check(bubbleText.Text == "交读书报告", "Due reminder gets its own bubble during a burst of messages.");
+                    typeof(PetWindow).GetMethod("NextLetterBubble", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(pet, null);
+                    Check(bubbleText.Text == ReadingModel.SecondLine, "The next short letter message resumes when the reminder expires.");
                     panel.OpenSettingsPart("reading"); Pump(panel);
                     Snapshot(panel);
                     panel.Navigate("focus"); Pump(panel); Click(panel,"开始专注"); panel.Hide(); Pump(panel);
@@ -356,14 +374,14 @@ namespace ZhihuPet
                     using (var release = new ManualResetEventSlim())
                     {
                         server = model.ReplyText("分享",delegate { received.Set(); release.Wait(4000); });
-                        Due(pet,false); Until(pet,() => received.IsSet,"Kanshan decision did not reach the model.");
+                        DueFact(pet); Until(pet,() => received.IsSet,"Kanshan decision did not reach the model.");
                         SleepOrWake(pet);
                         Check(panel.DesktopPrefs.Sleeping, "Rest command immediately suspends speech.");
                         SleepOrWake(pet);
                         release.Set();
                         try { server.GetAwaiter().GetResult(); } catch (IOException) { } // HTTP cancellation may close the socket before the server replies.
                         Pump(pet);
-                        RemainingNear(SpeechWait(pet),TimeSpan.Zero,"Cancelled knowledge decision is due again on wake");
+                        RemainingNear(SpeechWait(pet,true),TimeSpan.Zero,"Cancelled knowledge decision is due again on wake");
                         Check(!Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识") && service.Transcript.Count == historyCount,
                             "Sleeping then waking invalidates an in-flight decision and leaves chat untouched.");
                     }
@@ -372,25 +390,25 @@ namespace ZhihuPet
                     using (var release = new ManualResetEventSlim())
                     {
                         server = model.ReplyText("分享",delegate { received.Set(); release.Wait(4000); });
-                        Due(pet,false); Until(pet,() => received.IsSet,"Second decision was not started.");
+                        DueFact(pet); Until(pet,() => received.IsSet,"Second decision was not started.");
                         PetField("lastSpeechTick").SetValue(pet, TimeSpan.FromHours(-1));
                         release.Set();
-                        Until(pet,() => server.IsCompleted && SpeechWait(pet) < TimeSpan.FromHours(3),
+                        Until(pet,() => server.IsCompleted && SpeechWait(pet,true) < TimeSpan.FromHours(3),
                             "After a system pause, the first callback must discard the old session.");
-                        RemainingNear(SpeechWait(pet),TimeSpan.Zero,"Suspended decision preserves its due state");
+                        RemainingNear(SpeechWait(pet,true),TimeSpan.Zero,"Suspended decision preserves its due state");
                         Check(!Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识"),
                             "A decision completed during suspension is discarded even if the reply arrives ahead of the next timer tick.");
                     }
                     server = model.ReplyText("沉默");
-                    Due(pet,false);
-                    Until(pet,() => server.IsCompleted && SpeechWait(pet) < TimeSpan.FromHours(3),"A silent opportunity did not finish.");
-                    server.GetAwaiter().GetResult(); CheckNewWait(pet);
+                    DueFact(pet);
+                    Until(pet,() => server.IsCompleted && SpeechWait(pet,true) < TimeSpan.FromHours(3),"A silent opportunity did not finish.");
+                    server.GetAwaiter().GetResult(); Check(SpeechWait(pet,true).TotalMinutes >= 19.8 && SpeechWait(pet,true).TotalMinutes <= 120, "Knowledge keeps its 20–120 minute interval.");
                     Check(!Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识") && service.Transcript.Count == historyCount,
                         "Model can decline even when knowledge is the only enabled channel.");
                     panel.Knowledge.AcceptHotPage(new[] { new ZhihuKnowledgeCard { Title = "流星为什么有不同颜色？", Author = "看星星",
                         Text = "发光时的化学元素会影响流星在夜空中的颜色。", Url = "https://www.zhihu.com/question/992" } });
                     server = model.ReplyText("分享");
-                    Due(pet,false);
+                    DueFact(pet);
                     Until(pet,() => Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识"), "An idle fact must work with autonomous reading disabled.");
                     server.GetAwaiter().GetResult();
                     Check(Find<Button>(pet).Any(b => b.IsVisible && Equals(b.Tag,"https://www.zhihu.com/question/992")) &&
@@ -404,7 +422,7 @@ namespace ZhihuPet
                     pet.Show(); Pump(pet); CheckNewWait(pet);
                     panel.Show(); panel.OpenSettingsPart("reading"); Pump(panel); Toggle(panel);
                     Check(!DesktopPreferences.Load(temp).AllowZhihuReading && !pet.PresentShare(prepared),"Disabling invalidates prepared share.");
-                    Due(pet,true); Check(panel.Reader.Recent().Count == 2 && service.Transcript.Count(t => t.Role == "letter" && t.Content == ReadingModel.Letter) == 1,
+                    Due(pet,true); Check(panel.Reader.Recent().Count == 2 && service.Transcript.Count(t => t.Role == "letter") == 2,
                         "No more reading or letters after opt-out.");
                 }
                 Console.WriteLine("Reading desk UI passed (frozen speech across rest, focus, tray, system sleep and restart, model silence and in-flight cancellation)."); return 0;

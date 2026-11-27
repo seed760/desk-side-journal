@@ -36,6 +36,17 @@ namespace ZhihuPet
             EventManager.RegisterClassHandler(typeof(Window), Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(OnMouseDown), true);
             EventManager.RegisterClassHandler(typeof(Window), Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(OnMouseUp), true);
             EventManager.RegisterClassHandler(typeof(ButtonBase), ButtonBase.ClickEvent, new RoutedEventHandler(OnButtonClick), true);
+            EventManager.RegisterClassHandler(typeof(MenuItem), MenuItem.ClickEvent, new RoutedEventHandler(OnMenuClick), true);
+        }
+
+        private static void OnMenuClick(object sender, RoutedEventArgs args)
+        { if (sender == args.OriginalSource) Play("button"); }
+
+        internal static void ConnectTrayMenu(System.Windows.Forms.ContextMenuStrip menu)
+        {
+            foreach (System.Windows.Forms.ToolStripItem item in menu.Items)
+                if (item is System.Windows.Forms.ToolStripMenuItem)
+                    item.Click += delegate { Play("button"); };
         }
 
         private static void QueryCursor(object sender, QueryCursorEventArgs args)
@@ -63,20 +74,22 @@ namespace ZhihuPet
         {
             if (args.ChangedButton != MouseButton.Left) return;
             var window = (Window)sender;
-            blankPress = BlankSurface(args.OriginalSource as DependencyObject) ? window : null;
+            blankPress = PointerSurface(args.OriginalSource as DependencyObject) ? window : null;
             if (blankPress != null) pressPosition = args.GetPosition(window);
             if (!AllowMotion) return;
             var root = window.Content as FrameworkElement;
             if (root != null && root.IsVisible) ShowSpark(root, args.GetPosition(root));
         }
 
-        private static bool BlankSurface(DependencyObject source)
+        private static bool PointerSurface(DependencyObject source)
         {
             for (var node = source; node != null; )
             {
                 if (node is Window) return true;
-                if (node is ButtonBase || node is TextBoxBase || node is PasswordBox || node is Selector ||
-                    node is RangeBase || node is Thumb || node is MenuItem || node is Hyperlink || node is DatePicker) return false;
+                if (node is ButtonBase || node is RangeBase || node is Thumb || node is MenuItem ||
+                    node is Selector || node is Hyperlink || node is DatePicker) return false;
+                // Text editors and read-only conversation bubbles are ordinary mouse clicks.
+                if (node is TextBoxBase || node is PasswordBox) return true;
                 var content = node as FrameworkContentElement;
                 node = content != null ? content.Parent : node is Visual ? VisualTreeHelper.GetParent(node) : null;
             }
@@ -87,7 +100,7 @@ namespace ZhihuPet
         {
             if (args.ChangedButton != MouseButton.Left) return;
             var candidate = blankPress; blankPress = null;
-            if (candidate != sender || !BlankSurface(args.OriginalSource as DependencyObject)) return;
+            if (candidate != sender || !PointerSurface(args.OriginalSource as DependencyObject)) return;
             var travel = args.GetPosition(candidate) - pressPosition;
             if (Math.Abs(travel.X) < SystemParameters.MinimumHorizontalDragDistance &&
                 Math.Abs(travel.Y) < SystemParameters.MinimumVerticalDragDistance) Play("blank");
@@ -104,7 +117,7 @@ namespace ZhihuPet
             {
                 if (String.IsNullOrEmpty(AutomationProperties.GetItemStatus(button))) Play("page");
             }
-            else if (id != MuteId && id != "JournalSoundPreview" && !(button is RepeatButton))
+            else if (id != MuteId && !(button is RepeatButton))
                 Play("button");
             if (!AllowMotion) return;
             var window = Window.GetWindow(button);
@@ -140,17 +153,10 @@ namespace ZhihuPet
             feedback.Start();
         }
 
-        internal static void Preview(string palette, string cue)
-        {
-            if (preferences == null || preferences.MuteInterfaceSounds) return;
-            if (cue != "page" && cue != "button" && cue != "blank") return;
-            if (palette != "pencil" && palette != "wood") palette = "paper";
-            playback(palette + "-" + cue);
-        }
-
         private static void Play(string cue)
         {
-            if (preferences != null) Preview(preferences.SoundPalette, cue);
+            if (preferences == null || preferences.MuteInterfaceSounds) return;
+            playback(cue == "button" ? "button-tap" : cue == "blank" ? "mouse-click" : "paper-page");
         }
 
         private static void PlayRecording(string key)

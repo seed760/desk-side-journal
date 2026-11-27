@@ -59,10 +59,9 @@ if ($Release) {
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\chillround\LICENSE.txt') -Destination $fontLicense
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\fontqu-smile\LICENSE.txt') -Destination (Join-Path $package 'FontQuSmile-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\maoken-zhuyuan\LICENSE.txt') -Destination (Join-Path $package 'MaokenZhuyuan-LICENSE.txt')
-        foreach ($family in @('wangxing','longcang')) {
-            Copy-Item -LiteralPath (Join-Path $export "deskpet\art\$family\LICENSE.txt") -Destination (Join-Path $package "$family-LICENSE.txt")
-        }
+        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\851mkpop\NOTICE.txt') -Destination (Join-Path $package '851MkPOP-NOTICE.txt')
         Copy-WebViewSdk $package
+        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\naikai\LICENSE.txt') -Destination (Join-Path $package 'Naikai-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\notebook\sounds\NOTICE.txt') -Destination (Join-Path $package 'Kenney-Audio-NOTICE.txt')
         $hashes = Get-ChildItem -LiteralPath $package -File -Recurse | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + '  ' + $_.FullName.Substring($package.Length + 1).Replace('\','/')
@@ -106,11 +105,8 @@ foreach ($effect in @('paper-arrow.cur','pencil.cur','pickers.xaml')) {
 }
 $argsBase += @('/resource:' + $persona + ',pet.persona')
 $sounds = Join-Path $project 'art\notebook\sounds'
-foreach ($palette in @('paper','pencil','wood')) {
-    foreach ($cue in @('page','button','blank')) {
-        $name = "$palette-$cue.wav"
-        $argsBase += '/resource:' + (Join-Path $sounds $name) + ',notebook.' + $name
-    }
+foreach ($name in @('paper-page.wav','button-tap.wav','mouse-click.wav')) {
+    $argsBase += '/resource:' + (Join-Path $sounds $name) + ',notebook.' + $name
 }
 $argsBase += '/resource:' + (Join-Path $sounds 'NOTICE.txt') + ',Kenney-Audio-NOTICE.txt'
 $argsBase += @('/resource:' + (Join-Path $project 'art\notebook\stationery.xaml') + ',notebook.stationery.xaml')
@@ -122,18 +118,17 @@ try {
     $fontWriter.AddResource('fonts/chillroundf.ttf', [IO.File]::OpenRead((Join-Path $fontDir 'ChillRoundF.ttf')), $true)
     $fontWriter.AddResource('fonts/smile.ttf', [IO.File]::OpenRead((Join-Path $project 'art\fontqu-smile\Smile.ttf')), $true)
     $fontWriter.AddResource('fonts/zhuyuan.ttf', [IO.File]::OpenRead((Join-Path $project 'art\maoken-zhuyuan\Zhuyuan.ttf')), $true)
-    $fontWriter.AddResource('fonts/wangxing.ttf', [IO.File]::OpenRead((Join-Path $project 'art\wangxing\WangXing.ttf')), $true)
-    $fontWriter.AddResource('fonts/longcang.otf', [IO.File]::OpenRead((Join-Path $project 'art\longcang\LongCang.otf')), $true)
+    $fontWriter.AddResource('fonts/851mkpop.ttf', [IO.File]::OpenRead((Join-Path $project 'art\851mkpop\851MkPOP.ttf')), $true)
+    $fontWriter.AddResource('fonts/naikai-light.ttf', [IO.File]::OpenRead((Join-Path $project 'art\naikai\NaikaiLight.ttf')), $true)
     $fontWriter.Generate()
 } finally { $fontWriter.Dispose() }
 $argsBase += @('/resource:' + (Join-Path $fontDir 'LICENSE.txt') + ',ChillRound.LICENSE.txt')
 $argsBase += @('/resource:' + (Join-Path $project 'art\fontqu-smile\LICENSE.txt') + ',FontQuSmile.LICENSE.txt')
 $argsBase += @('/resource:' + (Join-Path $project 'art\maoken-zhuyuan\LICENSE.txt') + ',MaokenZhuyuan.LICENSE.txt')
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $project 'src') -Filter '*.cs' | ForEach-Object FullName)
-foreach ($family in @('wangxing','longcang')) {
-    $argsBase += '/resource:' + (Join-Path $project "art\$family\LICENSE.txt") + ',' + $family + '.LICENSE.txt'
-}
+$argsBase += '/resource:' + (Join-Path $project 'art\851mkpop\NOTICE.txt') + ',851MkPOP-NOTICE.txt'
 $exe = Join-Path $outDir 'ZhihuDeskPet.exe'
+$argsBase += '/resource:' + (Join-Path $project 'art\naikai\LICENSE.txt') + ',Naikai.LICENSE.txt'
 & $compiler @argsBase ('/resource:' + $fontPack + ',ZhihuDeskPet.g.resources') '/target:winexe' '/main:ZhihuPet.AppEntry' ('/win32manifest:' + (Join-Path $project 'app.manifest')) ('/win32icon:' + (Join-Path $project 'art\pet.ico')) ('/out:' + $exe) @sources
 if ($LASTEXITCODE -ne 0) { throw 'Desktop app build failed.' }
 Write-Output $exe

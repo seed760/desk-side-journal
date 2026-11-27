@@ -43,6 +43,10 @@ namespace ZhihuPet
         private StackPanel conversationList;
         public event Action<string> CompanionNotice, ActivityChanged, ReplyReceived;
         internal event Action<string> AgendaReminder;
+        internal event Action NoticeViewChanged;
+        internal bool ViewingLetters { get { return IsActive && IsVisible && !miniMode && currentPage == "chat"; } }
+        internal bool ViewingReminders { get { return IsActive && IsVisible && !miniMode && currentPage == "agenda" && agenda.ShowsNotices; } }
+        private void CheckNoticeView() { if (NoticeViewChanged != null) NoticeViewChanged(); }
 
         public DeskPanel(CompanionService service) : this(service, null) { }
 
@@ -52,7 +56,6 @@ namespace ZhihuPet
             voiceInput = dictation ?? new VoiceInput();
             Permissions = permissions ?? new DevicePermissions(service.DataDirectory);
             DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
-            Stationery.Apply(DesktopPrefs);
             Knowledge = new ZhihuKnowledgeService(service.ChatDataDirectory, service.Zhihu);
             Reader = new ZhihuReadingService(service);
             Reader.SetPace(DesktopPrefs.ReadingPace);
@@ -72,14 +75,16 @@ namespace ZhihuPet
             UseLayoutRounding = true;
             Content = BuildNotebook();
             agenda = new AgendaView(service);
+            agenda.NoticePageOpened += CheckNoticeView;
             agenda.ReminderDue += delegate(string text) {
                 var notify = AgendaReminder;
                 if (!quitting && notify != null) notify(text);
             };
             InitializeFocus();
-            Navigate("chat");
+            Navigate(DesktopPrefs.LastJournalPage);
             Closing += OnClosing;
             Activated += delegate {
+                Dispatcher.BeginInvoke(new Action(CheckNoticeView));
                 if (conversationList != null && conversationDate != DateTime.Today) FillConversation();
             };
             IsVisibleChanged += delegate { if (!IsVisible) EndListening(); SignalActivity(); };
@@ -97,6 +102,15 @@ namespace ZhihuPet
             string previousPage = currentPage;
             var previousSheet = PrepareNotebookTurn(previousPage);
             EndListening(); RememberDraft(); currentPage = page;
+            if (DesktopPrefs.LastJournalPage != page)
+            {
+                DesktopPrefs.LastJournalPage = page;
+                if (IsVisible) {
+                    try { DesktopPrefs.Save(service.DataDirectory); }
+                    catch (System.IO.IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
             RefreshStage();
             StartNotebookTurn(previousSheet, previousPage, page);
         }
@@ -130,6 +144,7 @@ namespace ZhihuPet
         { var callback = CompanionNotice; if (callback != null && !quitting) callback(message); }
         private void SignalActivity()
         {
+            CheckNoticeView();
             var callback = ActivityChanged;
             if (callback != null && !quitting)
                 callback(IsFocusRunning ? "focus" : !IsVisible && !IsMiniChatVisible ? "idle" : currentPage == "game" ? "game" : currentPage == "chat" ? "chat" : "idle");

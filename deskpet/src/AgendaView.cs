@@ -36,6 +36,8 @@ namespace ZhihuPet
         private CancellationTokenSource parsing;
 
         public event Action<string> ReminderDue;
+        internal event Action NoticePageOpened;
+        internal bool ShowsNotices { get { return notices; } }
 
         public AgendaView(string dataDirectory) : this(dataDirectory, null) {}
         internal AgendaView(CompanionService companion) : this(companion.DataDirectory, companion) {}
@@ -135,6 +137,7 @@ namespace ZhihuPet
             Paper.Put(body, Paper.Scroll(list), 1); center.Children.Add(body);
             if (notices) BuildRetention(); else footer.Children.Add(composerPanel);
             Render();
+            if (notices && NoticePageOpened != null) NoticePageOpened();
         }
 
         internal void ShowNotices() { SwitchPage(true); }

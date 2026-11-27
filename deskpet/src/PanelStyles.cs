@@ -13,29 +13,20 @@ namespace ZhihuPet
             Blue = ColorOf("#355E96"), BlueTint = ColorOf("#E2EEFA"), Canvas = ColorOf("#E2ECF5"),
             Cream = ColorOf("#FFFCF5"), White = ColorOf("#FFFEFA"), Line = ColorOf("#C7D5E0"), Coral = ColorOf("#A05040"),
             Peach = ColorOf("#F7E2D8"), Muted = ColorOf("#EFF4F8"), Green = ColorOf("#3C7069");
-        internal static readonly FontFamily Round = new FontFamily(
+        internal static readonly FontFamily Face = new FontFamily(
             System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
             "./fonts/#ChillRoundF, Microsoft YaHei UI, Microsoft YaHei, Segoe UI Emoji");
-        internal static readonly FontFamily Reading = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI");
-        internal static readonly FontFamily Smile = new FontFamily(
+        internal static readonly FontFamily BodyFace = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI");
+        internal static readonly FontFamily Hand = new FontFamily(
             System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
             "./fonts/#FontQu Smile 常规, ./fonts/#ChillRoundF, Microsoft YaHei UI");
-        internal static readonly FontFamily Zhuyuan = new FontFamily(
+        internal static readonly FontFamily TitleFace = new FontFamily(
             System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
             "./fonts/#MaokenZhuyuanTi, ./fonts/#ChillRoundF, Microsoft YaHei UI");
-        internal static FontFamily Face { get { return Stationery.SelectedFont ?? Round; } }
-        internal static FontFamily BodyFace { get { return Stationery.SelectedFont ?? Reading; } }
-        internal static FontFamily Hand { get { return Stationery.SelectedFont ?? Smile; } }
-        internal static FontFamily TitleFace { get { return Stationery.SelectedFont ?? Zhuyuan; } }
-
         internal static void FontRole(FrameworkElement element, string role)
         {
-            var key = "Notebook.Font." + role;
-            if (Application.Current != null && Application.Current.Resources.Contains(key))
-                element.SetResourceReference(System.Windows.Documents.TextElement.FontFamilyProperty, key);
-            else
-                element.SetValue(System.Windows.Documents.TextElement.FontFamilyProperty,
-                    role == "Hand" ? Hand : role == "Title" ? TitleFace : role == "Body" ? BodyFace : Face);
+            element.SetValue(System.Windows.Documents.TextElement.FontFamilyProperty,
+                role == "Hand" ? Hand : role == "Title" ? TitleFace : role == "Body" ? BodyFace : Face);
         }
         internal static readonly DrawingBrush GridPaper = MakeGridPaper();
         private static DrawingBrush MakeGridPaper()
@@ -137,12 +128,10 @@ namespace ZhihuPet
             var b = new Button { Content = label, FontSize = 13, FontWeight = FontWeights.SemiBold,
                 Background = primary ? Blue : White, Foreground = primary ? White : Ink,
                 BorderBrush = primary ? Blue : Line, BorderThickness = new Thickness(1),
-                Padding = new Thickness(13, 7, 13, 7), MinHeight = 32, Template = CommonButtonSkin,
+                Padding = new Thickness(13, 7, 13, 7), MinHeight = 32, Template = Stationery.ActionButton,
                 Cursor = System.Windows.Input.Cursors.Hand, HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center };
             FontRole(b, "Face");
-            if (Application.Current != null && Application.Current.Resources.Contains(Stationery.ButtonKey))
-                b.SetResourceReference(Control.TemplateProperty, Stationery.ButtonKey);
             if (click != null) b.Click += delegate { click(); };
             return b;
         }

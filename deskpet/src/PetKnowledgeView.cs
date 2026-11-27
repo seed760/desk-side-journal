@@ -22,7 +22,7 @@ namespace ZhihuPet
         readonly DispatcherTimer knowledgeHide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(22) };
         readonly Stopwatch knowledgeTime = Stopwatch.StartNew();
         readonly CancellationTokenSource knowledgeLifetime = new CancellationTokenSource();
-        TimeSpan nextIdleCard, nextRead, nextSpeech, lastSpeechTick;
+        TimeSpan nextIdleCard, nextRead, nextSpeech, nextKnowledge, lastSpeechTick;
         TimeSpan nextSpeechCheckpoint;
         static readonly TimeSpan SpeechCheckpointInterval = TimeSpan.FromSeconds(30);
         CancellationTokenSource awakeSession;
@@ -47,6 +47,9 @@ namespace ZhihuPet
                 powerMessages.AddHook(OnPowerMessage);
             };
             var stamp = knowledgeHeading;
+            DesktopBalloon.Lettering(stamp);
+            DesktopBalloon.Lettering(knowledgeByline);
+            DesktopBalloon.Lettering(knowledgeCopy);
             stamp.Margin = new Thickness(0, 0, 5, 0);
             knowledgeByline.TextWrapping = TextWrapping.NoWrap;
             knowledgeByline.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -74,10 +77,10 @@ namespace ZhihuPet
             Paper.Put(grid, close, 0, 1);
             knowledgeCard.Child = grid; knowledgeCard.Width = 258;
             knowledgeCard.HorizontalAlignment = HorizontalAlignment.Center; knowledgeCard.VerticalAlignment = VerticalAlignment.Top;
-            knowledgeCard.Background = Paper.ColorOf("#EFF7FF"); knowledgeCard.BorderBrush = Paper.ColorOf("#8BB8DE");
+            DesktopBalloon.Frame(knowledgeCard, DesktopBalloon.Knowledge, new CornerRadius(13, 13, 4, 13));
             AutomationProperties.SetAutomationId(knowledgeCard, "KanshanKnowledge");
             knowledgeCard.BorderThickness = new Thickness(1); knowledgeCard.Padding = new Thickness(10, 6, 8, 7);
-            knowledgeCard.CornerRadius = new CornerRadius(14, 14, 14, 4); knowledgeCard.Visibility = Visibility.Hidden;
+            knowledgeCard.Visibility = Visibility.Hidden;
             knowledgeCard.MouseEnter += delegate { knowledgeHide.Stop(); };
             knowledgeCard.MouseLeave += delegate { if (knowledgeCard.IsVisible) knowledgeHide.Start(); };
             scene.Children.Add(knowledgeCard);
@@ -122,12 +125,12 @@ namespace ZhihuPet
             {
                 awakeSession = new CancellationTokenSource();
                 lastSpeechTick = now;
-                if (prefs.SpeechRemainingTicks.HasValue)
-                {
-                    nextSpeech = now.Add(TimeSpan.FromTicks(prefs.SpeechRemainingTicks.Value));
-                    nextSpeechCheckpoint = now.Add(SpeechCheckpointInterval);
-                }
-                else ScheduleNextSpeech(now);
+                // A v0.13 shared clock becomes the personal clock (capped at its new maximum)
+                // and seeds the independent knowledge clock with its original remaining time.
+                long? personal = prefs.SpeechRemainingTicks, fact = prefs.KnowledgeRemainingTicks ?? personal;
+                nextSpeech = now + (personal.HasValue ? TimeSpan.FromTicks(Math.Min(personal.Value, TimeSpan.FromMinutes(45).Ticks)) : SpeechDelay(true));
+                nextKnowledge = now + (fact.HasValue ? TimeSpan.FromTicks(fact.Value) : SpeechDelay(false));
+                SaveSpeechProgress(now);
             }
             else EndAwakeSession(now);
         }
@@ -137,20 +140,22 @@ namespace ZhihuPet
             var old = awakeSession;
             awakeSession = null;
             SaveSpeechProgress(at);
-            nextSpeech = TimeSpan.MaxValue;
+            nextSpeech = nextKnowledge = TimeSpan.MaxValue;
+            if (bubbleLetter != null && !bubbleOpensAgenda) { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; }
+            StopLetterBubbles();
             old.Cancel(); old.Dispose();
         }
 
-        void ScheduleNextSpeech(TimeSpan now)
+        TimeSpan SpeechDelay(bool letter)
         {
-            nextSpeech = now.Add(TimeSpan.FromSeconds(random.Next(20 * 60, 120 * 60 + 1)));
-            SaveSpeechProgress(now);
+            return TimeSpan.FromSeconds(letter ? random.Next(10 * 60, 45 * 60 + 1) : random.Next(20 * 60, 120 * 60 + 1));
         }
 
         void SaveSpeechProgress(TimeSpan now)
         {
             // MaxValue guards an in-flight opportunity. It is already due if the session is interrupted.
             prefs.SpeechRemainingTicks = nextSpeech == TimeSpan.MaxValue ? 0 : Math.Max(0L, (nextSpeech - now).Ticks);
+            prefs.KnowledgeRemainingTicks = nextKnowledge == TimeSpan.MaxValue ? 0 : Math.Max(0L, (nextKnowledge - now).Ticks);
             nextSpeechCheckpoint = now.Add(SpeechCheckpointInterval);
             Persist();
         }
@@ -159,7 +164,7 @@ namespace ZhihuPet
         {
             UpdateSpeakingAvailability();
             lastSpeechTick = knowledgeTime.Elapsed;
-            if (awakeSession != null && nextSpeech != TimeSpan.MaxValue && lastSpeechTick >= nextSpeechCheckpoint)
+            if (awakeSession != null && lastSpeechTick >= nextSpeechCheckpoint)
                 SaveSpeechProgress(lastSpeechTick);
         }
 
@@ -232,14 +237,19 @@ namespace ZhihuPet
                     else nextRead = now.Add(TimeSpan.FromSeconds(15));
                 }
                 RefreshSpeechClock();
-                if (session != awakeSession || knowledgeTime.Elapsed < nextSpeech) return;
-                nextSpeech = TimeSpan.MaxValue;
+                if (session != awakeSession) return;
+                now = knowledgeTime.Elapsed;
+                bool letterDue = now >= nextSpeech;
+                if (!letterDue && now < nextKnowledge) return;
+                if (letterDue) nextSpeech = TimeSpan.MaxValue;
+                else nextKnowledge = TimeSpan.MaxValue;
                 SaveSpeechProgress(knowledgeTime.Elapsed);
                 try
                 {
-                    bool fact = CanOfferKnowledge();
-                    if (fact && (prefs.MuteLetters || random.Next(2) == 0))
-                        await OfferKnowledgeAsync(session.Token);
+                    if (!letterDue)
+                    {
+                        if (CanOfferKnowledge()) await OfferKnowledgeAsync(session.Token);
+                    }
                     else if (!prefs.MuteLetters)
                     {
                         var post = prefs.AllowZhihuReading && !preferPersonalLetter ? panel.Reader.PrepareShare(true) : null;
@@ -255,7 +265,13 @@ namespace ZhihuPet
                 finally
                 {
                     RefreshSpeechClock();
-                    if (session == awakeSession) ScheduleNextSpeech(knowledgeTime.Elapsed);
+                    if (session == awakeSession)
+                    {
+                        now = knowledgeTime.Elapsed;
+                        if (letterDue) nextSpeech = now + SpeechDelay(true);
+                        else nextKnowledge = now + SpeechDelay(false);
+                        SaveSpeechProgress(now);
+                    }
                 }
             }
             catch (OperationCanceledException) { }
@@ -266,15 +282,8 @@ namespace ZhihuPet
         {
             if (!IsVisible || cleaned || prefs.Sleeping || prefs.MuteLetters || panel.FocusSessionRunning || share == null ||
                 !share.IsLetter || !panel.Reader.MarkShown(share)) return false;
-            bool show = knowledgeTime.Elapsed >= nextIdleCard && CanShareIdleKnowledge() && !knowledgeCard.IsVisible;
             panel.RefreshReadingDesk();
-            if (show)
-            {
-                ShowBubble(share.Text, 18, true);
-                bubbleOpensHistory = true;
-                bubble.ToolTip = "点开聊天，回她一句";
-                AutomationProperties.SetName(bubble, "知乎娘来信，点开聊天");
-            }
+            ShowLetterNotification(share);
             return true;
         }
 
@@ -333,6 +342,7 @@ namespace ZhihuPet
         internal void DisplayKnowledge(ZhihuKnowledgeCard card)
         {
             if (card == null || !ZhihuOfficialClient.IsPostUrl(card.Url)) return;
+            StopLetterBubbles();
             knowledgeCopy.ToolTip = card.Text;
             bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden;
             knowledgeCopy.Text = card.Text;

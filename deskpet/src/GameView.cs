@@ -9,6 +9,9 @@ namespace ZhihuPet
 {
     public partial class DeskPanel
     {
+        private static readonly FontFamily GameLettering = new FontFamily(
+            System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
+            "./fonts/#851MkPOP, ./fonts/#ChillRoundF, Microsoft YaHei UI");
         private readonly int[] board = new int[9];
         private static readonly int[][] lines = { new[] {0,1,2}, new[] {3,4,5}, new[] {6,7,8}, new[] {0,3,6},
             new[] {1,4,7}, new[] {2,5,8}, new[] {0,4,8}, new[] {2,4,6} };
@@ -84,8 +87,9 @@ namespace ZhihuPet
             var top = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center }; 
             var win = WinningLine(board);
             string result = win != null ? (board[win[0]] == 1 ? "你赢了！再陪我来一局？" : "这条线是我的。再来一局？") :
-                !board.Contains(0) ? "平局！这回谁也没让谁。" : thinking ? "轮到我啦，让我看看…" : "轮到你落子";
+                !board.Contains(0) ? "平局！这回谁也没让谁。" : thinking ? "到我了，等我一下。" : "轮到你落子";
             var key = Paper.Text(result, 19, win != null ? Paper.Blue : Paper.Ink, true);
+            key.FontFamily = GameLettering; key.FontWeight = FontWeights.Normal;
             key.TextAlignment = TextAlignment.Center; top.Children.Add(key);
             var legend = Paper.Text("你执 ×     ·     " + service.ActivePersona.Name + "执 ○", 13, Paper.Soft);
             legend.Margin = new Thickness(0, 5, 0, 0); legend.TextAlignment = TextAlignment.Center; top.Children.Add(legend);
@@ -98,6 +102,7 @@ namespace ZhihuPet
             {
                 var id = i; int piece = board[i]; string symbol = piece == 1 ? "×" : piece == -1 ? "○" : "";
                 var tile = Paper.Button(symbol, delegate { PlaySquare(id); });
+                tile.Template = Paper.CommonButtonSkin;
                 if (piece != 0) tile.Content = new Image { Source = piece == 1 ? NotebookInserts.Cross : NotebookInserts.Circle,
                     Width = 40, Height = 40, Stretch = Stretch.Uniform };
                 tile.Padding = new Thickness(0); tile.Margin = new Thickness(3);

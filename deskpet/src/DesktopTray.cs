@@ -15,12 +15,13 @@ namespace ZhihuPet
         private const uint Message = 1, IconFlag = 2, Tip = 4, Info = 16, ShowTip = 128;
         private readonly Action recall, lost;
         private Action openNotice;
-        private readonly Icon icon;
+        private readonly Icon icon, unreadIcon;
         private readonly DispatcherTimer check = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         private readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
         private HwndSource source;
         private string tip;
-        private bool registered, version4, disposed;
+        private bool registered, version4, disposed, red;
+        private int lastMouseCallback, lastMouseCallbackAt;
         internal readonly Forms.ContextMenuStrip ContextMenuStrip;
         internal delegate bool ShellOperation(uint operation, ref IconData data);
         private readonly ShellOperation notify;
@@ -39,6 +40,19 @@ namespace ZhihuPet
             using (var stream = Art.Open("pet.tray"))
             using (var resource = new Icon(stream, size))
                 icon = (Icon)resource.Clone();
+            using (var bitmap = icon.ToBitmap())
+            {
+                using (var graphics = Graphics.FromImage(bitmap))
+                {
+                    graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    int d = Math.Max(8, bitmap.Width * 3 / 5);
+                    graphics.FillEllipse(Brushes.White, bitmap.Width - d, 0, d, d);
+                    graphics.FillEllipse(Brushes.Crimson, bitmap.Width - d + 1, 1, d - 2, d - 2);
+                }
+                var h = bitmap.GetHicon();
+                try { using (var borrowed = Icon.FromHandle(h)) unreadIcon = (Icon)borrowed.Clone(); }
+                finally { DestroyIcon(h); }
+            }
             check.Tick += delegate { if (!CanRecoverFromTray()) lost(); };
         }
 
@@ -77,6 +91,13 @@ namespace ZhihuPet
             return EnsureRegistered() && locate(source.Handle);
         }
 
+        internal void SetUnreadPhase(bool highlighted)
+        {
+            if (red == highlighted || disposed) return;
+            red = highlighted;
+            if (source != null) EnsureRegistered();
+        }
+
         internal static bool HasShellPosition(IntPtr hwnd)
         {
             var id = new IconIdentifier { Size = (uint)Marshal.SizeOf(typeof(IconIdentifier)), Window = hwnd, Id = IconId };
@@ -99,7 +120,7 @@ namespace ZhihuPet
         private IconData Data(uint flags)
         {
             return new IconData { Size = (uint)Marshal.SizeOf(typeof(IconData)), Window = source.Handle,
-                Id = IconId, Flags = flags, Callback = CallbackMessage, Icon = icon.Handle, Tip = tip };
+                Id = IconId, Flags = flags, Callback = CallbackMessage, Icon = (red ? unreadIcon : icon).Handle, Tip = tip };
         }
 
         private IntPtr WindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -119,7 +140,25 @@ namespace ZhihuPet
             handled = true;
             const int select = 0x400, keySelect = 0x401, balloonClick = 0x405;
             if (evt == balloonClick) (openNotice ?? recall)();
-            else if (evt == select || evt == keySelect || evt == 0x202) recall();
+            else if (evt == keySelect) recall();
+            else if (evt == select || evt == 0x202)
+            {
+                // Some shells emit both WM_LBUTTONUP and NIN_SELECT for one gesture.
+                // Preserve either callback by itself, including the legacy mouse route.
+                int now = Environment.TickCount;
+                if (version4 && lastMouseCallback != 0 && evt != lastMouseCallback &&
+                    unchecked((uint)(now - lastMouseCallbackAt)) < 350)
+                    lastMouseCallback = 0;
+                else
+                {
+                    lastMouseCallback = evt;
+                    recall();
+                    // Opening a cold journal may take longer than a double click. Its
+                    // companion callback is queued until we return from navigation.
+                    lastMouseCallbackAt = Environment.TickCount;
+                }
+            }
+            else if (evt == 0x201) lastMouseCallback = 0; // A new physical press starts another gesture.
             if ((version4 && evt == 0x7B) || (!version4 && evt == 0x205))
             {
                 long pos = wParam.ToInt64();
@@ -143,6 +182,7 @@ namespace ZhihuPet
             }
             ContextMenuStrip.Dispose();
             icon.Dispose();
+            unreadIcon.Dispose();
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -175,5 +215,7 @@ namespace ZhihuPet
         private static extern uint RegisterWindowMessage(string name);
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr iconHandle);
     }
 }

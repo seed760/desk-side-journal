@@ -114,7 +114,7 @@ namespace ZhihuPet
             controls.Children.Add(allow);
             var letters = new CheckBox { Content = "允许她偶尔来信", IsChecked = !DesktopPrefs.MuteLetters,
                 FontSize = 14, FontFamily = Paper.Face, Foreground = Paper.Ink, Margin = new Thickness(0,6,0,0) };
-            letters.ToolTip = "每累计 20–120 分钟的桌面陪伴，她和看山就有一次开口的机会，也可以保持安静。休息、专注、收起或退出会暂停计时，下次接着算。";
+            letters.ToolTip = "每累计 10–45 分钟，她可以捎来一到三条短消息，也可以保持安静。看山小知识单独按 20–120 分钟计时；休息、专注、收起或退出会暂停，下次接着算。";
             letters.Click += delegate {
                 bool previous = DesktopPrefs.MuteLetters;
                 DesktopPrefs.MuteLetters = letters.IsChecked != true;

@@ -41,10 +41,9 @@ namespace ZhihuPet
         private static void CheckResources()
         {
             var signatures = new HashSet<string>();
-            foreach (string palette in new[] { "paper", "pencil", "wood" })
-            foreach (string cue in new[] { "button", "blank", "page" })
+            foreach (string cue in new[] { "button-tap", "mouse-click", "paper-page" })
             {
-                string resource = "notebook." + palette + "-" + cue + ".wav";
+                string resource = "notebook." + cue + ".wav";
                 using (var wav = new BinaryReader(Art.Open(resource)))
                 {
                     Check(Encoding.ASCII.GetString(wav.ReadBytes(4)) == "RIFF" &&
@@ -68,7 +67,7 @@ namespace ZhihuPet
                     Check(format && data != null && data.Length % 2 == 0, "22,050 Hz mono 16-bit PCM: " + resource);
                     double seconds = data.Length / 44100d;
                     int peak = Enumerable.Range(0, data.Length / 2).Max(i => Math.Abs((int)BitConverter.ToInt16(data, i * 2)));
-                    Check(seconds >= .05 && seconds <= .68 && peak > 800 && peak / 32768d <= .43,
+                    Check(seconds >= .05 && seconds <= .68 && peak > 800 && peak / 32768d <= .77 && (cue == "paper-page" || peak / 32768d > .6),
                         "Short, audible, gently limited cue: " + resource);
                     using (var sha = SHA256.Create())
                         Check(signatures.Add(Convert.ToBase64String(sha.ComputeHash(data))), "Distinct recording: " + resource);
@@ -117,16 +116,22 @@ namespace ZhihuPet
             root.Children.Add(text); root.Children.Add(slider); root.UpdateLayout();
             var thumb = Find<Thumb>(slider).Single();
             var face = (UIElement)VisualTreeHelper.GetChild(button, 0);
-            settings.SoundPalette = "paper";
             MouseEvent(root, Mouse.PreviewMouseDownEvent);
             Check(sounds.Count == 0, "A held pointer has not clicked the page.");
             MouseEvent(root, Mouse.PreviewMouseUpEvent);
             Tap(text, text); Tap(root, root, MouseButton.Right);
             Tap(editor, editor); Tap(thumb, thumb); Tap(face, face); Tap(root, face); Tap(face, root);
-            Check(sounds.SequenceEqual(new[] { "paper-blank", "paper-blank" }),
-                "Background and margin text sound once; controls, mixed endpoints and right-click stay quiet.");
+            Check(sounds.SequenceEqual(new[] { "mouse-click", "mouse-click", "mouse-click" }),
+                "Background, margin text and editor clicks sound once; separate buttons and drag handles stay quiet.");
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Check(sounds.Last() == "paper-button" && sounds.Count == 3, "Button mouse route and keyboard click share one cue.");
+            Check(sounds.Last() == "button-tap" && sounds.Count == 4, "Button mouse route and keyboard click share one cue.");
+            using (var menu = new System.Windows.Forms.ContextMenuStrip())
+            {
+                var entry = menu.Items.Add("打开手记");
+                JournalFeedback.ConnectTrayMenu(menu);
+                entry.PerformClick();
+                Check(sounds.Count == 5 && sounds.Last() == "button-tap", "Native notification menu uses the button recording once.");
+            }
             sounds.Clear();
             var journal = new DeskPanel(new CompanionService("测试", directory)) {
                 Left = -2000, Top = -2000, WindowStartupLocation = WindowStartupLocation.Manual,
@@ -136,25 +141,14 @@ namespace ZhihuPet
                 var tabs = Find<Button>(journal).Where(b => AutomationProperties.GetAutomationId(b) == "JournalBookmark").ToList();
                 var chat = tabs.Single(b => AutomationProperties.GetName(b) == "聊天");
                 var agenda = tabs.Single(b => AutomationProperties.GetName(b) == "待办");
-                settings.SoundPalette = "wood";
                 chat.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 agenda.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); journal.UpdateLayout();
                 agenda.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Check(sounds.SequenceEqual(new[] { "wood-page" }), "Only a changed, real journal bookmark plays the page cue.");
-                journal.Navigate("settings"); journal.UpdateLayout();
-                Find<Button>(journal).Single(b => Equals(b.Content, "外观")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                journal.UpdateLayout();
-                var selector = Find<ComboBox>(journal).Single(c => AutomationProperties.GetName(c) == "交互音效");
-                selector.SelectedIndex = 1;
-                var preview = Find<Button>(journal).Single(b => AutomationProperties.GetAutomationId(b) == "JournalSoundPreview" &&
-                    Equals(b.Content, "听空白处"));
-                sounds.Clear();
-                preview.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Check(sounds.SequenceEqual(new[] { "pencil-blank" }), "Appearance preview plays exactly the selected palette sample.");
-                settings.MuteInterfaceSounds = true; journal.DesktopPrefs.MuteInterfaceSounds = true;
-                preview.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); Tap(text, text);
+                Check(sounds.SequenceEqual(new[] { "paper-page" }), "Only a changed, real journal bookmark plays the page cue.");
+                settings.MuteInterfaceSounds = true;
+                Tap(text, text);
                 button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); chat.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Check(sounds.Count == 1, "Mute covers preview, blank paper, actions and page turns.");
+                Check(sounds.SequenceEqual(new[] { "paper-page" }), "Mute covers mouse clicks, actions and page turns.");
                 settings.MuteInterfaceSounds = false;
             } finally { journal.ShutdownPanel(); }
             root.Children.Remove(text); root.Children.Remove(slider);

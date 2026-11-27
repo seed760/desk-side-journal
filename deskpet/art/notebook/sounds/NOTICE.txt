@@ -1,4 +1,9 @@
-Notebook interface recordings by Kenney Vleugels (Kenney.nl), CC0 1.0.
+paper-page.wav and button-tap.wav are derived from Kenney RPG Audio
+(bookFlip2 and bookPlace1 respectively). The mouse-click.wav recording is
+provided by the project author as 鼠标点击.mp3 and is outside the Kenney license.
+MP3 source SHA-256: d8eff6d313fcf070a84ddd5c263cedb822019904abd09d83a6cae3b71e226312
+
+Original v0.13 stationery recordings by Kenney Vleugels (Kenney.nl), CC0 1.0.
 RPG Audio: https://kenney.nl/assets/rpg-audio
 Interface Sounds: https://kenney.nl/assets/interface-sounds
 Author's distribution on OpenGameArt: https://opengameart.org/content/interface-sounds

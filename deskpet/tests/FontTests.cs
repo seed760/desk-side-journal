@@ -63,22 +63,19 @@ namespace ZhihuPet
                 }
                 using (var license = new StreamReader(Art.Open("MaokenZhuyuan.LICENSE.txt")))
                     Check(license.ReadToEnd().Contains("RocknRoll Project Authors"), "Round heading font credits.");
-                foreach (var id in new[] { "wangxing", "longcang" })
-                {
-                    Stationery.Apply(new DesktopPreferences { JournalFont = id });
-                    CheckLettering(Paper.BodyFace, FontWeights.Normal, id == "wangxing" ? "wangxing.ttf" : "longcang.otf");
-                    CheckLettering(Paper.TitleFace, FontWeights.Normal, id == "wangxing" ? "wangxing.ttf" : "longcang.otf");
-                    using (var license = new StreamReader(Art.Open(id + ".LICENSE.txt")))
-                        Check(license.ReadToEnd().Contains("SIL OPEN FONT LICENSE Version 1.1"), "New font includes its license.");
-                }
+                var game = new FontFamily(System.IO.Packaging.PackUriHelper.Create(new Uri("application:///")),
+                    "./fonts/#851MkPOP, ./fonts/#ChillRoundF, Microsoft YaHei UI");
+                CheckLettering(game, FontWeights.Normal, "851mkpop.ttf", "到你落子");
+                using (var notice = new StreamReader(Art.Open("851MkPOP-NOTICE.txt")))
+                    Check(notice.ReadToEnd().Contains("851fontTerm.html"), "Redistribution notice includes the author's terms.");
                 Console.WriteLine("Font tests passed: bundled headings, handwriting and chat type, real simplified Chinese glyph runs and licenses.");
             }
             finally { app.Shutdown(); }
         }
-        private static void CheckLettering(FontFamily family, FontWeight weight, string fontFile)
+        private static void CheckLettering(FontFamily family, FontWeight weight, string fontFile, string sample = "桌边手记专注计时三子棋")
         {
             var face = new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal);
-            var text = new FormattedText("桌边手记专注计时三子棋", CultureInfo.GetCultureInfo("zh-CN"),
+            var text = new FormattedText(sample, CultureInfo.GetCultureInfo("zh-CN"),
                 FlowDirection.LeftToRight, face, 26, Paper.Ink, 1);
             var page = new DrawingVisual();
             using (var dc = page.RenderOpen()) dc.DrawText(text, new Point(0, 0));

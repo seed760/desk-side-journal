@@ -158,9 +158,11 @@ namespace ZhihuPet
 
                 bool present = false, available = true, locatable = true;
                 string balloonTitle = null;
+                IntPtr lastIcon = IntPtr.Zero;
                 DesktopTray.ShellOperation shell = delegate(uint operation, ref DesktopTray.IconData value) {
                     if (operation == 2) { present = false; return true; }
                     if (!available) return false;
+                    if ((value.Flags & 2) != 0) lastIcon = value.Icon;
                     if (operation == 0) { if (present) return false; present = true; return true; }
                     if ((value.Flags & 16) != 0) balloonTitle = value.InfoTitle;
                     return present;
@@ -178,10 +180,20 @@ namespace ZhihuPet
                         "Stow must repair a lost registration before hiding");
                     Check(balloonTitle == null, "Stowing does not send an instructional balloon.");
                     panel.DesktopPrefs.Sleeping = true;
+                    var ordinaryIcon = lastIcon;
                     typeof(PetWindow).GetMethod("OnAgendaReminder", PrivateInstance).Invoke(pet,new object[] { "钟点提醒" });
-                    Check(balloonTitle == "知乎娘提醒" && !pet.IsVisible, "A stowed or resting pet can send a task reminder.");
-                    TrayEvent(hwnd, 0x405); Pump(pet);
+                    var popup = (Window)typeof(PetWindow).GetField("reminderPopup", PrivateInstance).GetValue(pet);
+                    var taskbar = (Window)typeof(PetWindow).GetField("notificationEntry", PrivateInstance).GetValue(pet);
+                    Check(popup != null && popup.IsVisible && !popup.ShowActivated && !pet.IsVisible && balloonTitle == null,
+                        "A stowed or resting pet shows one visible reminder even when Explorer accepts notifications.");
+                    Check(taskbar.IsVisible && taskbar.ShowInTaskbar && !taskbar.ShowActivated && taskbar.WindowState == WindowState.Minimized &&
+                        taskbar.TaskbarItemInfo.Overlay != null && lastIcon != ordinaryIcon,
+                        "Unread reminder highlights both the taskbar and Shell_NotifyIcon without bringing a window forward.");
+                    typeof(PetWindow).GetMethod("BlinkUnread", PrivateInstance).Invoke(pet, new object[] {null, EventArgs.Empty});
+                    Check(taskbar.TaskbarItemInfo.Overlay == null && lastIcon == ordinaryIcon, "Red phase alternates in both Windows surfaces");
+                    TrayEvent(hwnd, 0x400); TrayEvent(hwnd, 0x202); Pump(pet);
                     Check(panel.IsVisible && panel.DesktopPrefs.Sleeping && !pet.IsVisible, "Clicking a reminder opens the notebook while the pet keeps resting.");
+                    Check(!taskbar.IsVisible && !popup.IsVisible && lastIcon == ordinaryIcon, "Reading the reminder dismisses both badges and its bubble.");
                     panel.Hide(); panel.DesktopPrefs.Sleeping = false;
                     present = false;
                     SendMessage(hwnd, (int)RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
@@ -189,9 +201,9 @@ namespace ZhihuPet
                     TrayEvent(hwnd, 0x7B);
                     Check(!pet.IsVisible && tray.ContextMenuStrip.Visible, "Native right-click opens the menu");
                     tray.ContextMenuStrip.Close();
-                    TrayEvent(hwnd, 0x202);
+                    TrayEvent(hwnd, 0x201); TrayEvent(hwnd, 0x202);
                     Check(pet.IsVisible, "Native left-button release restores the pet");
-                    StowUsingMenu(pet); TrayEvent(hwnd, 0x400);
+                    StowUsingMenu(pet); TrayEvent(hwnd, 0x201); TrayEvent(hwnd, 0x400);
                     Check(pet.IsVisible, "Native icon-select also restores the pet");
                     locatable = false;
                     StowUsingMenu(pet);
@@ -213,6 +225,7 @@ namespace ZhihuPet
                     Check(reminder != null && reminder.IsVisible && !reminder.ShowActivated && !pet.IsVisible,
                         "No shell balloon: show a time-limited, nonactivating reminder while the pet stays hidden.");
                     reminder.Close();
+                    pet.OpenPage("notices"); Pump(pet); panel.Hide();
                     pet.Recall();
                     Check(pet.IsVisible && TaskbarEntry(pet) == null, "Relaunch closes the recovery entry and restores the pet");
                     available = true;

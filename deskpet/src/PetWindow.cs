@@ -93,9 +93,11 @@ namespace ZhihuPet
             SizeChanged += delegate { ReanchorTools(); };
             panel.CompanionNotice += OnNotice;
             panel.AgendaReminder += OnAgendaReminder;
+            panel.NoticeViewChanged += ClearViewedNotifications;
+            panel.IsVisibleChanged += SyncTaskbarAttention;
             panel.ActivityChanged += delegate(string value) { activity = value; ScheduleRoam(); DelayKnowledge(); };
             panel.ReplyReceived += OnReply;
-            bubbleTimer.Tick += delegate { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; };
+            bubbleTimer.Tick += delegate { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; NextLetterBubble(); };
             hideDock.Interval = TimeSpan.FromMilliseconds(350);
             hideDock.Tick += delegate { hideDock.Stop(); if (!IsMouseOver) dock.Visibility = Visibility.Hidden; };
             MouseEnter += delegate
@@ -197,15 +199,12 @@ namespace ZhihuPet
 
             bubble.HorizontalAlignment = HorizontalAlignment.Center;
             bubble.VerticalAlignment = VerticalAlignment.Bottom;
-            bubble.Margin = new Thickness(6, 0, 6, 296);
+            bubble.Margin = new Thickness(6, 0, 6, 278);
             bubble.MaxWidth = 250;
-            bubble.Padding = new Thickness(13, 8, 13, 8);
-            bubble.Background = Paper.White;
-            bubble.BorderBrush = Paper.Line;
-            bubble.BorderThickness = new Thickness(1);
-            bubble.CornerRadius = new CornerRadius(17, 17, 17, 4);
-            Paper.FontRole(bubbleText, "Face");
-            bubbleText.FontSize = 13;
+            bubble.Padding = new Thickness(11, 6, 11, 7);
+            DesktopBalloon.Frame(bubble, DesktopBalloon.Speech, new CornerRadius(14, 14, 14, 4));
+            DesktopBalloon.Lettering(bubbleText);
+            bubbleText.FontSize = 14;
             bubbleText.Foreground = Paper.Ink;
             bubbleText.TextWrapping = TextWrapping.Wrap;
             bubbleText.LineHeight = 18;
@@ -271,7 +270,8 @@ namespace ZhihuPet
             menu.Items.Add("阅读手帐", null, delegate { OpenPage("reading"); });
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("退出桌宠", null, delegate { ExitApp(); });
-            tray = new DesktopTray(menu, Title, Recall, delegate {
+            JournalFeedback.ConnectTrayMenu(menu);
+            tray = new DesktopTray(menu, Title, OpenNotificationOrRecall, delegate {
                 Dispatcher.BeginInvoke(new Action(delegate {
                     if (!cleaned && !exiting && !IsVisible && !EnsureTrayRecovery()) { Recall(); ShowTrayUnavailable(); }
                 }));
@@ -281,10 +281,11 @@ namespace ZhihuPet
         void ShowBubble(string text, double seconds, bool reply = false)
         {
             if (String.IsNullOrWhiteSpace(text)) return;
+            StopLetterBubbles();
             HideKnowledge();
             DelayKnowledge();
-            bubble.Background = Paper.White;
-            bubble.BorderBrush = Paper.Line;
+            bubble.Background = DesktopBalloon.Speech;
+            bubble.BorderBrush = DesktopBalloon.Outline;
             string compact = String.Join(" ", text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
             int clip = compact.Length > 35 ? 34 : compact.Length;
             if (clip > 0 && char.IsHighSurrogate(compact[clip - 1]) && clip < compact.Length) clip--;
@@ -309,15 +310,22 @@ namespace ZhihuPet
         void OnAgendaReminder(string text)
         {
             if (cleaned || exiting) return;
+            SetUnread(false);
             if (IsVisible)
             {
+                var interrupted = bubbleLetter;
+                var remaining = letterParts;
+                int part = nextPart;
                 ShowBubble(text, 10);
+                if (remaining != null && part < remaining.Length)
+                {
+                    bubbleLetter = interrupted; letterParts = remaining; nextPart = part;
+                }
                 bubbleOpensAgenda = true;
-                bubble.Background = Paper.Cream; bubble.BorderBrush = Paper.ColorOf("#B99157");
+                bubble.Background = DesktopBalloon.Reminder; bubble.BorderBrush = DesktopBalloon.Outline;
                 bubble.ToolTip = "打开知乎娘提醒"; AutomationProperties.SetName(bubble, "打开知乎娘提醒");
             }
-            if ((!IsVisible || !panel.IsActive) && !tray.ShowNotice("知乎娘提醒", text, delegate { OpenPage("notices"); }) && !IsVisible)
-                ShowReminderPopup(text);
+            else ShowReminderPopup(text);
         }
 
         private void ShowReminderPopup(string text)
@@ -325,6 +333,7 @@ namespace ZhihuPet
             if (reminderPopup != null) reminderPopup.Close();
             var window = new Window { Title = "知乎娘提醒", Width = 268, SizeToContent = SizeToContent.Height,
                 WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+                AllowsTransparency = true, Background = Brushes.Transparent,
                 Topmost = true, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual };
             var body = new StackPanel { Margin = new Thickness(12,9,12,10) };
             var header = new DockPanel();
@@ -334,7 +343,9 @@ namespace ZhihuPet
             var open = Paper.Button("", delegate { window.Close(); OpenPage("notices"); });
             open.HorizontalContentAlignment = HorizontalAlignment.Left; open.Margin = new Thickness(0,5,0,0);
             open.Content = Paper.Text(text,13,Paper.Ink); AutomationProperties.SetName(open,"打开知乎娘提醒"); body.Children.Add(open);
-            window.Content = Paper.Card(body, new Thickness(0), Paper.Cream, Paper.Line, 0);
+            var noticeCard = Paper.Card(body, new Thickness(0), DesktopBalloon.Reminder, DesktopBalloon.Outline, 12);
+            DesktopBalloon.Lettering((TextBlock)open.Content);
+            window.Content = noticeCard;
             var area = CurrentWorkArea();
             window.ContentRendered += delegate { window.Left = area.Right - window.ActualWidth - 10; window.Top = area.Bottom - window.ActualHeight - 10; };
             window.Left = area.Right - window.Width - 10; window.Top = area.Bottom - 125;
@@ -589,7 +600,7 @@ namespace ZhihuPet
             panel.ShowJournal(area, new Point(x, Top + Height - panel.Height), !panel.IsVisible, delegate {
                 if (route == "reading" || route == "memory") panel.OpenSettingsPart(route);
                 else if (route == "notices") panel.OpenAgendaNotices();
-                else panel.Navigate(route == "journal" ? "agenda" : route == "history" ? "chat" : route);
+                else panel.Navigate(route == "journal" ? panel.DesktopPrefs.LastJournalPage : route == "history" ? "chat" : route);
             });
         }
 
@@ -632,7 +643,7 @@ namespace ZhihuPet
             // At an upper or side edge, give the text its full wrapping height.
             bool wrapAtEdge = top > 0 || left > 0 || right > 0;
             bubble.VerticalAlignment = wrapAtEdge ? VerticalAlignment.Top : VerticalAlignment.Bottom;
-            bubble.Margin = new Thickness(left + 6, top, right + 6, wrapAtEdge ? bottom : Math.Max(bottom, 296));
+            bubble.Margin = new Thickness(left + 6, top, right + 6, wrapAtEdge ? bottom : Math.Max(bottom, 278));
         }
 
         void CloseCompactWeather()
@@ -698,7 +709,7 @@ namespace ZhihuPet
             window.Content = Paper.Button("叫她回来", Recall);
             window.StateChanged += delegate {
                 if (ReferenceEquals(window, trayRecovery) && window.WindowState != WindowState.Minimized)
-                    Dispatcher.BeginInvoke(new Action(Recall));
+                    Dispatcher.BeginInvoke(new Action(delegate { window.WindowState = WindowState.Minimized; OpenNotificationOrRecall(); }));
             };
             window.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) {
                 if (ReferenceEquals(window, trayRecovery)) { e.Cancel = true; Dispatcher.BeginInvoke(new Action(Recall)); }
@@ -762,6 +773,9 @@ namespace ZhihuPet
             if (reminderPopup != null) reminderPopup.Close();
             panel.CompanionNotice -= OnNotice;
             panel.AgendaReminder -= OnAgendaReminder;
+            panel.NoticeViewChanged -= ClearViewedNotifications;
+            panel.IsVisibleChanged -= SyncTaskbarAttention;
+            StopUnreadAttention();
             CloseTrayRecovery();
             if (stacking != null) stacking.Dispose();
             RefreshFigureMotion();

@@ -14,6 +14,7 @@ namespace ZhihuPet
         public string Title { get; set; }
         public string Url { get; set; }
         public string Body { get; set; }
+        public bool HasSegments { get; set; }
         public string MemoryId { get; set; }
         public long AfterRound { get; set; }
         public DateTime? SentAtUtc { get; set; }
@@ -44,13 +45,20 @@ namespace ZhihuPet
         private const string QuietLetterSource = "知乎娘来信 · 聊天里的小事";
         private const string PersonaLetterSource = "知乎娘来信 · 随想";
         internal const int MaxLetterLength = 48;
-        internal static readonly TimeSpan MinimumLetterInterval = TimeSpan.FromMinutes(20);
+        internal static readonly TimeSpan MinimumLetterInterval = TimeSpan.FromMinutes(10);
+
+        internal static string[] LetterSegments(string text)
+        {
+            return (text ?? "").Replace("\r\n", "\n").Split('\n').Select(s => s.Trim()).ToArray();
+        }
 
         internal static bool BriefLetter(string text)
         {
-            return !String.IsNullOrWhiteSpace(text) && text.Trim().Length >= 2 && text.Length <= MaxLetterLength &&
-                !Regex.IsMatch(text, @"[\r\n<>\[\]{}]|https?://|www\.|^(?:主题[：:]|亲爱的主人|尊敬的|知乎娘来信[：:]|推荐理由[：:])", RegexOptions.IgnoreCase) &&
-                Regex.Split(text.Trim(), @"[。！？!?]+").Count(part => !String.IsNullOrWhiteSpace(part)) <= 2;
+            if (String.IsNullOrWhiteSpace(text) || text.Length > MaxLetterLength * 2) return false;
+            var parts = LetterSegments(text);
+            return parts.Length <= 3 && parts.All(part => part.Length > 0 && part.Length <= MaxLetterLength &&
+                !Regex.IsMatch(part, @"[\r\n<>\[\]{}]|https?://|www\.|^(?:主题[：:]|亲爱的主人|尊敬的|知乎娘来信[：:]|推荐理由[：:])", RegexOptions.IgnoreCase) &&
+                Regex.Split(part, @"[。！？!?]+").Count(phrase => !String.IsNullOrWhiteSpace(phrase)) <= 2);
         }
 
         private static bool ValidLetters(StoredPersona owner)
@@ -83,9 +91,11 @@ namespace ZhihuPet
                         while (index < letters.Count && letters[index].AfterRound <= round)
                         {
                             var letter = letters[index++];
-                            messages.Add(new ChatEntry { Role = "letter", Content = letter.Body, ReadingScope = letter.Binding,
-                                SentAtUtc = letter.SentAtUtc,
-                                Sources = letter.Url == null ? null : new List<ChatSource> { new ChatSource { Title = letter.Title, Url = letter.Url } } });
+                            var parts = letter.HasSegments ? LetterSegments(letter.Body) : new[] { letter.Body };
+                            for (int n = 0; n < parts.Length; n++)
+                                messages.Add(new ChatEntry { Role = "letter", Content = parts[n], ReadingScope = letter.Binding,
+                                    SentAtUtc = letter.SentAtUtc, Sources = n + 1 < parts.Length || letter.Url == null ? null :
+                                        new List<ChatSource> { new ChatSource { Title = letter.Title, Url = letter.Url } } });
                         }
                         if (i < owner.Turns.Count)
                         {
@@ -181,7 +191,7 @@ namespace ZhihuPet
                 owner.Memories.Add(note);
                 s.LastLetterUtcTicks = now.ToUniversalTime().Ticks;
                 owner.Letters.Add(new ChatLetter { Binding = binding, Receipt = deliveryId, Title = post == null ? null : post.Title,
-                    Body = note.Text, Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
+                    Body = note.Text, HasSegments = note.Text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
                     AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) });
                 if (owner.Letters.Count > 256) owner.Letters.RemoveAt(0);
                 return LetterDelivery.Added;

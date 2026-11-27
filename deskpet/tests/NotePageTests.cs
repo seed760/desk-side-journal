@@ -64,8 +64,19 @@ namespace ZhihuPet
                     {
                         var cells = Find<Button>(root).Where(b => AutomationProperties.GetName(b).StartsWith("第")).ToList();
                         Check(cells.Count == 9, "Paper board offers nine labeled cells.");
+                        Check(cells.All(b => b.Template == Paper.CommonButtonSkin && b.Background == Brushes.Transparent),
+                            "Empty game cells expose the ink board without solid ticket shadows.");
+                        Check(Find<TextBlock>(root).Single(t => t.Text == "轮到你落子").FontFamily.Source.Contains("851MkPOP"),
+                            "Game status uses the dedicated lettering.");
                         cells[4].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); root.UpdateLayout();
                         Check(Find<Image>(root).Any(i => i.Source == NotebookInserts.Cross), "Click renders a drawn cross.");
+                        var thinking = Find<TextBlock>(root).Single(t => t.Text == "到我了，等我一下。");
+                        var face = new Typeface(thinking.FontFamily, thinking.FontStyle, thinking.FontWeight, thinking.FontStretch);
+                        GlyphTypeface glyphs;
+                        Check(face.TryGetGlyphTypeface(out glyphs) && thinking.Text.All(ch =>
+                            glyphs.CharacterToGlyphMap.ContainsKey(ch) &&
+                            !glyphs.GetGlyphOutline(glyphs.CharacterToGlyphMap[ch], 20, 20).Bounds.IsEmpty),
+                            "Every character, including punctuation, has a visible 851 outline while the pet thinks.");
                     }
                     Snapshot(export, page, root);
                 }

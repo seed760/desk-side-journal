@@ -125,9 +125,9 @@ namespace ZhihuPet
                 Layout(mini);
                 var input = Find<TextBox>(mini).Single();
                 var hint = Find<TextBlock>(mini).Single(t => t.Text == "说点什么…");
-                Check(input.FontFamily.Equals(Paper.Face) && hint.FontFamily.Equals(input.FontFamily) &&
+                Check(input.FontFamily.Equals(DesktopBalloon.Face) && hint.FontFamily.Equals(input.FontFamily) &&
                     hint.FontSize == input.FontSize && hint.FontWeight == input.FontWeight,
-                    "The Chinese prompt and the text replacing it use the same bundled round typeface");
+                    "The Chinese prompt and the text replacing it use the same external chat typeface");
                 string preview = Environment.GetEnvironmentVariable("ZHIHUDESKPET_MINI_PREVIEW");
                 if (!string.IsNullOrWhiteSpace(preview))
                 {

@@ -22,6 +22,7 @@ namespace ZhihuPet
         private TextBlock folio;
         private TranslateTransform gridDrift;
         private bool gridMoving;
+        internal static readonly TimeSpan GridTravelTime = TimeSpan.FromSeconds(6.5);
 
         private UIElement BuildNotebook()
         {
@@ -115,7 +116,7 @@ namespace ZhihuPet
             }
             if (gridMoving || gridDrift == null) return;
             // Each repeat travels one tile, keeping the grid continuous at its starting position.
-            var drift = new DoubleAnimation(0, NotebookArt.TileSize, TimeSpan.FromSeconds(12)) {
+            var drift = new DoubleAnimation(0, NotebookArt.TileSize, GridTravelTime) {
                 RepeatBehavior = RepeatBehavior.Forever };
             gridDrift.BeginAnimation(TranslateTransform.XProperty, drift);
             gridDrift.BeginAnimation(TranslateTransform.YProperty, drift);
