@@ -115,12 +115,40 @@ namespace ZhihuPet
             panel.Navigate("focus"); Layout(panel);
             var title = All<TextBox>(panel).Single(t => t.MaxLength == 96);
             title.Text = "读完第二章";
-            var duration = All<ComboBox>(panel).Single();
-            duration.SelectedItem = "5 分钟";
+            SetTime(panel, "1", "02", "03");
             Build(panel, card, "BuildPocketFocus");
             var time = All<TextBlock>(card).Single(t => AutomationProperties.GetName(t) == "剩余专注时间");
-            var toggle = All<Button>(card).Single();
-            Check(time.Text == "05:00" && All<TextBlock>(card).Any(t => t.Text == title.Text), "Duration and task from journal");
+            var toggle = ActionButton(card, "开始");
+            Check(time.Text == "01:02:03" && All<TextBlock>(card).Any(t => t.Text == title.Text), "Custom duration and task from journal");
+            DurationField(card, "分钟").Text = "60";
+            Check(!toggle.IsEnabled && !ActionButton(panel, "开始专注").IsEnabled && DurationField(panel,"分钟").Text == "60" &&
+                All<TextBlock>(card).Any(t => t.Text == "分钟请填 0–59"), "Range errors reach both windows");
+            Click(toggle);
+            Check(!panel.FocusSessionRunning, "Invalid input cannot start a stale timer");
+            DurationField(card, "小时").Text = "x";
+            panel.Navigate("game"); panel.Navigate("focus"); Layout(panel);
+            Check(DurationField(panel, "小时").Text == "x" && !ActionButton(panel, "开始专注").IsEnabled,
+                "Non-numeric draft survives switching surfaces");
+            SetTime(card, "00", "00", "00");
+            Check(!toggle.IsEnabled && All<TextBlock>(panel).Any(t => t.Text == "至少填 1 秒"), "Reject all-zero time");
+            DurationField(card, "秒").Text = "3";
+            var notices = new List<string>(); panel.CompanionNotice += notices.Add;
+            Click(toggle); Layout(panel);
+            Check(panel.FocusSessionRunning && time.Text == "00:03" && !DurationField(panel,"秒").IsEnabled,
+                "Three seconds start from the pocket with editing locked");
+            var timeout = DateTime.UtcNow.AddSeconds(7);
+            while (panel.FocusSessionRunning && DateTime.UtcNow < timeout)
+            {
+                Layout(card); System.Threading.Thread.Sleep(30);
+            }
+            Layout(panel);
+            Check(notices.Count == 1 && notices[0].Contains("读完第二章") && time.Text == "00:00" &&
+                DurationField(panel,"秒").IsEnabled, "Short timer finishes once and unlocks both editors");
+            panel.CompanionNotice -= notices.Add;
+            Click(ActionButton(card, "重置")); Layout(panel);
+            Check(time.Text == "00:03" && ActionButton(card, "重置").Visibility == Visibility.Collapsed,
+                "Pocket reset restores the configured seconds");
+            SetTime(card, "1", "02", "03");
             Click(toggle); Layout(panel);
             Check(panel.FocusSessionRunning && Object.Equals(toggle.Content, "暂停") &&
                 All<Button>(panel).Any(b => Object.Equals(b.Content, "暂停")), "Start is reflected in both windows");
@@ -129,7 +157,8 @@ namespace ZhihuPet
             var saved = new XmlDocument();
             saved.Load(Path.Combine(directory, "focus.xml"));
             Check(saved.DocumentElement.GetAttribute("state") == "paused" &&
-                saved.DocumentElement.GetAttribute("title") == "读完第二章", "Pocket and journal share persisted progress");
+                saved.DocumentElement.GetAttribute("title") == "读完第二章" && saved.DocumentElement.GetAttribute("seconds") == "3723",
+                "Pocket and journal share second-precision persisted progress");
             panel.Navigate("settings"); Layout(panel);
             var unsaved = All<TextBox>(panel).First();
             unsaved.Text = "未保存的设置草稿";
@@ -138,6 +167,20 @@ namespace ZhihuPet
                 unsaved.Text == "未保存的设置草稿", "Pocket actions keep unrelated notebook form intact");
             card.Content = null; Layout(card);
             Check(panel.FocusSessionRunning, "Closing the pocket keeps the timer running");
+        }
+        private static TextBox DurationField(Window window, string unit)
+        {
+            return All<TextBox>(window).Single(t => AutomationProperties.GetName(t) == "专注时长" + unit);
+        }
+        private static Button ActionButton(Window window, string name)
+        {
+            return All<Button>(window).Single(b => Object.Equals(b.Content, name));
+        }
+        private static void SetTime(Window window, string hours, string minutes, string seconds)
+        {
+            DurationField(window, "小时").Text = hours;
+            DurationField(window, "分钟").Text = minutes;
+            DurationField(window, "秒").Text = seconds;
         }
         [STAThread]
         public static void Main()
@@ -157,7 +200,8 @@ namespace ZhihuPet
                 panel.ShutdownPanel();
                 panel = new DeskPanel(service);
                 Build(panel, card, "BuildPocketFocus");
-                Check(panel.FocusSessionRunning && All<Button>(card).Single().Content.Equals("暂停"), "Restored timer");
+                Check(panel.FocusSessionRunning && ActionButton(card, "暂停").IsEnabled &&
+                    DurationField(card, "小时").Text == "01" && DurationField(card,"秒").Text == "03", "Restored custom timer");
                 panel.ShutdownPanel();
                 var expired = new XmlDocument(); expired.Load(Path.Combine(directory, "focus.xml"));
                 expired.DocumentElement.SetAttribute("until", DateTime.UtcNow.AddMinutes(-1).ToString("o", CultureInfo.InvariantCulture));
@@ -165,10 +209,20 @@ namespace ZhihuPet
                 panel = new DeskPanel(service);
                 var notices = new List<string>(); panel.CompanionNotice += notices.Add;
                 Build(panel, card, "BuildPocketFocus");
-                Click(All<Button>(card).Single());
+                if (panel.FocusSessionRunning) Click(ActionButton(card,"暂停"));
                 Check(notices.Count == 1 && notices[0].Contains("读完第二章") && !panel.FocusSessionRunning &&
-                    All<TextBlock>(card).Any(t => t.Text == "00:00"), "Expired pocket completes once and emits shared notification");
-                Console.WriteLine("Agenda/focus pocket tests passed: shared rows, drafts, retry, compact limits, timer sync, restore and notification.");
+                    All<TextBlock>(card).Any(t => t.Text == "00:00:00"), "Expired pocket completes once and emits shared notification");
+                panel.ShutdownPanel();
+                string path = Path.Combine(directory, "focus.xml");
+                File.WriteAllText(path, "<focus state='paused' minutes='5' title='旧计时' left='137'/>");
+                panel = new DeskPanel(service); Build(panel, card, "BuildPocketFocus");
+                Check(ActionButton(card, "继续").IsEnabled && All<TextBlock>(card).Any(t => t.Text == "02:17") &&
+                    DurationField(card,"分钟").Text == "05", "Old paused session preserves duration and remaining seconds");
+                Click(ActionButton(card, "继续")); Click(ActionButton(card, "暂停"));
+                var migrated = new XmlDocument(); migrated.Load(path);
+                Check(migrated.DocumentElement.GetAttribute("seconds") == "300" && migrated.DocumentElement.GetAttribute("left") == "137" &&
+                    migrated.DocumentElement.GetAttribute("title") == "旧计时", "Legacy session migrates on next save");
+                Console.WriteLine("Agenda/focus pockets passed: shared tasks and drafts, custom hours/minutes/seconds, validation, pause, reset, notification and legacy restore.");
             }
             finally
             {

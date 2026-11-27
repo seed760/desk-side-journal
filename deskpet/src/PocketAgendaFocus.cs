@@ -41,7 +41,7 @@ namespace ZhihuPet
         private TextBox pocketAgendaEditor;
         private bool pocketAgendaComposing;
         private TextBlock pocketClock, pocketFocusCaption;
-        private Button pocketFocusButton;
+        private Button pocketFocusButton, pocketReset;
 
         public void OpenAgendaNotices()
         {
@@ -172,10 +172,16 @@ namespace ZhihuPet
             pocketFocusButton.VerticalAlignment = VerticalAlignment.Center;
             Paper.Put(controls, pocketFocusButton, 0, 1);
             body.Children.Add(controls);
+            pocketLength = new FocusDurationInput(focusDraft, EditFocusDuration) { Margin = new Thickness(0, 4, 0, 2) };
+            body.Children.Add(pocketLength);
+            var footer = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
+            pocketReset = Paper.Button("重置", ResetFocus);
+            pocketReset.MinHeight = 23; pocketReset.Padding = new Thickness(7, 1, 7, 1); pocketReset.FontSize = 11;
+            DockPanel.SetDock(pocketReset, Dock.Right); footer.Children.Add(pocketReset);
             pocketFocusCaption = Paper.Text("", 12, Paper.Soft);
             pocketFocusCaption.TextWrapping = TextWrapping.NoWrap;
             pocketFocusCaption.TextTrimming = TextTrimming.CharacterEllipsis;
-            body.Children.Add(pocketFocusCaption);
+            footer.Children.Add(pocketFocusCaption); body.Children.Add(footer);
             PaintFocus();
             return body;
         }

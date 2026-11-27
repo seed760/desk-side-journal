@@ -53,9 +53,11 @@ namespace ZhihuPet
                     if (page == "focus")
                     {
                         Check(Find<TimerDial>(root).Single().ActualWidth > 100, "Timer has a legible drawn scale.");
-                        var editor = Find<TextBox>(root).Single();
+                        var editor = Find<TextBox>(root).Single(t => t.MaxLength == 96);
                         Check(editor.Template.FindName("PART_ContentHost", editor) is ScrollViewer, "Styled entry supports WPF text editing.");
                         editor.Text = "整理天文社的观测笔记";
+                        Check(Find<TextBox>(root).Count(t => AutomationProperties.GetName(t).StartsWith("专注时长")) == 3,
+                            "Hours, minutes and seconds are directly editable.");
                         Check(Find<TextBlock>(root).Any(t => t.Text == "25:00"), "Time remains readable alongside the scale.");
                     }
                     if (page == "game")

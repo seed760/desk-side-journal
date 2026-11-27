@@ -13,16 +13,18 @@ namespace ZhihuPet
     {
         private DispatcherTimer focusClock;
         private DateTime focusUntil;
-        private int focusMinutes = 25, focusLeft;
+        private int focusSeconds = 25 * 60, focusLeft;
+        private readonly string[] focusDraft = new string[3];
+        private string durationIssue = "";
         private string focusName = "", focusState = "ready", focusDiskIssue = "";
         private TextBlock focusDisplay, focusCaption;
         private TimerDial focusDial;
         private TextBox focusTask;
-        private ComboBox focusLength;
-        private Button focusToggle;
+        private FocusDurationInput focusLength, pocketLength;
+        private Button focusToggle, focusReset;
         private string FocusFile { get { return Path.Combine(service.DataDirectory, "focus.xml"); } }
         private bool IsFocusRunning { get { return focusState == "running"; } }
-        private static readonly int[] durations = { 1, 5, 15, 25, 45, 60 };
+        private bool CanEditFocus { get { return !IsFocusRunning && focusState != "paused"; } }
         private void InitializeFocus()
         {
             try
@@ -30,20 +32,31 @@ namespace ZhihuPet
                 if (File.Exists(FocusFile))
                 {
                     var d = new XmlDocument { XmlResolver = null }; d.Load(FocusFile); var el = d.DocumentElement;
-                    int minutes, remaining; DateTime until;
-                    if (el.Name != "focus" || !Int32.TryParse(el.GetAttribute("minutes"), out minutes) ||
-                        Array.IndexOf(durations, minutes) < 0) throw new InvalidDataException();
-                    focusMinutes = minutes; focusName = el.GetAttribute("title");
+                    int seconds, remaining; DateTime until;
+                    if (el == null || el.Name != "focus") throw new InvalidDataException();
+                    if (el.HasAttribute("seconds")) {
+                        if (!Int32.TryParse(el.GetAttribute("seconds"), out seconds) ||
+                            seconds < 1 || seconds > FocusDurationInput.MaxSeconds) throw new InvalidDataException();
+                    } else {
+                        int minutes;
+                        if (!Int32.TryParse(el.GetAttribute("minutes"), out minutes) ||
+                            minutes < 1 || minutes > FocusDurationInput.MaxSeconds / 60) throw new InvalidDataException();
+                        seconds = minutes * 60;
+                    }
+                    focusSeconds = seconds; focusName = el.GetAttribute("title");
                     string state = el.GetAttribute("state");
                     if (state == "running" && DateTime.TryParseExact(el.GetAttribute("until"), "o", CultureInfo.InvariantCulture,
                         DateTimeStyles.RoundtripKind, out until)) { focusState = state; focusUntil = until.ToUniversalTime(); }
                     else if (state == "paused" && Int32.TryParse(el.GetAttribute("left"), out remaining) &&
-                        remaining > 0 && remaining <= minutes * 60) { focusLeft = remaining; focusState = state; }
+                        remaining > 0 && remaining <= seconds) { focusLeft = remaining; focusState = state; }
                     else if (state == "done") focusState = "done";
                 }
             }
             catch (Exception) { focusDiskIssue = "上次的专注记录未能读取。"; }
-            focusClock = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+            focusDraft[0] = (focusSeconds / 3600).ToString("00", CultureInfo.InvariantCulture);
+            focusDraft[1] = (focusSeconds / 60 % 60).ToString("00", CultureInfo.InvariantCulture);
+            focusDraft[2] = (focusSeconds % 60).ToString("00", CultureInfo.InvariantCulture);
+            focusClock = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
             focusClock.Tick += delegate { TickFocus(); };
             if (IsFocusRunning) focusClock.Start();
         }
@@ -57,7 +70,7 @@ namespace ZhihuPet
                 using (var writer = XmlWriter.Create(temp, new XmlWriterSettings { Indent = false }))
                 {
                     writer.WriteStartElement("focus"); writer.WriteAttributeString("state", focusState);
-                    writer.WriteAttributeString("minutes", focusMinutes.ToString(CultureInfo.InvariantCulture));
+                    writer.WriteAttributeString("seconds", focusSeconds.ToString(CultureInfo.InvariantCulture));
                     writer.WriteAttributeString("title", focusName); writer.WriteAttributeString("left", focusLeft.ToString(CultureInfo.InvariantCulture));
                     writer.WriteAttributeString("until", focusUntil.ToString("o", CultureInfo.InvariantCulture)); writer.WriteEndElement();
                 }
@@ -70,8 +83,8 @@ namespace ZhihuPet
         private void StopFocus() { if (focusClock != null) focusClock.Stop(); }
         private int SecondsLeft()
         {
-            if (IsFocusRunning) return (int)Math.Max(0, Math.Min(86400, Math.Ceiling((focusUntil - DateTime.UtcNow).TotalSeconds)));
-            return focusState == "paused" ? focusLeft : focusState == "done" ? 0 : focusMinutes * 60;
+            if (IsFocusRunning) return (int)Math.Max(0, Math.Min(focusSeconds, Math.Ceiling((focusUntil - DateTime.UtcNow).TotalSeconds)));
+            return focusState == "paused" ? focusLeft : focusState == "done" ? 0 : focusSeconds;
         }
         private void TickFocus()
         {
@@ -92,6 +105,7 @@ namespace ZhihuPet
         }
         private void ToggleFocus()
         {
+            if (durationIssue.Length != 0) return;
             int seconds = SecondsLeft();
             if (IsFocusRunning && seconds == 0) { TickFocus(); return; }
             if (IsFocusRunning) { focusState = "paused"; focusLeft = seconds; focusClock.Stop(); }
@@ -100,7 +114,7 @@ namespace ZhihuPet
                 if (focusState != "paused")
                 {
                     if (focusTask != null) focusName = focusTask.Text.Trim();
-                    seconds = focusMinutes * 60;
+                    seconds = focusSeconds;
                 }
                 focusUntil = DateTime.UtcNow.AddSeconds(seconds); focusState = "running"; focusClock.Start();
             }
@@ -110,26 +124,50 @@ namespace ZhihuPet
         {
             focusClock.Stop(); focusState = "ready"; focusLeft = 0; SaveFocus(); FocusStateChanged();
         }
+        private void EditFocusDuration()
+        {
+            if (!CanEditFocus) return;
+            if (focusLength != null) focusLength.ShowDraft(focusDraft);
+            if (pocketLength != null) pocketLength.ShowDraft(focusDraft);
+            int seconds;
+            durationIssue = FocusDurationInput.Validate(focusDraft, out seconds);
+            if (durationIssue.Length == 0 && (seconds != focusSeconds || focusState != "ready"))
+            {
+                focusSeconds = seconds; focusState = "ready"; SaveFocus();
+            }
+            PaintFocus();
+        }
         private void PaintFocus()
         {
             int left = SecondsLeft();
-            var time = String.Format("{0:00}:{1:00}", left / 60, left % 60);
-            var status = focusDiskIssue.Length > 0 ? focusDiskIssue : IsFocusRunning ? "专注中" :
+            string time = durationIssue.Length > 0 ? "––:––" :
+                (focusSeconds >= 3600 ? (left / 3600).ToString("00", CultureInfo.InvariantCulture) + ":" : "") +
+                String.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}", left / 60 % 60, left % 60);
+            var status = durationIssue.Length > 0 ? durationIssue : focusDiskIssue.Length > 0 ? focusDiskIssue : IsFocusRunning ? "专注中" :
                 focusState == "paused" ? "已暂停" : focusState == "done" ? "本轮已完成" : "准备开始";
             if (focusDisplay != null)
             {
                 focusDisplay.Text = time;
+                focusDisplay.FontSize = time.Length > 5 ? 31 : 40;
                 focusCaption.Text = status;
-                focusDial.SetTime(left, focusMinutes * 60);
+                focusCaption.Foreground = durationIssue.Length > 0 ? Paper.Coral : Paper.Blue;
+                focusToggle.IsEnabled = durationIssue.Length == 0;
+                focusReset.Visibility = focusState == "ready" ? Visibility.Collapsed : Visibility.Visible;
+                focusDial.SetTime(durationIssue.Length > 0 ? 0 : left, focusSeconds);
             }
             if (pocketClock != null)
             {
                 pocketClock.Text = time;
+                pocketClock.FontSize = time.Length > 5 ? 24 : 30;
                 pocketFocusButton.Content = IsFocusRunning ? "暂停" : focusState == "paused" ? "继续" : "开始";
-                string caption = String.IsNullOrWhiteSpace(focusName) || focusDiskIssue.Length > 0
+                pocketFocusButton.IsEnabled = durationIssue.Length == 0;
+                pocketLength.Visibility = CanEditFocus ? Visibility.Visible : Visibility.Collapsed;
+                pocketReset.Visibility = focusState == "ready" ? Visibility.Collapsed : Visibility.Visible;
+                string caption = String.IsNullOrWhiteSpace(focusName) || focusDiskIssue.Length > 0 || durationIssue.Length > 0
                     ? status : focusName;
                 pocketFocusCaption.Text = caption;
                 pocketFocusCaption.ToolTip = caption;
+                pocketFocusCaption.Foreground = durationIssue.Length > 0 ? Paper.Coral : Paper.Soft;
             }
         }
         private UIElement FocusView()
@@ -150,23 +188,17 @@ namespace ZhihuPet
             var fields = new Grid { Margin = new Thickness(0, 2, 0, 14) };
             fields.ColumnDefinitions.Add(Paper.Col(true)); fields.ColumnDefinitions.Add(Paper.Col());
             var names = new StackPanel(); focusTask = Paper.Input(); focusTask.MaxLength = 96; focusTask.Text = focusName;
-            focusTask.IsEnabled = !IsFocusRunning && focusState != "paused";
+            focusTask.IsEnabled = CanEditFocus;
             var thisTask = focusTask;
-            thisTask.TextChanged += delegate { if (thisTask.IsEnabled) focusName = thisTask.Text; };
+            thisTask.TextChanged += delegate { if (thisTask.IsEnabled) { focusName = thisTask.Text; PaintFocus(); } };
             thisTask.LostKeyboardFocus += delegate { if (thisTask.IsEnabled) SaveFocus(); };
             Paper.Labelled(names, "这一段想做什么（可选）", focusTask); Paper.Put(fields, names);
-            var times = new StackPanel { Width = 96, Margin = new Thickness(12, 0, 0, 0) };
-            focusLength = Paper.Choice(); foreach (var duration in durations) focusLength.Items.Add(duration + " 分钟");
-            focusLength.SelectedIndex = Array.IndexOf(durations, focusMinutes); focusLength.IsEnabled = focusTask.IsEnabled;
-            var thisLength = focusLength;
-            thisLength.SelectionChanged += delegate {
-                if (thisLength.SelectedIndex < 0) return;
-                focusMinutes = durations[thisLength.SelectedIndex]; focusState = "ready"; SaveFocus(); PaintFocus();
-            };
+            var times = new StackPanel { Margin = new Thickness(12, 0, 0, 0) };
+            focusLength = new FocusDurationInput(focusDraft, EditFocusDuration) { IsEnabled = CanEditFocus };
             Paper.Labelled(times, "时长", focusLength); Paper.Put(fields, times, 0, 1); Paper.Put(grid, fields, 1);
             focusToggle = Paper.Button(IsFocusRunning ? "暂停" : focusState == "paused" ? "继续专注" : "开始专注", ToggleFocus, true);
-            var buttons = Paper.Buttons(focusToggle);
-            if (focusState != "ready") buttons.Children.Add(Paper.Button("重置", ResetFocus));
+            focusReset = Paper.Button("重置", ResetFocus);
+            var buttons = Paper.Buttons(focusToggle, focusReset);
             Paper.Put(grid, buttons, 2); PaintFocus();
             Paper.Put(layout, Paper.Card(grid, new Thickness(17, 7, 17, 13), NotebookInserts.Ruled, Paper.Line, 5), 1); return layout;
         }
