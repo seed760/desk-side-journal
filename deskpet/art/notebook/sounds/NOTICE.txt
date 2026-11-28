@@ -1,4 +1,4 @@
-Current application sounds, v0.14.1
+Current application sounds, v0.14.2
 
 mouse-click.wav uses the project-provided recording 原视频/声音/点击.mp3,
 from 0.571 s to 0.820 s (one click). Original MP3 SHA-256
@@ -9,6 +9,7 @@ from 0.604 s to 2.120 s (one page turn). Original MP3 SHA-256
 543118ab2c6c9268b0ab0070ebdb1ec29d5cabd12bceeee67af184ccb3c39c51
 
 button-tap.wav uses bookPlace1 from Kenney RPG Audio, CC0 1.0.
+The page and button recordings use 70% of their v0.14.1 PCM amplitude.
 The two project recordings have their own provenance. The CC0 grant below
 applies to Kenney's originals.
 

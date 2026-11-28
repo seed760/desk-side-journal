@@ -97,7 +97,7 @@ namespace ZhihuPet
             };
         }
 
-        void SpeakingActivityChanged(string activityName) { UpdateSpeakingAvailability(); }
+        void SpeakingActivityChanged(string activityName) { UpdateSpeakingAvailability(); DelayKnowledge(); }
 
         IntPtr OnPowerMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
@@ -109,6 +109,7 @@ namespace ZhihuPet
                 {
                     systemSuspended = kind == 4;
                     UpdateSpeakingAvailability();
+                    SyncReminderQueue();
                 }
             }
             return IntPtr.Zero;
@@ -141,7 +142,7 @@ namespace ZhihuPet
             awakeSession = null;
             SaveSpeechProgress(at);
             nextSpeech = nextKnowledge = TimeSpan.MaxValue;
-            if (bubbleLetter != null && !bubbleOpensAgenda) { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; }
+            if (bubbleLetter != null && activeReminder == null) { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; }
             StopLetterBubbles();
             old.Cancel(); old.Dispose();
         }
@@ -341,7 +342,7 @@ namespace ZhihuPet
 
         internal void DisplayKnowledge(ZhihuKnowledgeCard card)
         {
-            if (card == null || !ZhihuOfficialClient.IsPostUrl(card.Url)) return;
+            if (activeReminder != null || card == null || !ZhihuOfficialClient.IsPostUrl(card.Url)) return;
             StopLetterBubbles();
             knowledgeCopy.ToolTip = card.Text;
             bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden;

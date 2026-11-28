@@ -39,12 +39,14 @@ namespace ZhihuPet
         public int? NoticeHours { get; set; }
         public string NoticeUtc { get; set; }
         public bool NoticeViewed { get; set; }
+        public long? NoticeDisplayTicksLeft { get; set; }
         public int? ManualOrder { get; set; }
     }
 
     internal sealed class AgendaStore
     {
         internal const int DefaultRetentionHours = 24;
+        internal const long NoticeDisplayTicks = 2 * TimeSpan.TicksPerMinute;
         private static readonly int[] Stages = { 0, 1, 12, 24, 72 };
         private readonly string directory, path, settingsPath;
         private int? retentionHours;
@@ -238,7 +240,32 @@ namespace ZhihuPet
         }
 
         private static void ClearNotice(AgendaItem item)
-        { item.NoticeHours = null; item.NoticeUtc = null; item.NoticeViewed = false; }
+        { item.NoticeHours = null; item.NoticeUtc = null; item.NoticeViewed = false; item.NoticeDisplayTicksLeft = null; }
+
+        internal static bool PendingDisplay(AgendaItem item)
+        {
+            return item.NoticeHours.HasValue && !item.NoticeViewed &&
+                item.NoticeDisplayTicksLeft.GetValueOrDefault(NoticeDisplayTicks) > 0;
+        }
+
+        internal static bool SameNotice(AgendaItem a, AgendaItem b)
+        {
+            return a != null && b != null && a.Id == b.Id && a.NoticeHours == b.NoticeHours && a.NoticeUtc == b.NoticeUtc;
+        }
+
+        internal List<AgendaItem> RecordDisplay(AgendaItem shown, long ticksLeft, bool read)
+        {
+            return Change(items => {
+                var item = items.FirstOrDefault(i => SameNotice(i, shown));
+                if (item == null || !PendingDisplay(item)) return false;
+                long previous = item.NoticeDisplayTicksLeft.GetValueOrDefault(NoticeDisplayTicks);
+                long remaining = Math.Max(0L, Math.Min(previous, ticksLeft));
+                if (!read && remaining == previous) return false;
+                item.NoticeDisplayTicksLeft = read ? 0 : remaining;
+                item.NoticeViewed = read;
+                return true;
+            });
+        }
 
         internal List<AgendaItem> MarkNoticesViewed(IEnumerable<AgendaItem> displayed)
         {
@@ -291,7 +318,7 @@ namespace ZhihuPet
         {
             if (item.DueUtc == null) return false;
             var due = Parse(item.DueUtc);
-            if (item.Done) return now - due >= TimeSpan.FromHours(retentionHours);
+            if (item.Done) return now - due >= TimeSpan.FromHours(retentionHours) && !PendingDisplay(item);
             return now >= due || NextStage(item, due, now).HasValue;
         }
 
@@ -306,7 +333,9 @@ namespace ZhihuPet
                     if (!NeedsAdvance(item, now, retentionHours.Value)) continue;
                     var due = Parse(item.DueUtc);
                     changed = true;
-                    if (now - due >= TimeSpan.FromHours(retentionHours.Value))
+                    // A deadline that passed offline must get its on-screen turn even if retention
+                    // elapsed overnight. Once shown or read the next sweep can remove it.
+                    if (now - due >= TimeSpan.FromHours(retentionHours.Value) && (item.Done || item.Reminded))
                     { items.RemoveAt(i); continue; }
                     var stage = NextStage(item, due, now);
                     if (now >= due)
@@ -318,6 +347,7 @@ namespace ZhihuPet
                     item.LastNoticeHours = stage;
                     item.NoticeHours = stage;
                     item.NoticeViewed = false;
+                    item.NoticeDisplayTicksLeft = NoticeDisplayTicks;
                     item.NoticeUtc = Stamp(now);
                     fresh.Add(item);
                 }

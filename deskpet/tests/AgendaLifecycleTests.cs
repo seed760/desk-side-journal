@@ -46,6 +46,7 @@ namespace ZhihuPet
                 Check(fresh.Count == 0, "Repeated poll, including after dismiss, is silent");
             }
             Check(task.Done && task.AutoClosed && task.CompletedUtc == task.DueUtc, "Due marks the row as timed out");
+            store.RecordDisplay(task, 0, false);
             var noAlerts = new List<AgendaItem>();
             store.Advance(deadline.AddHours(24).AddTicks(-1), noAlerts);
             Check(store.Read().Count == 2, "Retention interval is measured from deadline");
@@ -98,7 +99,9 @@ namespace ZhihuPet
             Check(fresh.Single().NoticeHours == 12 && latest.Count(i => i.NoticeHours.HasValue) == 1, "Restart after missed milestones offers only the most recent stage");
             fresh.Clear();
             store.Advance(due.AddHours(36), fresh);
-            Check(fresh.Count == 0 && store.Read().Count == 1, "Offline past retention is cleaned on next launch without stale notification");
+            Check(fresh.Count == 1 && fresh[0].NoticeHours == 0 && store.Read().Count == 2, "Deadline missed while offline still gets its own display after retention elapsed");
+            store.RecordDisplay(fresh[0], 0, false); fresh.Clear();
+            Check(store.Advance(due.AddHours(36),fresh).Count == 1 && fresh.Count == 0, "After its online display the overdue row can be cleaned immediately");
         }
 
         private static void ConcurrentReadAndWrite(string dir)

@@ -346,11 +346,17 @@ namespace ZhihuPet
                     var bubbleText = (TextBlock)PetField("bubbleText").GetValue(pet);
                     Check(letterBubble.IsVisible && bubbleText.Text == ReadingModel.FirstLine &&
                         AutomationProperties.GetName(letterBubble) == "知乎娘来信，点开聊天", "First short message appears at the pet.");
-                    typeof(PetWindow).GetMethod("OnAgendaReminder", BindingFlags.NonPublic | BindingFlags.Instance)
-                        .Invoke(pet,new object[] {"交读书报告"});
-                    Check(bubbleText.Text == "交读书报告", "Due reminder gets its own bubble during a burst of messages.");
+                    var nowDue = DateTimeOffset.Now;
+                    Func<List<AgendaItem>> addDue = () => new AgendaStore(temp).Add("交读书报告", nowDue.AddMinutes(-1), nowDue.AddMinutes(-3));
+                    typeof(AgendaView).GetMethod("TryUpdate", BindingFlags.NonPublic | BindingFlags.Instance)
+                        .Invoke(panel.Reminders, new object[] { addDue, false });
+                    panel.Reminders.CheckReminders(); pet.UpdateLayout();
+                    var readDue = Find<Button>(pet).Single(b => AutomationProperties.GetAutomationId(b) == "ReadCurrentReminder");
+                    Check(AutomationProperties.GetName(readDue).Contains("交读书报告"), "Due reminder gets its own bubble during a burst of messages.");
                     typeof(PetWindow).GetMethod("NextLetterBubble", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(pet, null);
-                    Check(bubbleText.Text == ReadingModel.SecondLine, "The next short letter message resumes when the reminder expires.");
+                    Check(readDue.IsVisible, "A letter timer cannot replace the active reminder.");
+                    readDue.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    Check(bubbleText.Text == ReadingModel.SecondLine, "The next short letter message resumes when the reminder has been read.");
                     panel.OpenSettingsPart("reading"); Pump(panel);
                     Snapshot(panel);
                     panel.Navigate("focus"); Pump(panel); Click(panel,"开始专注"); panel.Hide(); Pump(panel);

@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
@@ -21,6 +19,7 @@ namespace ZhihuPet
         private static readonly Geometry Star = Geometry.Parse("M 8,0 Q 9,6 16,8 Q 9,9 8,16 Q 7,10 0,8 Q 7,7 8,0 Z");
         private readonly CompanionService service;
         private readonly Action openPersona;
+        private readonly Action<string> openPost;
         private readonly string personaId, personaName;
         private readonly TextBlock summary = Paper.Text("", 12, Paper.Soft);
         private readonly Canvas sky = new Canvas { Height = 146, ClipToBounds = true };
@@ -32,9 +31,9 @@ namespace ZhihuPet
         private MemoryNode selected;
         private int page;
 
-        internal MemoryAtlasView(CompanionService service, Action openPersona)
+        internal MemoryAtlasView(CompanionService service, Action openPersona, Action<string> openPost)
         {
-            this.service = service; this.openPersona = openPersona;
+            this.service = service; this.openPersona = openPersona; this.openPost = openPost;
             var persona = service.ActivePersona; personaId = persona.Id; personaName = persona.Name;
             var header = new DockPanel();
             var refresh = SmallButton("刷新星图", delegate { Reload(selected.Id); });
@@ -226,8 +225,7 @@ namespace ZhihuPet
             if (ZhihuOfficialClient.IsPostUrl(node.Url))
                 AddAction(actions, "打开原帖 ↗", delegate {
                     if (node.Binding != service.Zhihu.ReadingScope) { Reload(null); return; }
-                    try { Process.Start(new ProcessStartInfo(node.Url) { UseShellExecute = true }); }
-                    catch (Win32Exception) { Error("请先设置系统默认浏览器。"); }
+                    openPost(node.Url);
                 });
             AddAction(actions, node.Pinned ? "取消固定" : "固定", delegate {
                 Change(delegate { service.SetMemoryPinned(personaId,node.Id,!node.Pinned); }, node.Id);

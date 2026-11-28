@@ -265,7 +265,7 @@ namespace ZhihuPet
             form.Children.Add(new MemoryAtlasView(service, delegate {
                 selectedPersona = who.Id; newPersona = false; settingsPart = "persona";
                 settingsMessage = ""; RefreshStage();
-            }));
+            }, OpenZhihuBrowser));
             var journal = Paper.Text("近期聊天", 17, Paper.Ink, true);
             journal.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(journal);
             var detail = Paper.Text("本机保存了 " + (history.Count / 2) + " 轮问答。聊天时可带上最近 " +

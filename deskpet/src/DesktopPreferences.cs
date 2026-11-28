@@ -10,8 +10,6 @@ namespace ZhihuPet
         public double? Left { get; set; }
         public double? Top { get; set; }
         public double Size { get; set; }
-        public bool Roam { get; set; }
-        public bool Speak { get; set; }
         public bool Sleeping { get; set; }
         public bool MuteKnowledge { get; set; }
         public bool MuteLetters { get; set; }

@@ -28,7 +28,7 @@ namespace ZhihuPet
         private PetAction currentAction = PetAction.Idle2;
         private PetAction? destination;
         private PetAction lastStationary;
-        private int phoneLoopsRemaining;
+        private bool previewing;
 
         internal PetAction CurrentAction { get { return currentAction; } }
         internal int DisplayedFrame { get { return displayedFrame; } }
@@ -41,8 +41,12 @@ namespace ZhihuPet
             }
         }
         // Zero-based indices from the matching source manifests.
-        internal static int TailStart(PetAction action) { return action == PetAction.Sleep ? 151 : 134; }
-        internal static int TailEnd(PetAction action) { return action == PetAction.Sleep ? 191 : 219; }
+        internal const int SleepLoopStart = 151, SleepLoopEnd = 191;
+        // The second tap settles at 216. Frame 77 matches its grip before either tap.
+        private const int PhoneLastTap = 216, PhoneReturn = 77;
+        // The hand enters at ~16. Keep six quiet frames on both sides of the gesture.
+        // Frame 217 matches 61 on the way back while the hand is still touching her head.
+        private const int PatStart = 10, PatEnd = 217, PatReturn = 61;
         private static bool Seated(PetAction action) { return action == PetAction.Phone || action == PetAction.Sleep; }
         private static bool IsTransition(PetAction action) { return action == PetAction.Idle1To2 || action == PetAction.Idle2To1; }
         internal static PetAction RestPose(PetAction action)
@@ -62,7 +66,8 @@ namespace ZhihuPet
             bodyClickTimer.Interval = TimeSpan.FromMilliseconds(System.Windows.Forms.SystemInformation.DoubleClickTime);
             bodyClickTimer.Tick += delegate {
                 bodyClickTimer.Stop();
-                if (IsVisible && !cleaned && !prefs.Sleeping && !pressing) OpenPage("chat");
+                if (!IsVisible || cleaned || pressing) return;
+                if (prefs.Sleeping) ToggleSleep(); else OpenPage("chat");
             };
             panel.ReplyWaitChanged += RefreshFigureMotion;
         }
@@ -101,9 +106,12 @@ namespace ZhihuPet
             leavingState = false; displayedFrame = -1;
             if (unavailable.Contains(action)) { StopDecoder(); figure.Source = Art.Figure; return; }
             currentAction = action;
-            if (action == PetAction.Phone) phoneLoopsRemaining = 2;
-            int last = action == PetAction.Sleep ? TailStart(action)-1 : action == PetAction.Phone ? TailEnd(action) : -1;
-            PlayRange(0, last, false, 1);
+            switch (action) {
+                case PetAction.Pat: PlayRange(PatStart, PatEnd, false, 1); break;
+                case PetAction.Phone: PlayRange(0, PhoneLastTap, false, 1); break;
+                case PetAction.Sleep: PlayRange(0, SleepLoopStart - 1, false, 1); break;
+                default: PlayRange(0, -1, false, 1); break;
+            }
         }
         private void PlayRange(int first, int last, bool backwards, double speed)
         {
@@ -120,34 +128,29 @@ namespace ZhihuPet
         private void FinishAction()
         {
             if (IsTransition(currentAction) || leavingState) {
+                previewing = false;
                 SwitchFrom(RestPose(currentAction), destination ?? StationaryAction); return;
             }
-            if (currentAction == PetAction.Think && StationaryAction == currentAction) {
+            if (currentAction == PetAction.Think && !previewing && StationaryAction == currentAction) {
                 StopDecoder(); return; // Hold the pensive pose until the reply arrives.
             }
-            if (currentAction == PetAction.Sleep && StationaryAction == currentAction) {
-                PlayRange(TailStart(currentAction), TailEnd(currentAction), false, .65); return;
-            }
-            if (currentAction == PetAction.Phone) {
-                if (phoneLoopsRemaining > 0) {
-                    phoneLoopsRemaining--;
-                    PlayRange(TailStart(currentAction),TailEnd(currentAction),false,1);
-                } else RequestAction(StationaryAction);
+            if (currentAction == PetAction.Sleep && (previewing || StationaryAction == currentAction)) {
+                if (previewing && displayedFrame == SleepLoopEnd) ReturnToPose();
+                else PlayRange(SleepLoopStart, SleepLoopEnd, false, .65);
                 return;
             }
             if (currentAction == PetAction.Pat)
             {
-                // This export ends with a hand on her head. Its frame 69 matches
-                // the end pose; play the original entrance back out from there.
-                leavingState = true; PlayRange(0, 68, true, 1.4);
+                leavingState = true; PlayRange(PatStart, PatReturn, true, 1.4);
                 return;
             }
-            if (currentAction == PetAction.Thanks) {
-                // This clip ends mid-bow: let her stand up before returning to idle.
+            if (currentAction == PetAction.Thanks || currentAction == PetAction.Phone ||
+                (previewing && currentAction == PetAction.Think)) {
                 ReturnToPose();
                 return;
             }
             var desired = StationaryAction;
+            if (previewing) { previewing = false; SwitchFrom(RestPose(currentAction), desired); return; }
             if (currentAction == PetAction.Idle2) {
                 if (prefs.Sleeping && unavailable.Contains(PetAction.Sleep)) { StopDecoder(); figure.Source = Art.Figure; return; }
                 SwitchFrom(PetAction.Idle2, desired == PetAction.Idle2 ? NextAmbient() : desired);
@@ -172,6 +175,7 @@ namespace ZhihuPet
                 else if (player.Finished)
                 {
                     if (player.Error != null) {
+                        previewing = false;
                         unavailable.Add(currentAction);
                         SwitchFrom(RestPose(currentAction), destination ?? PetAction.Idle2);
                     }
@@ -186,32 +190,37 @@ namespace ZhihuPet
 
         private void RefreshFigureMotion()
         {
-            if (!IsVisible || cleaned || prefs.Sleeping)
-            {
-                bodyClickTimer.Stop(); secondBodyPress = false;
-                kanshanHeart.BeginAnimation(OpacityProperty, null);
-                heartRise.BeginAnimation(TranslateTransform.YProperty, null);
-            }
             if (cleaned || !IsVisible)
             {
-                sceneRunning = false; destination = null; StopDecoder(); figure.Source = Art.Figure;
+                CancelGesture();
+                sceneRunning = false; destination = null; previewing = false; StopDecoder(); figure.Source = Art.Figure;
                 if (cleaned) panel.ReplyWaitChanged -= RefreshFigureMotion;
                 return;
             }
             var target = StationaryAction;
             if (!sceneRunning) { sceneRunning = true; lastStationary = target; SwitchFrom(PetAction.Idle2,target); return; }
             if (lastStationary == target) return;
-            lastStationary = target; RequestAction(target);
+            lastStationary = target;
+            if (!previewing) RequestAction(target);
+        }
+
+        private void CancelGesture()
+        {
+            bodyClickTimer.Stop(); secondBodyPress = false;
+            kanshanHeart.BeginAnimation(OpacityProperty, null);
+            heartRise.BeginAnimation(TranslateTransform.YProperty, null);
         }
 
         private void ReturnToPose()
         {
             double rate = currentAction == PetAction.Phone ? 2 * .65 :
                 currentAction == PetAction.Thanks ? 1.7 * .65 : 2;
-            leavingState = true; PlayRange(0,displayedFrame,true,rate);
+            int last = currentAction == PetAction.Phone ? Math.Min(displayedFrame, PhoneReturn) : displayedFrame;
+            leavingState = true; PlayRange(0, last, true, rate);
         }
         private void RequestAction(PetAction target)
         {
+            previewing = false;
             // Requests may change while a bridge or a return is playing. Let its
             // footage reach the declared end pose before routing the latest request.
             if (IsTransition(currentAction) || leavingState) { destination = target; return; }
@@ -231,6 +240,40 @@ namespace ZhihuPet
             RequestAction(PhoneActive ? PetAction.Idle2 : PetAction.Phone);
         }
 
+        private MenuItem MotionPreviewMenu()
+        {
+            var menu = new MenuItem { Header = "动作预览", FontFamily = Paper.Face };
+            AddPreview(menu, "待机一", PetAction.Idle1);
+            AddPreview(menu, "待机二", PetAction.Idle2);
+            AddPreview(menu, "吃曲奇", PetAction.Cookie);
+            AddPreview(menu, "看书", PetAction.Book);
+            AddPreview(menu, "转圈圈", PetAction.Spin);
+            AddPreview(menu, "拥抱看山", PetAction.Hug);
+            AddPreview(menu, "摸摸头", PetAction.Pat);
+            AddPreview(menu, "感谢", PetAction.Thanks);
+            AddPreview(menu, "玩手机", PetAction.Phone);
+            AddPreview(menu, "思考", PetAction.Think);
+            AddPreview(menu, "睡觉", PetAction.Sleep);
+            menu.Items.Add(new Separator());
+            AddPreview(menu, "待机一 → 待机二", PetAction.Idle1To2);
+            AddPreview(menu, "待机二 → 待机一", PetAction.Idle2To1);
+            return menu;
+        }
+
+        private void AddPreview(MenuItem menu, string name, PetAction action)
+        {
+            Add(menu, name, delegate { PlayOneAction(action); }).IsEnabled = !unavailable.Contains(action);
+        }
+
+        private void PlayOneAction(PetAction action)
+        {
+            if (!IsVisible || cleaned || unavailable.Contains(action)) return;
+            CancelGesture();
+            destination = null;
+            previewing = true;
+            Enter(action);
+        }
+
         // The first release waits for Windows' own double-click window. Its second
         // down cancels that pending chat even if the new gesture turns into a drag.
         private void BeginFigurePress(int clickCount)
@@ -243,9 +286,12 @@ namespace ZhihuPet
             bool doubleClick = secondBodyPress;
             secondBodyPress = false;
             if (wasDrag || !IsVisible || cleaned) return;
-            if (prefs.Sleeping) { ToggleSleep(); return; }
-            if (toy) { GreetKanshan(); RequestKnowledge(true); return; }
-            if (doubleClick) { RequestAction(PetAction.Pat); return; }
+            if (toy) {
+                if (prefs.Sleeping) ToggleSleep();
+                else { GreetKanshan(); RequestKnowledge(true); }
+                return;
+            }
+            if (doubleClick) { PlayOneAction(PetAction.Pat); return; }
             bodyClickTimer.Start();
         }
 

@@ -18,7 +18,13 @@ namespace ZhihuPet
         internal void OpenZhihuBrowser(string url)
         {
             if (quitting || !ZhihuBrowserWindow.Allowed(url)) return;
-            if (zhihuBrowser != null) { zhihuBrowser.Navigate(url); zhihuBrowser.Activate(); return; }
+            if (zhihuBrowser != null)
+            {
+                zhihuBrowser.Navigate(url);
+                if (zhihuBrowser.WindowState == WindowState.Minimized) zhihuBrowser.WindowState = WindowState.Normal;
+                zhihuBrowser.Activate();
+                return;
+            }
             int revision = ZhihuAccount.Revision;
             zhihuBrowser = new ZhihuBrowserWindow(service.ChatDataDirectory, url,
                 cards => Knowledge.AcceptHotPage(cards), cards => {

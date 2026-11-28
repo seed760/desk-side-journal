@@ -70,7 +70,9 @@ namespace ZhihuPet
                     int onset = Array.FindIndex(amplitudes,a => a >= 1000);
                     bool page = cue == "paper-page";
                     Check(seconds >= (page ? 1.35 : .17) && seconds <= (page ? 1.65 : .40), "Natural clip duration: " + resource + " " + seconds);
-                    Check(peak >= .60 && peak <= .90 && onset >= 0 && onset / 22050d <= .065,
+                    // Button and page were mixed down to 70% of their v0.14.1 amplitudes.
+                    double expectedPeak = cue == "mouse-click" ? .800 : page ? .553 : .525;
+                    Check(Math.Abs(peak - expectedPeak) < .005 && onset >= 0 && onset / 22050d <= .075,
                         "Audible recording with a prompt attack and headroom: " + resource);
                     using (var sha = SHA256.Create())
                         Check(signatures.Add(Convert.ToBase64String(sha.ComputeHash(data))), "Distinct recording: " + resource);

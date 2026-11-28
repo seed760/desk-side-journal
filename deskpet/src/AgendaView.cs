@@ -39,6 +39,23 @@ namespace ZhihuPet
         internal event Action NoticePageOpened;
         internal bool ShowsNotices { get { return notices; } }
         internal int UnseenNotices { get { return items.Count(i => i.NoticeHours.HasValue && !i.NoticeViewed); } }
+        internal AgendaItem NextDisplay(AgendaItem current)
+        {
+            var pending = items.Where(AgendaStore.PendingDisplay);
+            return pending.FirstOrDefault(i => AgendaStore.SameNotice(i, current)) ??
+                pending.OrderBy(i => i.NoticeUtc, StringComparer.Ordinal).ThenBy(i => i.DueUtc, StringComparer.Ordinal).FirstOrDefault();
+        }
+
+        internal bool RecordDisplay(AgendaItem shown, long ticksLeft, bool read)
+        {
+            if (read || ticksLeft <= 0)
+                return TryUpdate(() => store.RecordDisplay(shown, ticksLeft, read), true);
+            // A periodic checkpoint does not change any visible row. Keep in-progress UI edits intact.
+            try { store.RecordDisplay(shown, ticksLeft, false); return true; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (InvalidDataException) { return false; }
+        }
         internal void AcknowledgeDisplayedNotices()
         {
             if (UnseenNotices != 0) TryUpdate(() => store.MarkNoticesViewed(items));
@@ -280,7 +297,7 @@ namespace ZhihuPet
             return item.DueUtc == null ? "截止未定" : AgendaStore.Parse(item.DueUtc).ToLocalTime().ToString("MM/dd HH:mm", CultureInfo.InvariantCulture);
         }
 
-        private static string NoticeLabel(AgendaItem item)
+        internal static string NoticeLabel(AgendaItem item)
         {
             return item.NoticeHours == 0 ? "已到截止时间" : "提前 " + item.NoticeHours + " 小时提醒";
         }
@@ -338,17 +355,16 @@ namespace ZhihuPet
             error.Text = text ?? ""; error.Visibility = String.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        private void CheckReminders()
+        internal void CheckReminders()
         {
             if (stopped) return;
             DateTimeOffset now = DateTimeOffset.Now;
             if (PocketStorageIssue == null && !items.Any(i => AgendaStore.NeedsAdvance(i, now, retentionHours))) return;
             var changes = new List<AgendaItem>();
             if (!TryUpdate(() => store.Advance(now, changes), true) || changes.Count == 0) return;
-            var first = changes[0];
             var notify = ReminderDue;
-            if (notify != null) notify(NoticeLabel(first) + " · " + first.Title +
-                (changes.Count == 1 ? "" : " 等 " + changes.Count + " 项待办"));
+            if (notify != null)
+                foreach (var item in changes) notify(NoticeLabel(item) + " · " + item.Title);
         }
 
         public void Stop()

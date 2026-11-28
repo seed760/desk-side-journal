@@ -5,6 +5,8 @@ using System.Linq;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
@@ -46,16 +48,17 @@ namespace ZhihuPet
             Check(invalid, "Invalid archives report a recoverable media error.");
         }
 
-        static void RunTail(PetWindow pet, PetAction action)
+        static void RunSleepLoop(PetWindow pet)
         {
-            int start = PetWindow.TailStart(action), end = PetWindow.TailEnd(action);
+            const PetAction action = PetAction.Sleep;
+            const int start = PetWindow.SleepLoopStart, end = PetWindow.SleepLoopEnd;
             RunUntil(() => pet.CurrentAction == action && pet.DisplayedFrame >= end-2, 20, "The seated introduction runs once: "+action);
             RunUntil(() => pet.CurrentAction == action && pet.DisplayedFrame >= start && pet.DisplayedFrame < start+8, 3,
                 "Playback returns to matching seated frames: "+action);
             int index = pet.DisplayedFrame;
             var watch = Stopwatch.StartNew();
             RunUntil(() => pet.DisplayedFrame >= index+12, 3, "Tail visibly advances: "+action);
-            Check(watch.ElapsedMilliseconds >= (action == PetAction.Sleep ? 650 : 385), "Tail keeps its specified speed: "+action);
+            Check(watch.ElapsedMilliseconds >= 650, "Sleep retains its slowed breathing.");
             Console.WriteLine("{0} tail: 12 frames in {1} ms.",action,watch.ElapsedMilliseconds);
         }
 
@@ -73,12 +76,60 @@ namespace ZhihuPet
             Console.WriteLine("{0} return: 20 frames in {1} ms.",action,watch.ElapsedMilliseconds);
         }
 
+        static void DoubleTap(PetWindow pet)
+        {
+            Invoke(pet,"BeginFigurePress",1); Invoke(pet,"CompleteFigurePress",false,false);
+            Invoke(pet,"BeginFigurePress",2); Invoke(pet,"CompleteFigurePress",false,false);
+        }
+
+        static void CheckPreviewMenu(PetWindow pet)
+        {
+            var build = typeof(PetWindow).GetMethod("BuildPetMenu",BindingFlags.Instance | BindingFlags.NonPublic);
+            var menu = (ContextMenu)build.Invoke(pet,null);
+            var preview = menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header,"动作预览"));
+            Check(!menu.Items.OfType<MenuItem>().Any(i => Equals(i.Header,"空闲时散步") || Equals(i.Header,"朗读聊天回复")),
+                "Retired actions are absent from the pet's own menu.");
+            Check(preview.Items.OfType<MenuItem>().Count() == Enum.GetValues(typeof(PetAction)).Length,
+                "Every installed action can be previewed, including both transitions.");
+            string file = Environment.GetEnvironmentVariable("ZHIHUDESKPET_MOTION_MENU_PREVIEW");
+            if (!String.IsNullOrEmpty(file))
+            {
+                try {
+                    menu.Placement = PlacementMode.Center; menu.IsOpen = true;
+                    menu.UpdateLayout(); preview.IsSubmenuOpen = true;
+                    var popup = (Popup)preview.Template.FindName("PART_Popup",preview);
+                    RunUntil(() => popup.Child != null && popup.Child.IsVisible && popup.Child.RenderSize.Height > 50,3,"Preview opens");
+                    var sheet = (FrameworkElement)popup.Child; sheet.UpdateLayout();
+                    int w = (int)Math.Ceiling(menu.ActualWidth + sheet.ActualWidth + 16);
+                    int h = (int)Math.Ceiling(Math.Max(menu.ActualHeight,sheet.ActualHeight) + 12);
+                    var drawing = new DrawingVisual();
+                    using (var dc = drawing.RenderOpen()) {
+                        dc.DrawRectangle(Paper.Canvas,null,new Rect(0,0,w,h));
+                        dc.DrawRectangle(new VisualBrush(menu),null,new Rect(4,6,menu.ActualWidth,menu.ActualHeight));
+                        dc.DrawRectangle(new VisualBrush(sheet),null,new Rect(menu.ActualWidth+8,6,sheet.ActualWidth,sheet.ActualHeight));
+                    }
+                    var bitmap = new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);
+                    bitmap.Render(drawing);
+                    var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(bitmap));
+                    using (var output = File.Create(file)) png.Save(output);
+                } finally { preview.IsSubmenuOpen = false; menu.IsOpen = false; }
+            }
+            preview.Items.OfType<MenuItem>().Single(i => Equals(i.Header,"玩手机")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(pet.CurrentAction == PetAction.Phone,"Selecting a real preview item plays the clip immediately.");
+        }
+
         [STAThread] public static void Main()
         {
             CheckAllSources();
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var directory = Path.Combine(Path.GetTempPath(),"DeskPet-finished-motion-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory,"desktop.json"),"{\"Roam\":true,\"Speak\":true,\"Size\":0.8}");
             var panel = new DeskPanel(new CompanionService("test", directory));
+            Check(panel.DesktopPrefs.Size == .8,"A legacy roaming or speech setting does not discard the user's other preferences.");
+            panel.DesktopPrefs.Save(directory);
+            string upgraded = File.ReadAllText(Path.Combine(directory,"desktop.json"));
+            Check(!upgraded.Contains("\"Roam\"") && !upgraded.Contains("\"Speak\""),"Obsolete switches are retired on save.");
             var pet = new PetWindow(panel,directory) { Opacity = 0, ShowInTaskbar = false, ShowActivated = false };
             try
             {
@@ -118,10 +169,16 @@ namespace ZhihuPet
                     WaitFor(pet,PetAction.Idle2,"Finishing the reply restores the shared pose.");
                 }
 
-                Invoke(pet,"BeginFigurePress",1); Invoke(pet,"CompleteFigurePress",false,false);
-                Invoke(pet,"BeginFigurePress",2); Invoke(pet,"CompleteFigurePress",false,false);
+                Invoke(pet,"RequestAction",PetAction.Think);
+                Check(pet.CurrentAction == PetAction.Idle2To1,"A bridge is playing before the interrupt.");
+                DoubleTap(pet);
+                Check(pet.CurrentAction == PetAction.Pat,"Double click preempts an unfinished bridge synchronously.");
                 WaitFor(pet,PetAction.Pat,"Double click triggers a head pat.");
                 Check(!panel.IsMiniChatVisible,"Double click does not open chat.");
+                using (var pending = new System.Threading.CancellationTokenSource()) {
+                    setSending.Invoke(panel,new object[]{ pending }); setSending.Invoke(panel,new object[]{ null });
+                    Check(pet.CurrentAction == PetAction.Pat,"A reply arriving during the pat does not interrupt it.");
+                }
                 Invoke(pet,"BeginFigurePress",1); Invoke(pet,"CompleteFigurePress",false,true);
                 Check(!panel.IsMiniChatVisible && pet.CurrentAction == PetAction.Pat,"Dragging does not start another action.");
                 Invoke(pet,"BeginFigurePress",1); Invoke(pet,"CompleteFigurePress",false,false);
@@ -132,12 +189,26 @@ namespace ZhihuPet
                 panel.SetReadingAllowed(true);
                 Check(pet.CurrentAction == PetAction.Idle2,"Reading permission does not start an animation.");
                 panel.SetReadingAllowed(false);
-                Invoke(pet,"TogglePhone");
+                CheckPreviewMenu(pet);
                 WaitFor(pet,PetAction.Phone,"Phone starts from its own command while reading is disabled.");
                 panel.SetReadingAllowed(true); panel.SetReadingAllowed(false);
                 Check(pet.CurrentAction == PetAction.Phone,"Changing reading permission leaves an independent phone action alone.");
-                RunTail(pet,PetAction.Phone);
-                RunUntil(() => pet.CurrentAction == PetAction.Idle2 && pet.DisplayedFrame > 0,19,"Phone returns to idle after two tail loops.");
+                // Both original taps fall between 150 and 215. Step forward through them exactly once,
+                // then return via the matched pose before the hand started tapping.
+                bool sawTaps = false, returned = false, replayedTaps = false;
+                int previous = -1;
+                RunUntil(delegate {
+                    int frame = pet.DisplayedFrame;
+                    if (pet.CurrentAction != PetAction.Phone) return true;
+                    if (frame >= 0 && previous > frame && frame > 77) replayedTaps = true;
+                    if (returned && frame > 77) replayedTaps = true;
+                    if (sawTaps && frame >= 0 && frame <= 77) returned = true;
+                    if (frame >= 215) sawTaps = true;
+                    if (frame >= 0) previous = frame;
+                    return false;
+                },17,"Phone finishes one viewing.");
+                Check(sawTaps && returned && !replayedTaps && pet.CurrentAction == PetAction.Idle2,
+                    "Both taps play once, and the way up skips the tapping sequence.");
                 Invoke(pet,"TogglePhone");
                 RunUntil(() => pet.CurrentAction == PetAction.Phone && pet.DisplayedFrame >= 30,3,"A second phone session starts.");
                 Invoke(pet,"TogglePhone");
@@ -148,7 +219,13 @@ namespace ZhihuPet
                 CheckReturn(pet,PetAction.Thanks,1.7*.65);
                 WaitFor(pet,PetAction.Idle2,"Thanks stands back up in the second pose.");
                 Invoke(pet,"ToggleSleep");
-                RunTail(pet,PetAction.Sleep);
+                RunSleepLoop(pet);
+                DoubleTap(pet);
+                Check(pet.CurrentAction == PetAction.Pat && panel.DesktopPrefs.Sleeping,"Double tap interrupts sleeping while keeping rest enabled.");
+                RunUntil(() => pet.CurrentAction == PetAction.Pat && pet.DisplayedFrame >= 10,3,"Pat starts after trimmed lead-in.");
+                Check(pet.DisplayedFrame < 16,"The first displayed head-pat frame keeps at most six quiet frames.");
+                RunUntil(() => pet.CurrentAction == PetAction.Sleep && pet.DisplayedFrame > 0,20,
+                    "After the pat and its return bridge, the pet resumes her resting state.");
                 pet.Hide(); Check(figure.Source == Art.Figure, "Tray pauses decoding and drops the displayed frame.");
                 pet.Show(); RunUntil(() => pet.CurrentAction == PetAction.Sleep && pet.DisplayedFrame > 1,4, "Sleep survives recall.");
                 Invoke(pet,"ToggleSleep");

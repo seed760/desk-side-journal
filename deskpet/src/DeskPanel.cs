@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -51,7 +50,6 @@ namespace ZhihuPet
         private StackPanel conversationList;
         public event Action<string> CompanionNotice, ActivityChanged, ReplyReceived;
         internal event Action<string> ReplyBubbleReceived;
-        internal event Action<string> AgendaReminder;
         internal event Action NoticeViewChanged;
         private int? unreadLetters;
         private bool ViewingJournal { get { return IsActive && IsVisible && WindowState != WindowState.Minimized && !miniMode; } }
@@ -72,6 +70,7 @@ namespace ZhihuPet
             if (ViewingReminders) agenda.AcknowledgeDisplayedNotices();
             return agenda.UnseenNotices;
         }
+        internal AgendaView Reminders { get { return agenda; } }
         private void CheckNoticeView() { if (NoticeViewChanged != null) NoticeViewChanged(); }
 
         public DeskPanel(CompanionService service) : this(service, null) { }
@@ -104,10 +103,6 @@ namespace ZhihuPet
             agenda = new AgendaView(service);
             agenda.AgendaChanged += CheckNoticeView;
             agenda.NoticePageOpened += CheckNoticeView;
-            agenda.ReminderDue += delegate(string text) {
-                var notify = AgendaReminder;
-                if (!quitting && notify != null) notify(text);
-            };
             InitializeFocus();
             Navigate(DesktopPrefs.LastJournalPage);
             Closing += OnClosing;
@@ -385,11 +380,7 @@ namespace ZhihuPet
             {
                 if (source == null || String.IsNullOrWhiteSpace(source.Title) || !ZhihuOfficialClient.IsPostUrl(source.Url)) continue;
                 string url = source.Url, title = source.Title;
-                var link = Paper.Button("", delegate {
-                    if (!ZhihuOfficialClient.IsPostUrl(url)) return;
-                    try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-                    catch (Win32Exception) { chatError = "请先设置默认浏览器，再打开知乎原帖。"; FillConversation(); }
-                });
+                var link = Paper.Button("", delegate { OpenZhihuBrowser(url); });
                 var caption = Paper.Text("↗ " + title, 12, Paper.Blue);
                 caption.TextWrapping = TextWrapping.NoWrap;
                 caption.TextTrimming = TextTrimming.CharacterEllipsis;

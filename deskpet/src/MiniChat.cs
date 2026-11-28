@@ -257,6 +257,7 @@ namespace ZhihuPet
                 button.Content = label; button.ToolTip = last.Content;
                 button.MinHeight = 24; button.Padding = new Thickness(6, 2, 6, 2);
                 AutomationProperties.SetName(button, "查看知乎娘来信"); miniSources.Children.Add(button);
+                AddSourceLinks(miniSources, last.Sources);
             }
             else if (last.Role == "assistant" && sending == null && String.IsNullOrEmpty(chatError))
                 AddSourceLinks(miniSources, last.Sources);

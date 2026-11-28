@@ -21,7 +21,7 @@ namespace ZhihuPet
             var parts = CompanionService.LetterSegments(share.Text);
             // A due-date reminder can arrive while a letter is being shown. Keep the
             // reminder's own viewing time and then display the letter on the desktop.
-            if (!(bubble.IsVisible && bubbleOpensAgenda))
+            if (activeReminder == null)
             {
                 PaintLetterBubble(parts[0], parts.Length > 1);
                 nextPart = 1;
@@ -41,6 +41,7 @@ namespace ZhihuPet
 
         private void NextLetterBubble()
         {
+            if (activeReminder != null) return;
             var share = bubbleLetter; var parts = letterParts; int index = nextPart;
             StopLetterBubbles();
             if (parts == null || index >= parts.Length || prefs.MuteLetters || awakeSession == null || !panel.Reader.IsCurrent(share)) return;
@@ -64,9 +65,10 @@ namespace ZhihuPet
             {
                 int letters = panel.UpdateUnreadLetters(), reminders = panel.UpdateUnreadReminders();
                 if (unreadLetters > letters && panel.ViewingLetters) StopLetterBubbles();
-                if (unreadReminders > reminders && panel.ViewingReminders && reminderPopup != null) reminderPopup.Close();
+                if (unreadReminders < reminders) lastWasLetter = false;
                 unreadLetters = letters; unreadReminders = reminders;
                 UpdateAttention();
+                SyncReminderQueue();
             }
             finally { updatingBadge = false; }
         }
