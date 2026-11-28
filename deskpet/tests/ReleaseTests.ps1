@@ -88,7 +88,8 @@ try {
     foreach ($name in @('Microsoft.Web.WebView2.Wpf.dll','Microsoft.Web.WebView2.Core.dll','runtimes/win-x64/native/WebView2Loader.dll','runtimes/win-arm64/native/WebView2Loader.dll','runtimes/win-x86/native/WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $name)).Hash + '  ' + $name)) { throw "Missing WebView2 package asset $name" }
     }
-    foreach ($name in @('idle2','idle1','cookie','book','spin','hug','pat','phone','sleep','think','thanks','idle1to2','idle2to1')) {
+    foreach ($name in @('idle2','idle1','cookie','book','spin','hug','pat','phone','sleep','think','thanks','idle1to2','idle2to1',
+        'bubbles','flowers','tease','magic','wind','sad','dance','chess')) {
         $file = "motions/$name.zip"
         if ([IO.File]::ReadAllText((Join-Path $released $file)) -cne ("tagged $name.zip")) { throw "Wrong tagged motion $file" }
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $file)).Hash + '  ' + $file)) { throw "Missing pet motion $file" }

@@ -17,6 +17,7 @@ namespace ZhihuPet
             new[] {1,4,7}, new[] {2,5,8}, new[] {0,4,8}, new[] {2,4,6} };
         private static readonly int[] preferred = {4, 0, 2, 6, 8, 1, 3, 5, 7};
         private readonly Random opponent = new Random();
+        internal event Action<PetAction> GameReaction;
         private bool thinking, challenge;
         private int gameEpoch;
         private static int[] WinningLine(int[] cells)
@@ -64,7 +65,11 @@ namespace ZhihuPet
         {
             if (thinking || board[i] != 0 || WinningLine(board) != null) return;
             board[i] = 1;
-            if (WinningLine(board) != null || !board.Contains(0)) { RefreshStage(); return; }
+            bool won = WinningLine(board) != null;
+            var react = GameReaction;
+            if (react != null && (won || !board.Contains(-1)))
+                react(won ? PetAction.Sad : PetAction.Chess);
+            if (won || !board.Contains(0)) { RefreshStage(); return; }
             thinking = true; RefreshStage();
             var epoch = gameEpoch;
             var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(330) };

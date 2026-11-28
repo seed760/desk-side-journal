@@ -13,7 +13,8 @@ function Copy-WebViewSdk([string]$target) {
 function Copy-MotionClips([string]$artDirectory, [string]$target) {
     $destination = Join-Path $target 'motions'
     $null = New-Item -ItemType Directory -Path $destination -Force
-    foreach ($name in @('idle2','idle1','cookie','book','spin','hug','pat','phone','sleep','think','thanks','idle1to2','idle2to1')) {
+    foreach ($name in @('idle2','idle1','cookie','book','spin','hug','pat','phone','sleep','think','thanks','idle1to2','idle2to1',
+        'bubbles','flowers','tease','magic','wind','sad','dance','chess')) {
         Copy-Item -LiteralPath (Join-Path $artDirectory ("motions\" + $name + '.zip')) -Destination $destination -Force
     }
 }

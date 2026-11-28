@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -30,12 +31,14 @@ namespace ZhihuPet
 
         static void CheckAllSources()
         {
-            int[] counts = { 158,226,226,226,223,192,226,226,192,226,158,107,107 };
+            int[] counts = { 158,226,226,226,223,192,226,226,192,226,158,107,107,
+                192,226,192,294,192,184,236,294 };
+            var twentyFps = new[] { PetAction.Spin, PetAction.Flowers, PetAction.Tease, PetAction.Sad, PetAction.Chess };
             foreach (PetAction action in Enum.GetValues(typeof(PetAction)))
             using (var clip = IdleMotion.Open(action))
             {
                 Check(clip.Count == counts[(int)action], "All source frames exported: " + action);
-                Check(clip.Interval.TotalMilliseconds == (action == PetAction.Spin ? 50 : 40), "Source frame timing: " + action);
+                Check(clip.Interval.TotalMilliseconds == (twentyFps.Contains(action) ? 50 : 40), "Source frame timing: " + action);
                 foreach (int i in new[] { 0,clip.Count / 2,clip.Count-1 }) {
                     var frame = clip.Frame(i);
                     Check(frame.IsFrozen && frame.PixelWidth == 416 && frame.PixelHeight == 384 && frame.Format.Masks.Count == 4,
@@ -89,7 +92,9 @@ namespace ZhihuPet
             var preview = menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header,"动作预览"));
             Check(!menu.Items.OfType<MenuItem>().Any(i => Equals(i.Header,"空闲时散步") || Equals(i.Header,"朗读聊天回复")),
                 "Retired actions are absent from the pet's own menu.");
-            Check(preview.Items.OfType<MenuItem>().Count() == Enum.GetValues(typeof(PetAction)).Length,
+            var entries = preview.Items.OfType<MenuItem>().SelectMany(group => group.Items.OfType<MenuItem>())
+                .ToDictionary(item => (string)item.Header);
+            Check(entries.Count == Enum.GetValues(typeof(PetAction)).Length,
                 "Every installed action can be previewed, including both transitions.");
             string file = Environment.GetEnvironmentVariable("ZHIHUDESKPET_MOTION_MENU_PREVIEW");
             if (!String.IsNullOrEmpty(file))
@@ -114,8 +119,30 @@ namespace ZhihuPet
                     using (var output = File.Create(file)) png.Save(output);
                 } finally { preview.IsSubmenuOpen = false; menu.IsOpen = false; }
             }
-            preview.Items.OfType<MenuItem>().Single(i => Equals(i.Header,"玩手机")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var additions = new Dictionary<string,PetAction> {
+                { "吹泡泡", PetAction.Bubbles }, { "戴花花", PetAction.Flowers }, { "调戏", PetAction.Tease },
+                { "魔法", PetAction.Magic }, { "起风了", PetAction.Wind }, { "伤心", PetAction.Sad },
+                { "跳舞", PetAction.Dance }, { "下棋", PetAction.Chess }
+            };
+            foreach (var added in additions) {
+                entries[added.Key].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                WaitFor(pet,added.Value,"The menu plays the matching clip: " + added.Key);
+            }
+            entries["玩手机"].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Check(pet.CurrentAction == PetAction.Phone,"Selecting a real preview item plays the clip immediately.");
+        }
+
+        static void CheckChessReactions(PetWindow pet, DeskPanel panel)
+        {
+            var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            var play = typeof(DeskPanel).GetMethod("PlaySquare",flags);
+            var board = (int[])typeof(DeskPanel).GetField("board",flags).GetValue(panel);
+            play.Invoke(panel,new object[]{0});
+            WaitFor(pet,PetAction.Chess,"The first move in a round starts the chess animation.");
+            RunUntil(() => board.Contains(-1),3,"The opponent finishes her opening move.");
+            Array.Copy(new[] { 1,1,0,-1,-1,0,0,0,0 },board,9);
+            play.Invoke(panel,new object[]{2});
+            WaitFor(pet,PetAction.Sad,"A win for the user triggers the pet's sad reaction.");
         }
 
         [STAThread] public static void Main()
@@ -140,12 +167,14 @@ namespace ZhihuPet
                 RunUntil(() => pet.DisplayedFrame >= 0,4,"First frame is available.");
                 long firstMs = startup.ElapsedMilliseconds;
                 Check(pet.CurrentAction == PetAction.Idle2, "The shared pose starts the pet.");
-                var variants = new[] { PetAction.Idle1, PetAction.Cookie, PetAction.Book, PetAction.Spin, PetAction.Thanks, PetAction.Phone };
+                var variants = new[] { PetAction.Idle1, PetAction.Cookie, PetAction.Book, PetAction.Spin,
+                    PetAction.Thanks, PetAction.Phone, PetAction.Bubbles, PetAction.Flowers, PetAction.Tease,
+                    PetAction.Magic, PetAction.Wind, PetAction.Dance };
                 RunUntil(() => variants.Contains(pet.CurrentAction),15,"Idle two leads into an ambient variation.");
                 var recent = pet.CurrentAction;
                 var bag = new System.Collections.Generic.HashSet<PetAction> { recent };
                 var nextAmbient = typeof(PetWindow).GetMethod("NextAmbient", BindingFlags.Instance | BindingFlags.NonPublic);
-                for (int draw=1; draw<20; draw++) {
+                for (int draw=1; draw<variants.Length * 3; draw++) {
                     var next = (PetAction)nextAmbient.Invoke(pet,null);
                     if (draw % variants.Length == 0) bag.Clear();
                     Check(recent != next && bag.Add(next) && variants.Contains(next),"Ambient rounds vary without repetition.");
@@ -189,6 +218,7 @@ namespace ZhihuPet
                 panel.SetReadingAllowed(true);
                 Check(pet.CurrentAction == PetAction.Idle2,"Reading permission does not start an animation.");
                 panel.SetReadingAllowed(false);
+                CheckChessReactions(pet,panel);
                 CheckPreviewMenu(pet);
                 WaitFor(pet,PetAction.Phone,"Phone starts from its own command while reading is disabled.");
                 panel.SetReadingAllowed(true); panel.SetReadingAllowed(false);
@@ -234,7 +264,7 @@ namespace ZhihuPet
                 RunUntil(() => pet.CurrentAction == PetAction.Hug && pet.DisplayedFrame > 0,4,"Kanshan uses the supplied hug.");
                 pet.Cleanup(); Check(figure.Source == Art.Figure, "Exit stops the producer and timer.");
                 using (var process = Process.GetCurrentProcess())
-                    Console.WriteLine("Motion tests passed: 13 exports, both directional bridges and interruptions, ambient round, replies, double click, independent phone and paced sleep. First WPF frame {0} ms; peak {1} MiB.",firstMs,process.PeakWorkingSet64/(1024*1024));
+                    Console.WriteLine("Motion tests passed: 21 exports, grouped previews, chess reactions, both bridges and interruptions, ambient round, replies, double click, independent phone and paced sleep. First WPF frame {0} ms; peak {1} MiB.",firstMs,process.PeakWorkingSet64/(1024*1024));
             }
             finally { pet.Hide(); pet.Cleanup(); panel.ShutdownPanel(); app.Shutdown(); if (Directory.Exists(directory)) Directory.Delete(directory,true); }
         }

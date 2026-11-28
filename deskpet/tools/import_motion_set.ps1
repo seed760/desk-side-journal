@@ -22,6 +22,14 @@ $catalog = [ordered]@{
     thanks = [string]::Concat([char]0x611f,[char]0x8c22)
     idle1to2 = [string]::Concat([char]0x5f85,[char]0x673a,'1',[char]0x5207,'2')
     idle2to1 = [string]::Concat([char]0x5f85,[char]0x673a,'2',[char]0x5207,'1')
+    bubbles = [string]::Concat([char]0x5439,[char]0x6ce1,[char]0x6ce1)
+    flowers = [string]::Concat([char]0x6234,[char]0x82b1,[char]0x82b1)
+    tease = [string]::Concat([char]0x8c03,[char]0x620f)
+    magic = [string]::Concat([char]0x9b54,[char]0x6cd5)
+    wind = [string]::Concat([char]0x8d77,[char]0x98ce,[char]0x4e86)
+    sad = [string]::Concat([char]0x4f24,[char]0x5fc3)
+    dance = [string]::Concat([char]0x8df3,[char]0x821e)
+    chess = [string]::Concat([char]0x4e0b,[char]0x68cb)
 }
 $entryDate = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
 foreach ($id in $Only) { if (!$catalog.Contains($id)) { throw "Unknown action: $id" } }

@@ -70,12 +70,21 @@ namespace ZhihuPet
                 if (prefs.Sleeping) ToggleSleep(); else OpenPage("chat");
             };
             panel.ReplyWaitChanged += RefreshFigureMotion;
+            panel.GameReaction += PlayGameReaction;
+        }
+
+        private void PlayGameReaction(PetAction action)
+        {
+            if (IsVisible && !cleaned && !previewing && StationaryAction == PetAction.Idle2)
+                RequestAction(action);
         }
 
         private PetAction NextAmbient()
         {
             if (ambientBag.Count == 0) {
-                ambientBag.AddRange(new[] { PetAction.Idle1, PetAction.Cookie, PetAction.Book, PetAction.Spin, PetAction.Thanks, PetAction.Phone });
+                ambientBag.AddRange(new[] { PetAction.Idle1, PetAction.Cookie, PetAction.Book, PetAction.Spin,
+                    PetAction.Thanks, PetAction.Phone, PetAction.Bubbles, PetAction.Flowers, PetAction.Tease,
+                    PetAction.Magic, PetAction.Wind, PetAction.Dance });
                 // Put the previous draw last, then exclude it from this round's first draw.
                 if (lastAmbient.HasValue) {
                     ambientBag.Remove(lastAmbient.Value); ambientBag.Add(lastAmbient.Value);
@@ -194,7 +203,10 @@ namespace ZhihuPet
             {
                 CancelGesture();
                 sceneRunning = false; destination = null; previewing = false; StopDecoder(); figure.Source = Art.Figure;
-                if (cleaned) panel.ReplyWaitChanged -= RefreshFigureMotion;
+                if (cleaned) {
+                    panel.ReplyWaitChanged -= RefreshFigureMotion;
+                    panel.GameReaction -= PlayGameReaction;
+                }
                 return;
             }
             var target = StationaryAction;
@@ -243,21 +255,39 @@ namespace ZhihuPet
         private MenuItem MotionPreviewMenu()
         {
             var menu = new MenuItem { Header = "动作预览", FontFamily = Paper.Face };
-            AddPreview(menu, "待机一", PetAction.Idle1);
-            AddPreview(menu, "待机二", PetAction.Idle2);
-            AddPreview(menu, "吃曲奇", PetAction.Cookie);
-            AddPreview(menu, "看书", PetAction.Book);
-            AddPreview(menu, "转圈圈", PetAction.Spin);
-            AddPreview(menu, "拥抱看山", PetAction.Hug);
-            AddPreview(menu, "摸摸头", PetAction.Pat);
-            AddPreview(menu, "感谢", PetAction.Thanks);
-            AddPreview(menu, "玩手机", PetAction.Phone);
-            AddPreview(menu, "思考", PetAction.Think);
-            AddPreview(menu, "睡觉", PetAction.Sleep);
-            menu.Items.Add(new Separator());
-            AddPreview(menu, "待机一 → 待机二", PetAction.Idle1To2);
-            AddPreview(menu, "待机二 → 待机一", PetAction.Idle2To1);
+            var daily = PreviewGroup(menu, "日常");
+            AddPreview(daily, "吃曲奇", PetAction.Cookie);
+            AddPreview(daily, "看书", PetAction.Book);
+            AddPreview(daily, "玩手机", PetAction.Phone);
+            AddPreview(daily, "下棋", PetAction.Chess);
+            AddPreview(daily, "思考", PetAction.Think);
+            AddPreview(daily, "睡觉", PetAction.Sleep);
+            var playful = PreviewGroup(menu, "玩耍");
+            AddPreview(playful, "吹泡泡", PetAction.Bubbles);
+            AddPreview(playful, "戴花花", PetAction.Flowers);
+            AddPreview(playful, "转圈圈", PetAction.Spin);
+            AddPreview(playful, "跳舞", PetAction.Dance);
+            AddPreview(playful, "魔法", PetAction.Magic);
+            AddPreview(playful, "起风了", PetAction.Wind);
+            var moods = PreviewGroup(menu, "互动与心情");
+            AddPreview(moods, "拥抱看山", PetAction.Hug);
+            AddPreview(moods, "摸摸头", PetAction.Pat);
+            AddPreview(moods, "调戏", PetAction.Tease);
+            AddPreview(moods, "感谢", PetAction.Thanks);
+            AddPreview(moods, "伤心", PetAction.Sad);
+            var poses = PreviewGroup(menu, "待机与切换");
+            AddPreview(poses, "待机一", PetAction.Idle1);
+            AddPreview(poses, "待机二", PetAction.Idle2);
+            AddPreview(poses, "待机一 → 待机二", PetAction.Idle1To2);
+            AddPreview(poses, "待机二 → 待机一", PetAction.Idle2To1);
             return menu;
+        }
+
+        private static MenuItem PreviewGroup(MenuItem menu, string title)
+        {
+            var group = new MenuItem { Header = title, FontFamily = Paper.Face };
+            menu.Items.Add(group);
+            return group;
         }
 
         private void AddPreview(MenuItem menu, string name, PetAction action)
