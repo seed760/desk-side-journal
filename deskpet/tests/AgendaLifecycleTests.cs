@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace ZhihuPet
@@ -127,6 +129,43 @@ namespace ZhihuPet
                 "Completing one task clears exactly its slot");
         }
 
+        private static void DestinationBusy(string dir)
+        {
+            var store = new AgendaStore(dir);
+            var due = Start.AddDays(1);
+            var item = store.Add("核对原稿", due, Start).Single();
+            string path = Path.Combine(dir, "agenda.json");
+            byte[] before = File.ReadAllBytes(path);
+            Task<List<AgendaItem>> saving;
+            var fresh = new List<AgendaItem>();
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                saving = Task.Factory.StartNew(() => store.Advance(due, fresh), CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                Check(SpinWait.SpinUntil(() => Directory.GetFiles(dir, "agenda.json.*.tmp").Length > 0 || saving.IsCompleted, 3000),
+                    "Timed out waiting for staged agenda payload");
+                Thread.Sleep(40);
+                Check(!saving.IsCompleted && File.ReadAllBytes(path).SequenceEqual(before),
+                    "Blocked replace keeps the old bytes readable until the holder releases its handle");
+            }
+            var saved = saving.GetAwaiter().GetResult().Single();
+            Check(saved.Id == item.Id && saved.Done && fresh.Single().Id == item.Id &&
+                new AgendaStore(dir).Read().Single().NoticeHours == 0, "Transient sharing conflict commits the complete data and one reminder");
+            byte[] committed = File.ReadAllBytes(path);
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                try { store.Delete(item.Id); throw new Exception("Persistent delete-sharing conflict was ignored"); }
+                catch (IOException ex)
+                {
+                    int code = ex.HResult & 0xffff;
+                    if (code != 32 && code != 33 && code != 1175) throw;
+                }
+                Check(File.ReadAllBytes(path).SequenceEqual(committed), "Persistent conflict leaves the entire committed document unchanged");
+            }
+            Check(!Directory.GetFiles(dir, "*.tmp").Any() && new AgendaStore(dir).Read().Single().Id == item.Id,
+                "Failed replace releases the lock, retires its staged file, and retains a usable original");
+        }
+
         private static void Legacy(string dir)
         {
             Directory.CreateDirectory(dir);
@@ -164,15 +203,27 @@ namespace ZhihuPet
                 "A manually completed task without a deadline stays available");
         }
 
-        public static void Main()
+        public static int Main()
         {
             string root = Path.Combine(Path.GetTempPath(), "ZhihuPet-agenda-life-" + Guid.NewGuid().ToString("N"));
             try
             {
                 Milestones(Path.Combine(root, "milestones")); Changes(Path.Combine(root, "changes")); Legacy(Path.Combine(root, "legacy"));
                 ConcurrentReadAndWrite(Path.Combine(root, "concurrent"));
+                DestinationBusy(Path.Combine(root, "replace"));
                 FinishedEarly(Path.Combine(root, "early"));
-                Console.WriteLine("Agenda lifecycle passed: five milestones, durable replacement, retention, rescheduling, batch atomicity and legacy state.");
+                Console.WriteLine("Agenda lifecycle passed: five milestones, transient and persistent sharing conflicts, retention, rescheduling, batch atomicity and legacy state.");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                for (var cause = ex; cause != null; cause = cause.InnerException)
+                {
+                    Console.Error.WriteLine("{0} HR {1:X8}", cause.GetType().FullName, cause.HResult);
+                    try { Console.Error.WriteLine(cause.Message); } catch (Exception) { }
+                    Console.Error.WriteLine(cause.StackTrace);
+                }
+                return 1;
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
         }

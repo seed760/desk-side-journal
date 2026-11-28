@@ -400,8 +400,7 @@ namespace ZhihuPet
                     stream.Write(data, 0, data.Length);
                     stream.Flush(true);
                 }
-                if (File.Exists(destination)) File.Replace(temp, destination, null);
-                else File.Move(temp, destination);
+                AtomicFile.Publish(temp, destination, (source, target) => File.Replace(source, target, null));
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }

@@ -828,21 +828,6 @@ namespace ZhihuPet
             return error == 1 || error == 5 || error == 19 || error == 50 || error == 1314;
         }
 
-        private static void RenameIntoPlace(string temporary, string statePath)
-        {
-            for (int attempt = 0; ; attempt++)
-            {
-                try { ReplaceOnce(temporary, statePath); return; }
-                catch (IOException ex)
-                {
-                    int code = ex.HResult & 0xffff;
-                    // These failures leave the original and the staged payload at their original paths.
-                    if (attempt >= 8 || (code != 32 && code != 33 && code != 1175)) throw;
-                    Thread.Sleep(30);
-                }
-            }
-        }
-
         private static void ReplaceOnce(string temporary, string statePath)
         {
             try { File.Replace(temporary, statePath, null); return; }
@@ -867,8 +852,7 @@ namespace ZhihuPet
                     output.Write(json, 0, json.Length);
                     output.Flush(true);
                 }
-                if (File.Exists(statePath)) RenameIntoPlace(temporary, statePath);
-                else File.Move(temporary, statePath);
+                AtomicFile.Publish(temporary, statePath, ReplaceOnce);
             }
             finally
             {

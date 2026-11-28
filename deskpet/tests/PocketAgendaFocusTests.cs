@@ -183,7 +183,22 @@ namespace ZhihuPet
             DurationField(window, "秒").Text = seconds;
         }
         [STAThread]
-        public static void Main()
+        public static int Main()
+        {
+            try { Run(); return 0; }
+            catch (Exception ex)
+            {
+                for (var error = ex; error != null; error = error.InnerException)
+                {
+                    Console.Error.WriteLine(error.GetType().FullName + " 0x" + error.HResult.ToString("X"));
+                    Console.Error.WriteLine(error.Message);
+                    Console.Error.WriteLine(error.StackTrace);
+                }
+                return 1;
+            }
+        }
+
+        private static void Run()
         {
             string directory = Path.Combine(Path.GetTempPath(), "ZhihuPet-pocket-tools-" + Guid.NewGuid().ToString("N"));
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
