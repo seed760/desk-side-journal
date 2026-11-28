@@ -126,7 +126,8 @@ namespace ZhihuPet
         {
             StopDecoder();
             player = new MotionPlayer(currentAction, first, last, backwards, speed);
-            motionClock.Interval = TimeSpan.FromMilliseconds(5); motionClock.Start();
+            motionClock.Interval = TimeSpan.FromMilliseconds(5);
+            if (!(pressing && dragged)) motionClock.Start();
         }
         private void StopDecoder()
         {
@@ -170,7 +171,7 @@ namespace ZhihuPet
 
         private void AdvanceMotion()
         {
-            if (player == null) return;
+            if (player == null || (pressing && dragged)) return;
             if (playbackTime.Elapsed >= nextFrameTime)
             {
                 MotionPlayer.Sample sample;

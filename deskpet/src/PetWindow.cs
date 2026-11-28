@@ -9,7 +9,6 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
@@ -22,7 +21,6 @@ namespace ZhihuPet
         readonly DesktopPreferences prefs;
         readonly Grid scene = new Grid();
         readonly Image figure = new Image();
-        readonly RotateTransform tilt = new RotateTransform();
         readonly Border bubble = new Border();
         readonly TextBlock bubbleText = new TextBlock();
         readonly Border dock = new Border();
@@ -32,13 +30,13 @@ namespace ZhihuPet
         bool dismissUntilLeave, menuOpen, bubbleOpensHistory;
         readonly DispatcherTimer bubbleTimer = new DispatcherTimer();
         readonly DispatcherTimer hideDock = new DispatcherTimer();
-        readonly DispatcherTimer movementTimer = new DispatcherTimer();
+        readonly DispatcherTimer shortcutTimer = new DispatcherTimer();
         readonly Random random = new Random();
         DesktopTray tray;
         Window trayRecovery, reminderPopup;
         WeatherWindow weather;
-        Point downScreen, downWindow, lastPoint, velocity;
-        DateTime lastMove, lastAttempt;
+        Point downScreen, downWindow;
+        DateTime lastAttempt;
         bool pressing, dragged, cleaned, exiting;
         static readonly string[] ShortNames = { "聊天", "待办", "专注", "下棋", "天气", "休息", "收起" };
 
@@ -83,8 +81,8 @@ namespace ZhihuPet
                 if (!cleaned)
                 {
                     tray.SetStowed(!IsVisible, Title + "  v" + ReleaseInfo.Version);
-                    if (IsVisible) { CloseTrayRecovery(); movementTimer.Start(); }
-                    else movementTimer.Stop();
+                    if (IsVisible) { CloseTrayRecovery(); shortcutTimer.Start(); }
+                    else shortcutTimer.Stop();
                 }
                 if (!IsVisible) { EndHover(); panel.HideCompacts(); CloseCompactWeather(); }
                 RefreshFigureMotion();
@@ -113,8 +111,8 @@ namespace ZhihuPet
             MouseLeave += delegate { EndHover(); hideDock.Start(); };
             PreviewMouseRightButtonUp += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; OpenMenu(); };
             Deactivated += delegate { if (!IsMouseOver) dock.Visibility = Visibility.Hidden; };
-            movementTimer.Interval = TimeSpan.FromMilliseconds(75);
-            movementTimer.Tick += TickMovement;
+            shortcutTimer.Interval = TimeSpan.FromMilliseconds(75);
+            shortcutTimer.Tick += delegate { if (shortcuts != null) shortcuts.Refresh(); };
             Loaded += delegate
             {
                 ReanchorTools();
@@ -182,15 +180,22 @@ namespace ZhihuPet
             figure.Margin = new Thickness(0, 0, 0, 36);
             figure.VerticalAlignment = VerticalAlignment.Bottom;
             figure.HorizontalAlignment = HorizontalAlignment.Center;
-            figure.RenderTransformOrigin = new Point(.5, .97);
-            figure.RenderTransform = tilt;
             RenderOptions.SetBitmapScalingMode(figure, BitmapScalingMode.HighQuality);
             figure.Cursor = Cursors.Hand;
             AutomationProperties.SetName(figure, "知乎娘，单击聊天，双击摸头，点击看山互动并看小知识，拖动换位置");
             figure.MouseLeftButtonDown += OnDown;
             figure.MouseMove += OnMove;
             figure.MouseLeftButtonUp += OnUp;
-            figure.LostMouseCapture += delegate { pressing = false; };
+            figure.LostMouseCapture += delegate {
+                pressing = false;
+                if (dragged && !cleaned) {
+                    Persist();
+                    if (IsVisible && player != null) {
+                        if (nextFrameTime > TimeSpan.Zero) playbackTime.Start();
+                        motionClock.Start();
+                    }
+                }
+            };
             scene.Children.Add(figure);
             AddKanshanHeart();
 
@@ -374,7 +379,6 @@ namespace ZhihuPet
             previewing = false;
             prefs.Sleeping = !prefs.Sleeping;
             UpdateSpeakingAvailability();
-            velocity = new Point();
             sleepLabel.Text = prefs.Sleeping ? "叫醒" : "休息";
             var sleepButton = (Button)keyLabels['Z'].Tag;
             sleepButton.Tag = sleepLabel.Text;
@@ -389,12 +393,10 @@ namespace ZhihuPet
         {
             DelayKnowledge();
             BeginFigurePress(e.ClickCount);
-            pressing = true; dragged = false; velocity = new Point();
+            pressing = true; dragged = false;
             if (shortcuts != null) shortcuts.SetActive(false);
             downScreen = PointToScreen(e.GetPosition(this));
             downWindow = new Point(Left, Top);
-            lastPoint = downWindow;
-            lastMove = DateTime.UtcNow;
             figure.CaptureMouse();
             e.Handled = true;
         }
@@ -402,18 +404,20 @@ namespace ZhihuPet
         void OnMove(object sender, MouseEventArgs e)
         {
             if (!pressing || e.LeftButton != MouseButtonState.Pressed) return;
-            Point screen = PointToScreen(e.GetPosition(this));
+            e.Handled = MoveWithPointer(PointToScreen(e.GetPosition(this)));
+        }
+
+        bool MoveWithPointer(Point screen)
+        {
             Vector delta = ToLogical(screen - downScreen);
-            if (!dragged && Math.Abs(delta.X) < 5 && Math.Abs(delta.Y) < 5) return;
-            dragged = true;
-            Point current = PlacePet(downWindow + delta);
-            DateTime now = DateTime.UtcNow;
-            double ms = Math.Max((now - lastMove).TotalMilliseconds, 8);
-            velocity = new Point(Math.Max(-26, Math.Min(26, (current.X-lastPoint.X)*40/ms)),
-                Math.Max(-26, Math.Min(26, (current.Y-lastPoint.Y)*40/ms)));
-            lastPoint = current; lastMove = now;
-            tilt.Angle = Math.Max(-7, Math.Min(7, velocity.X / 4));
-            e.Handled = true;
+            if (!dragged) {
+                if (Math.Abs(delta.X) < 5 && Math.Abs(delta.Y) < 5) return false;
+                dragged = true;
+                playbackTime.Stop();
+                motionClock.Stop();
+            }
+            PlacePet(downWindow + delta);
+            return true;
         }
 
         void OnUp(object sender, MouseButtonEventArgs e)
@@ -422,15 +426,6 @@ namespace ZhihuPet
             Point onFigure = e.GetPosition(figure);
             figure.ReleaseMouseCapture();
             pressing = false;
-            tilt.BeginAnimation(RotateTransform.AngleProperty,
-                new DoubleAnimation(tilt.Angle, 0, TimeSpan.FromMilliseconds(160)) { FillBehavior = FillBehavior.Stop });
-            tilt.Angle = 0;
-            if (dragged)
-            {
-                PlacePet(new Point(Left, Top));
-                if ((DateTime.UtcNow - lastMove).TotalMilliseconds > 100) velocity = new Point();
-                Persist();
-            }
             CompleteFigurePress(HitsCurrentKanshan(onFigure, figure.RenderSize), dragged);
             if (!dismissUntilLeave && CanUseShortcuts() && shortcuts != null) shortcuts.SetActive(true);
             e.Handled = true;
@@ -492,21 +487,6 @@ namespace ZhihuPet
             };
         }
 
-
-        void TickMovement(object sender, EventArgs e)
-        {
-            if (shortcuts != null) shortcuts.Refresh();
-            if (pressing || !IsVisible) return;
-            if (Math.Abs(velocity.X) + Math.Abs(velocity.Y) > 1)
-            {
-                Point desired = new Point(Left + velocity.X, Top + velocity.Y);
-                Point position = PlacePet(desired);
-                if (position.X != desired.X) velocity.X = 0;
-                if (position.Y != desired.Y) velocity.Y = 0;
-                velocity.X *= .77; velocity.Y *= .77;
-                if (Math.Abs(velocity.X) + Math.Abs(velocity.Y) <= 1) Persist();
-            }
-        }
 
         internal void OpenPage(string route)
         {
@@ -724,7 +704,7 @@ namespace ZhihuPet
             StopKnowledge();
             if (shortcuts != null) shortcuts.Dispose();
             Persist();
-            movementTimer.Stop(); bubbleTimer.Stop(); hideDock.Stop();
+            shortcutTimer.Stop(); bubbleTimer.Stop(); hideDock.Stop();
             if (weather != null) { weather.Close(); weather = null; }
             tray.Dispose();
         }

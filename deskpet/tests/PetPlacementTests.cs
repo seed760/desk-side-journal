@@ -1,10 +1,13 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 using Point = System.Windows.Point;
 using Rectangle = System.Drawing.Rectangle;
@@ -61,8 +64,56 @@ namespace ZhihuPet
             return new Rect(fromDevice.Transform(new Point(rect.Left, rect.Top)), fromDevice.Transform(new Point(rect.Right, rect.Bottom)));
         }
 
+        private static void Pump(int ms)
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            timer.Tick += delegate { timer.Stop(); frame.Continue = false; };
+            timer.Start(); Dispatcher.PushFrame(frame);
+        }
+
+        private static void DragAndRelease(PetWindow pet, Image figure, Rect work, string data)
+        {
+            pet.Left = work.Left + work.Width / 3; pet.Top = work.Top + work.Height / 3;
+            var origin = new Point(pet.Left, pet.Top);
+            var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            var type = typeof(PetWindow);
+            figure.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+            var anchor = (Point)type.GetField("downScreen", flags).GetValue(pet);
+            var transform = PresentationSource.FromVisual(pet).CompositionTarget.TransformToDevice;
+            var move = type.GetMethod("MoveWithPointer", flags);
+            foreach (int dx in new[] { 25, -20, 48 }) {
+                move.Invoke(pet, new object[] { anchor + transform.Transform(new Vector(dx, 12)) });
+                Near(pet.Left, origin.X + dx, 1.5, "Dragging follows the same horizontal pointer anchor");
+                Near(pet.Top, origin.Y + 12, 1.5, "Dragging follows the same vertical pointer anchor");
+                Check(figure.RenderTransform.Value.IsIdentity, "Reversing drag direction leaves the character upright");
+            }
+            var at = new Point(pet.Left, pet.Top);
+            int held = pet.DisplayedFrame;
+            Pump(220);
+            Check(pet.DisplayedFrame == held, "The held artwork stays on the same frame");
+            figure.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            Pump(500);
+            var preferences = DesktopPreferences.Load(data);
+            Check(pet.Left == at.X && pet.Top == at.Y && preferences.Left == at.X && preferences.Top == at.Y,
+                "Releasing the mouse parks and saves the window without throwing it");
+            Check(pet.DisplayedFrame != held, "The character resumes the animation after being put down");
+        }
+
         [STAThread]
-        internal static void Main()
+        internal static int Main()
+        {
+            try { Run(); return 0; }
+            catch (Exception ex) {
+                for (var error = ex; error != null; error = error.InnerException)
+                    Console.Error.WriteLine(error.GetType().Name + ": " + error.Message);
+                return 1;
+            }
+        }
+
+        private static void Run()
         {
             CheckMonitorSeam();
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -100,6 +151,7 @@ namespace ZhihuPet
                         work.Inflate(1.5, 1.5);
                         Check(work.Contains(new Rect(pocket.Left, pocket.Top, pocket.ActualWidth, pocket.ActualHeight)),
                             "Companion tools remain fully in the work area");
+                        if (size == 1) DragAndRelease(pet, figure, work, data);
                         pet.Hide();
                     }
                     finally { pet.Cleanup(); panel.ShutdownPanel(); }
