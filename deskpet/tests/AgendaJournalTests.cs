@@ -9,6 +9,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace ZhihuPet
@@ -103,6 +104,57 @@ namespace ZhihuPet
             Click(window, "删除：检查稿件"); Click(window, "确认删除"); Check(store.Read().Count == 0, "Single delete confirms");
         }
 
+        private static void CheckDrafts(Window window, string text, DateTime day, string previewName)
+        {
+            Named<TextBox>(window, "待办原文").Text = text;
+            Named<DatePicker>(window, "原消息日期").SelectedDate = day;
+            Click(window, "整理成待办");
+            var selected = Find<CheckBox>(window).Where(c => c.IsVisible &&
+                AutomationProperties.GetName(c).StartsWith("选入：", StringComparison.Ordinal)).ToList();
+            Check(selected.Count == 2 && selected.All(c => c.IsChecked == true),
+                "Both appointments appear as independently selected drafts: " + text);
+            var directory = Environment.GetEnvironmentVariable("ZHIHUDESKPET_AGENDA_MULTI_PREVIEW");
+            if (String.IsNullOrWhiteSpace(directory)) return;
+            var view = (FrameworkElement)window.Content;
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(view.ActualWidth), (int)Math.Ceiling(view.ActualHeight),
+                96, 96, PixelFormats.Pbgra32);
+            var paper = new DrawingVisual();
+            using (var canvas = paper.RenderOpen())
+                canvas.DrawRectangle(Paper.White, null, new Rect(0, 0, bitmap.PixelWidth, bitmap.PixelHeight));
+            bitmap.Render(paper);
+            bitmap.Render(view);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            Directory.CreateDirectory(directory);
+            using (var output = File.Create(Path.Combine(directory, previewName + ".png"))) encoder.Save(output);
+        }
+
+        private static void PairedReminders(Window window, string directory)
+        {
+            var store = new AgendaStore(directory);
+            var previous = new HashSet<string>(store.Read().Select(i => i.Id));
+            var day = new DateTime(2026, 11, 28);
+            CheckDrafts(window, "明天和后天的早上10点提醒我", day, "shared-morning");
+            var visibleText = Find<TextBlock>(window).Where(t => t.IsVisible).Select(t => t.Text).ToList();
+            Check(visibleText.Contains("2026-11-29 10:00") && visibleText.Contains("2026-11-30 10:00"),
+                "Both dates and their common morning time are legible before saving");
+            Click(window, "确认加入待办");
+            var entries = new AgendaStore(directory).Read().Where(i => !previous.Contains(i.Id)).ToList();
+            Check(entries.Count == 2 && entries.Select(i => AgendaStore.Parse(i.DueUtc).LocalDateTime).OrderBy(t => t)
+                .SequenceEqual(new[] { day.AddDays(1).AddHours(10), day.AddDays(2).AddHours(10) }),
+                "Both calendar reminders survive a reload");
+
+            previous.UnionWith(entries.Select(i => i.Id));
+            DateTimeOffset start = DateTimeOffset.Now;
+            CheckDrafts(window, "一分钟和两分钟后分别提醒我一次", start.LocalDateTime.Date, "relative-minutes");
+            DateTimeOffset finish = DateTimeOffset.Now;
+            Click(window, "确认加入待办");
+            var times = new AgendaStore(directory).Read().Where(i => !previous.Contains(i.Id))
+                .Select(i => AgendaStore.Parse(i.DueUtc)).OrderBy(t => t).ToList();
+            Check(times.Count == 2 && times[0] >= start.AddMinutes(1) && times[0] <= finish.AddMinutes(1) &&
+                times[1] - times[0] == TimeSpan.FromMinutes(1), "Both countdowns use the same original timestamp, including seconds");
+        }
+
         [STAThread]
         public static int Main()
         {
@@ -189,7 +241,8 @@ namespace ZhihuPet
                 Click(window, "修改截止：看电脑"); Click(window, "保存时间");
                 Check(new AgendaStore(dir).Read().Single().DueUtc == reminder.DueUtc,
                     "Saving an unchanged deadline chip preserves the relative reminder to the original tick");
-                Console.WriteLine("Agenda journal passed: review, three-minute reminder precision, metadata, folders, drag order, deadline chips, deletion, batch actions and narrow layout.");
+                PairedReminders(window, dir);
+                Console.WriteLine("Agenda journal passed: paired morning and minute reminders from review to disk, three-minute reminder precision, metadata, folders, drag order, deadline chips, deletion, batch actions and narrow layout.");
             }
             finally
             {

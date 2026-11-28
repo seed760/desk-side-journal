@@ -10,6 +10,8 @@ namespace ZhihuPet
 {
     internal sealed class AgendaDraft
     {
+        // Parser-only evidence for one occurrence of a shared action. Never written to the store.
+        internal string ScheduleTime;
         public string Title { get; set; }
         public string Category { get; set; }
         public string Project { get; set; }

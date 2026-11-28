@@ -21,6 +21,7 @@ namespace ZhihuPet
         {
             internal string Key, Project;
             internal readonly List<string> Clauses = new List<string>();
+            internal List<AgendaDraft> Scheduled;
         }
 
         internal static List<AgendaDraft> Extract(string source, DateTimeOffset reference)
@@ -30,6 +31,9 @@ namespace ZhihuPet
             source = Regex.Replace(source, @"^\s*(?:领导|老师|同事|老板|朋友)(?:突然)?(?:发来|发了)(?:一条)?消息[：:\s]+", "");
             var greeting = Address.Match(source);
             if (greeting.Success) source = source.Substring(greeting.Length);
+            string owner = greeting.Groups["person"].Value;
+            var whole = Scheduled(source, reference, owner);
+            if (whole != null) return whole;
             var projectPhrase = ProjectName.Match(source);
             string project = projectPhrase.Success ? Regex.Replace(projectPhrase.Value, @"^(?:你那个|咱们的|我们的|这个|那个|关于|负责的)", "") : null;
             Group current = null;
@@ -38,12 +42,21 @@ namespace ZhihuPet
             {
                 string clause = part.Value.Trim();
                 if (clause.Length == 0) continue;
+                var scheduled = Scheduled(clause, reference, owner);
+                if (scheduled != null)
+                {
+                    groups.Add(new Group { Scheduled = scheduled });
+                    current = null;
+                    pendingHeading = false;
+                    continue;
+                }
                 var signal = Topic.Match(clause);
                 string key = signal.Groups["slides"].Success ? "slides" : signal.Groups["bug"].Success ? "bug" : signal.Groups["art"].Success ? "art" : null;
                 if (key == null && project != null && clause.EndsWith(project, StringComparison.Ordinal) && clause.Length <= project.Length + 5)
                 { pendingHeading = true; continue; }
                 DateTimeOffset elapsed; string action;
-                bool timedAction = AgendaDates.ElapsedReminder(clause, reference, out elapsed, out action) && action.Length > 0;
+                bool timedAction = (AgendaDates.ElapsedReminder(clause, reference, out elapsed, out action) && action.Length > 0) ||
+                    (AgendaDates.MentionsTime(clause) && Regex.IsMatch(clause, @"提醒(?:一下我|我)?\s*[^\s]"));
                 bool continuation = !timedAction && (FollowUp.IsMatch(clause) || (AgendaDates.MentionsTime(clause) && !Objective.IsMatch(clause) && !signal.Success));
                 if (key != null)
                 {
@@ -62,7 +75,21 @@ namespace ZhihuPet
                 current.Clauses.Add(clause);
             }
             if (groups.Count == 0) groups.Add(new Group { Clauses = { raw.Trim() } });
-            return groups.Select(g => Make(g, reference, greeting.Groups["person"].Value)).ToList();
+            return groups.SelectMany(g => g.Scheduled ?? new List<AgendaDraft> { Make(g, reference, owner) }).ToList();
+        }
+
+        private static List<AgendaDraft> Scheduled(string source, DateTimeOffset reference, string owner)
+        {
+            string action;
+            var times = AgendaDates.SharedTimes(source, reference, out action);
+            if (times == null) return null;
+            return times.Select(time => {
+                var draft = Make(new Group { Clauses = { action } }, reference, owner);
+                draft.Notes = source;
+                draft.Due = time.Value;
+                draft.ScheduleTime = time.Key;
+                return draft;
+            }).ToList();
         }
 
         private static bool IsNewSentence(Match part, string text)

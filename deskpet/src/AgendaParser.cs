@@ -25,6 +25,8 @@ namespace ZhihuPet
             "\"people\":\"各人及其角色\",\"location\":\"原文中的地点或空串\",\"notes\":\"协作条件、限制和交付顺序\",\"anchor\":\"明确指向本项工作的简短原文\"," +
             "\"day\":\"本条任务截止日的原文片段\",\"time\":\"本条任务截止时刻的原文片段\"}]}。" +
             "day/time 必须是原文中的连续短引文，例如 明天、下星期一、11/26、下午三点、下班前、三分钟后；经过时长放 time，保留原话。" +
+            "同一件事指定了多个提醒时间，每个时间都单独输出一条，可以重用相同的 title 和 anchor。" +
+            "如「明天和后天的早上10点提醒我」两条分别引用明天、后天，共用早上10点。「一分钟和两分钟后提醒我」两条 time 分别引用一分钟、两分钟后，均从原消息时刻起算。" +
             "没有明确期限的任务把 day 和 time 留空。只给日期时采用当日 00:00；下班前默认 18:00。" +
             "紧跟某项交付的日期仅属于该项，不从邻项移借。人物、地点、项目缺少依据时留空。";
         private sealed class Parsed { public Proposed[] tasks { get; set; } }
@@ -57,9 +59,11 @@ namespace ZhihuPet
                 throw new ArgumentException("请输入 1 至 3000 字的原消息。");
             string source = text.Trim();
             string notice = "已在本机整理，可核对后加入。";
+            var local = AgendaLocalParser.Extract(source, reference);
             DateTimeOffset elapsed; string action;
             // A direct countdown needs no model call. Keep compound assignments on the normal extraction path.
-            bool direct = AgendaDates.ElapsedReminder(source, reference, out elapsed, out action) && action.Length > 0 &&
+            bool direct = AgendaDates.ElapsedReminder(source, reference, out elapsed, out action) && local.Count == 1 &&
+                local[0].ScheduleTime == null && action.Length > 0 &&
                 action.Length <= 60 && action.IndexOfAny(new[] {'，',',','。','；',';','\r','\n','、','！','？'}) < 0 &&
                 !System.Text.RegularExpressions.Regex.IsMatch(action, "然后|还有|并且|再提醒|(?:分钟|小时|天)后");
             if (direct)
@@ -82,20 +86,20 @@ namespace ZhihuPet
                         CultureInfo.GetCultureInfo("zh-CN")), source = source });
                     string raw = await request(Prompt, input, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    var parsed = Decode(raw, source, reference);
+                    var parsed = Decode(raw, source, reference, local);
                     return new AgendaParseResult { Items = parsed, Notice = "模型已整理，可核对后加入。" };
                 }
                 catch (Exception e)
                 {
-                    if (!(e is InvalidOperationException || e is InvalidDataException || e is TimeoutException || e is ArgumentException)) throw;
+                    if (!(e is InvalidOperationException || e is InvalidDataException || e is TimeoutException ||
+                        e is ArgumentException || e is FormatException)) throw;
                     notice = "模型暂未给出可用结果，已改用本机整理。";
                 }
             }
             token.ThrowIfCancellationRequested();
-            var items = AgendaLocalParser.Extract(source, reference);
-            if (items.Any(i => i.Notes.Length > 2000 || i.People.Length > 240))
+            if (local.Any(i => i.Notes.Length > 2000 || i.People.Length > 240))
                 throw new ArgumentException("这段消息中的单个事项过长，请分成两段整理。");
-            return new AgendaParseResult { Items = items, Notice = notice };
+            return new AgendaParseResult { Items = local, Notice = notice };
         }
 
         private static string Field(string value, int limit)
@@ -106,7 +110,7 @@ namespace ZhihuPet
             return value;
         }
 
-        private static List<AgendaDraft> Decode(string raw, string source, DateTimeOffset reference)
+        private static List<AgendaDraft> Decode(string raw, string source, DateTimeOffset reference, List<AgendaDraft> local)
         {
             string body = (raw ?? "").Trim();
             if (body.StartsWith("\u0060\u0060\u0060", StringComparison.Ordinal) && body.EndsWith("\u0060\u0060\u0060", StringComparison.Ordinal))
@@ -119,33 +123,50 @@ namespace ZhihuPet
             if (result == null || result.tasks == null || result.tasks.Length < 1 || result.tasks.Length > 24)
                 throw new InvalidDataException("无效待办数量。");
             var drafts = new List<AgendaDraft>();
-            var local = AgendaLocalParser.Extract(source, reference);
+            var ordinary = local.Where(i => i.ScheduleTime == null).ToList();
             var covered = new HashSet<AgendaDraft>();
             foreach (var task in result.tasks)
             {
                 if (task == null || String.IsNullOrWhiteSpace(task.title)) throw new InvalidDataException("缺少待办名称。");
                 string date = Field(task.day, 48), clock = Field(task.time, 48);
                 string anchor = Field(task.anchor, 100);
-                if (anchor.Length == 0 || !source.Contains(anchor) || !source.Contains(date) || !source.Contains(clock))
+                if (anchor.Length == 0 || !source.Contains(anchor))
                     throw new InvalidDataException("缺少对应的原文。");
                 string expression = date + " " + clock;
                 var due = AgendaDates.Read(expression, reference);
-                if (expression.Trim().Length > 0 && !due.HasValue) throw new InvalidDataException("时间无法核实。");
-                var basis = AgendaLocalParser.FindEvidence(task.title, anchor, local);
+                // A shared trailing 后 can be either quoted once or repeated by the model. Only accept
+                // the expanded spelling for an occurrence independently supported by this clause.
+                var slot = local.FirstOrDefault(i => i.ScheduleTime != null && i.Notes.Contains(anchor) &&
+                    i.ScheduleTime.Contains(date) && i.ScheduleTime.Contains(clock) &&
+                    (i.Due == due || (date.Length == 0 && clock.Length > 0 && i.ScheduleTime == clock + "后")));
+                if (slot != null)
+                {
+                    if (covered.Contains(slot)) throw new InvalidDataException("模型重复了同一次提醒。");
+                    due = slot.Due;
+                }
+                else if (!source.Contains(date) || !source.Contains(clock) || (expression.Trim().Length > 0 && !due.HasValue) ||
+                    (ordinary.Count == 0 && local.Count > 0))
+                    throw new InvalidDataException("时间无法核实。");
+                var basis = slot ?? AgendaLocalParser.FindEvidence(task.title, anchor, ordinary);
                 string notes = Field(task.notes, 2000);
                 DateTimeOffset relativeDue; string actionText;
                 // A quote such as “三分钟后” can start at the end of a meeting, not at message time.
-                if (AgendaDates.ElapsedReminder(expression, reference, out relativeDue, out actionText)) due = null;
+                if (slot == null && AgendaDates.ElapsedReminder(expression, reference, out relativeDue, out actionText)) due = null;
                 if (basis != null)
                 {
                     covered.Add(basis);
-                    if (AgendaDates.ElapsedReminder(basis.Notes.Length == 0 ? basis.Title : basis.Notes,
-                        reference, out relativeDue, out actionText)) due = relativeDue;
-                    if (AgendaLocalParser.IsDeliverable(basis.Title))
-                    {
-                        string passage = basis.Notes.Length == 0 ? basis.Title : basis.Notes;
-                        if (!passage.Contains(anchor)) throw new InvalidDataException("任务与原文不对应。");
+                    string passage = basis.Notes.Length == 0 ? basis.Title : basis.Notes;
+                    bool ownQuote = passage.Contains(date) && passage.Contains(clock);
+                    if (slot == null && AgendaDates.ElapsedReminder(passage, reference, out relativeDue, out actionText)) due = relativeDue;
+                    // Reinstate a missing or borrowed timestamp only when one proposed task owns the
+                    // passage and there is a single calendar deadline to restore.
+                    if (slot == null && basis.Due.HasValue && AgendaDates.HasSingleCalendarDeadline(passage) &&
+                        result.tasks.Count(t => t != null && !String.IsNullOrWhiteSpace(t.anchor) && passage.Contains(t.anchor.Trim())) == 1)
                         due = basis.Due;
+                    if (slot == null && AgendaLocalParser.IsDeliverable(basis.Title))
+                    {
+                        if (!passage.Contains(anchor)) throw new InvalidDataException("任务与原文不对应。");
+                        if (!ownQuote || !due.HasValue) due = basis.Due;
                         // The short summary is editable; keep delegated roles, prohibitions and review order
                         // attached to this deliverable even if the model omits them from its summary.
                         if (notes.Length == 0) notes = passage;
@@ -160,7 +181,7 @@ namespace ZhihuPet
             foreach (var item in local.Where(i => !covered.Contains(i)))
             {
                 DateTimeOffset due; string action;
-                if (AgendaLocalParser.IsDeliverable(item.Title) ||
+                if (item.Due.HasValue || AgendaLocalParser.IsDeliverable(item.Title) ||
                     AgendaDates.ElapsedReminder(item.Notes, reference, out due, out action))
                     throw new InvalidDataException("模型遗漏消息中的独立交付事项。");
             }

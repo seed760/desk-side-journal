@@ -33,6 +33,69 @@ namespace ZhihuPet
         private static object Proposed(string title, string anchor, string day, string clock, string people, string project, string notes)
         { return new { title = title, category = "工作", project = project, people = people, location = "", notes = notes, anchor = anchor, day = day, time = clock }; }
 
+        private static async Task SharedSchedules()
+        {
+            var stamp = new DateTimeOffset(2026, 11, 28, 23, 59, 21, TimeSpan.FromHours(8)).AddTicks(1234);
+            const string days = "明天和后天的早上10点提醒我", elapsed = "一分钟和两分钟后分别提醒我一次";
+            var day1 = new DateTimeOffset(2026, 11, 29, 10, 0, 0, stamp.Offset);
+            var json = new JavaScriptSerializer();
+            foreach (bool relative in new[] { false, true })
+            {
+                string source = relative ? elapsed : days;
+                DateTimeOffset first = relative ? stamp.AddMinutes(1) : day1;
+                DateTimeOffset second = relative ? stamp.AddMinutes(2) : day1.AddDays(1);
+                object a = Proposed("定时提醒", "提醒我", relative ? "" : "明天", relative ? "一分钟" : "早上10点", "", "", "");
+                object b = Proposed("定时提醒", "提醒我", relative ? "" : "后天", relative ? "两分钟后" : "早上10点", "", "", "");
+                foreach (string mode in new[] { "offline", "complete", "omitted", "duplicate", "invalid", "timeout" })
+                {
+                    int calls = 0;
+                    Func<string,string,CancellationToken,Task<string>> model = (system,input,ct) => {
+                        calls++;
+                        if (mode == "timeout") throw new TimeoutException();
+                        if (mode == "invalid") return Task.FromResult("这不是 JSON");
+                        return Task.FromResult(json.Serialize(new { tasks = mode == "complete" ? new[] { a, b } :
+                            mode == "duplicate" ? new[] { a, a } : new[] { a } }));
+                    };
+                    var parsed = await AgendaParser.ExtractAsync(source, stamp, CancellationToken.None, mode == "offline" ? null : model);
+                    Check(parsed.Items.Select(i => i.Due).SequenceEqual(new DateTimeOffset?[] { first, second }) &&
+                        calls == (mode == "offline" ? 0 : 1) && parsed.Notice.Contains(mode == "complete" ? "模型已整理" :
+                            mode == "offline" ? "本机" : "改用本机"), "Lost, duplicate or unverified times: " + source + "/" + mode);
+                }
+            }
+            var numbers = await AgendaParser.ParseAsync(null, "提醒我1分钟、2分钟和5分钟后喝水", stamp, CancellationToken.None);
+            Check(numbers.Items.All(i => i.Title == "喝水") && numbers.Items.Select(i => i.Due).SequenceEqual(
+                new DateTimeOffset?[] { stamp.AddMinutes(1), stamp.AddMinutes(2), stamp.AddMinutes(5) }), "Shared action and Arabic durations");
+            var prefixed = await AgendaParser.ParseAsync(null, "提醒我明天和后天早上10点喝水", stamp, CancellationToken.None);
+            Check(prefixed.Items.Count == 2 && prefixed.Items.All(i => i.Title == "喝水") && prefixed.Items.Last().Due == day1.AddDays(1),
+                "Leading reminder verb keeps the following shared action");
+            var clocks = await AgendaParser.ParseAsync(null, "明天上午九点和下午三点提醒我吃药", stamp, CancellationToken.None);
+            Check(clocks.Items.All(i => i.Title == "吃药") && clocks.Items.Select(i => i.Due).SequenceEqual(
+                new DateTimeOffset?[] { day1.AddHours(-1), day1.AddHours(5) }), "Two clocks share a day but keep their periods");
+            var mixed = await AgendaParser.ParseAsync(null, "明天和后天的早上10点提醒我喝水；五分钟后取快递", stamp, CancellationToken.None);
+            Check(mixed.Items.Count == 3 && mixed.Items[0].Title == "喝水" && mixed.Items[1].Due == day1.AddDays(1) &&
+                mixed.Items[2].Title == "取快递" && mixed.Items[2].Due == stamp.AddMinutes(5), "A neighbouring action stays independent");
+            var separate = await AgendaParser.ParseAsync(null, "明天上午十点交报告，后天下午三点开会", stamp, CancellationToken.None);
+            Check(separate.Items.Count == 2 && separate.Items[0].Title.Contains("交报告") && separate.Items[0].Due == day1 &&
+                separate.Items[1].Title.Contains("开会") && separate.Items[1].Due == day1.AddDays(1).AddHours(5),
+                "Separate actions retain their own dates and clocks");
+            foreach (bool swapped in new[] { true, false })
+            {
+                var wrongTimes = json.Serialize(new { tasks = new[] {
+                    Proposed("提交月报", "交报告", swapped ? "后天" : "", swapped ? "下午三点" : "", "", "", ""),
+                    Proposed("部门例会", "开会", swapped ? "明天" : "后天", swapped ? "上午十点" : "下午三点", "", "", "") } });
+                var corrected = await AgendaParser.ExtractAsync("明天上午十点交报告，后天下午三点开会", stamp,
+                    CancellationToken.None, (sys, input, ct) => Task.FromResult(wrongTimes));
+                Check(corrected.Items.Single(i => i.Title == "提交月报").Due == day1 &&
+                    corrected.Items.Single(i => i.Title == "部门例会").Due == day1.AddDays(1).AddHours(5),
+                    swapped ? "Swapped timestamps return to their own clauses" : "An omitted timestamp is restored without losing the model titles");
+            }
+            var stages = json.Serialize(new { tasks = new[] {
+                Proposed("交付 PPT", "交付PPT", "明天", "下午三点", "", "", "") } });
+            var reviewed = await AgendaParser.ExtractAsync("明天上午九点开始整理下午三点交付PPT", stamp,
+                CancellationToken.None, (sys, input, ct) => Task.FromResult(stages));
+            Check(reviewed.Items.Single().Due == day1.AddHours(5), "A deadline quoted from two clocks in one passage wins over its start time");
+        }
+
         private static async Task Model()
         {
             var serializer = new JavaScriptSerializer();
@@ -113,7 +176,8 @@ namespace ZhihuPet
             Check(!AgendaDates.Read("2月30日 99:99", Wednesday).HasValue, "Invalid calendar date");
             Check(AgendaDates.Read("下周一", Wednesday.AddDays(5)).Value.Day == 7, "Next Monday from a Monday is seven days ahead");
             Model().GetAwaiter().GetResult();
-            Console.WriteLine("Agenda parsing passed: forwarded assignments, private model request, local fallback, deadlines, handoffs and cancellation.");
+            SharedSchedules().GetAwaiter().GetResult();
+            Console.WriteLine("Agenda parsing passed: shared days, clocks and countdowns, model coverage, local fallback, deadlines, handoffs and cancellation.");
         }
     }
 }
