@@ -70,7 +70,7 @@ namespace ZhihuPet
                 Check(hit == leaf.Tab, "All five exposed labels are independently clickable.");
             }
             var drift = (TranslateTransform)((DrawingBrush)((Grid)root).Background).Transform;
-            Check(DeskPanel.GridTravelTime.TotalSeconds >= 5 && DeskPanel.GridTravelTime.TotalSeconds <= 8,
+            Check(NotebookArt.GridTravelTime.TotalSeconds >= 5 && NotebookArt.GridTravelTime.TotalSeconds <= 8,
                 "The grid advances one tile in five to eight seconds.");
             panel.Navigate("agenda"); panel.UpdateLayout();
             if (SystemParameters.ClientAreaAnimation)

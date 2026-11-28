@@ -224,7 +224,7 @@ namespace ZhihuPet
             var actions = new WrapPanel { Margin = new Thickness(0,6,0,0) };
             if (ZhihuOfficialClient.IsPostUrl(node.Url))
                 AddAction(actions, "打开原帖 ↗", delegate {
-                    if (node.Binding != service.Zhihu.ReadingScope) { Reload(null); return; }
+                    if (node.Binding != null && node.Binding != service.Zhihu.ReadingScope) { Reload(null); return; }
                     openPost(node.Url);
                 });
             AddAction(actions, node.Pinned ? "取消固定" : "固定", delegate {

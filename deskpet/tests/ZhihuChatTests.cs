@@ -14,6 +14,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Web.WebView2.Core;
 
 namespace ZhihuPet
 {
@@ -119,6 +120,114 @@ namespace ZhihuPet
                 panel.OpenMiniChat(new Rect(0, 0, 800, 600), new Rect(32, 240, 170, 230));
                 mini.UpdateLayout();
                 Check(Buttons(mini).Any(b => AutomationProperties.GetName(b) == "打开知乎原帖：阅读方法 2"), "Mini chat has official source");
+            }
+            finally { panel.ShutdownPanel(); }
+        }
+
+        static void WaitFor(Func<bool> ready, string why)
+        {
+            var elapsed = Stopwatch.StartNew();
+            while (!ready() && elapsed.Elapsed < TimeSpan.FromSeconds(22))
+            {
+                Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate {}));
+                Thread.Sleep(15);
+            }
+            Check(ready(), why);
+        }
+
+        static void Together(string directory, TcpListener server, Application app)
+        {
+            var pet = new CompanionService("共读伙伴",directory);
+            pet.SaveProfile(null, "local", "http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port, "local", "", true);
+            const string link = "https://www.zhihu.com/question/85/answer/73", title = "树叶为什么会变黄？";
+            const string passage = "叶绿素分解后，黄色的类胡萝卜素就显露出来了。";
+            var post = new ZhihuPost { Title = title, Url = link, Summary = passage };
+            try { CoreWebView2Environment.GetAvailableBrowserVersionString(); }
+            catch (WebView2RuntimeNotFoundException) { Console.WriteLine("No Edge runtime for co-reading UI."); return; }
+            var panel = new DeskPanel(pet) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
+            try
+            {
+                panel.Show(); panel.Navigate("chat"); panel.UpdateLayout();
+                var editorField = typeof(DeskPanel).GetField("composer", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic);
+                ((TextBox)editorField.GetValue(panel)).Text = "先留着的草稿";
+                panel.OpenZhihuBrowser(link + "?utm_source=test");
+                var browser = app.Windows.OfType<ZhihuBrowserWindow>().Single();
+                string loaded = null;
+                browser.BrowserReady += core => {
+                    core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+                    core.WebResourceRequested += delegate(object s, CoreWebView2WebResourceRequestedEventArgs e) {
+                        var path = new Uri(e.Request.Uri).AbsolutePath;
+                        string html = path.StartsWith("/p/") ? "<article><h1>一片叶子的故事</h1><div class=Post-RichText>文章正文里的透明叶脉。</div></article>" :
+                            path.StartsWith("/pin/") ? "<main><div class=PinItem><div class=RichText>在桌边发现了叶子形状的影子。</div></div></main>" :
+                            path.StartsWith("/zvideo/") ? "<main><h1>拍下落叶</h1><div class=ZVideo-description>视频简介里有拍摄时间。</div></main>" :
+                            "<h1 class='QuestionHeader-title'>" + title + "</h1>" +
+                            "<div class='AnswerItem' data-answer-id='74'><div class=RichText>错误邻项</div></div>" +
+                            "<div class='AnswerItem' data-answer-id='73'><div class=RichContent-inner>" + passage + "</div></div>";
+                        e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html)),
+                            200, "OK", "Content-Type: text/html; charset=utf-8");
+                    };
+                    core.NavigationCompleted += delegate { loaded = core.Source; };
+                };
+                WaitFor(() => loaded == link + "?utm_source=test","Co-reading WebView did not load the answer fixture");
+                panel.WindowState = WindowState.Minimized;
+                browser.UpdateLayout();
+                var discuss = Buttons(browser).Single(b => AutomationProperties.GetName(b) == "和知乎娘聊聊这篇帖子");
+                Check(discuss.IsEnabled, "An answer permalink should be discussable");
+                var model = Answer(server, "原来黄色早就藏在叶子里了。");
+                browser.Dispatcher.BeginInvoke(new Action(delegate {
+                    discuss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    discuss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }));
+                WaitFor(() => model.IsCompleted && !panel.WaitingForReply && pet.History.Count == 2,"One round from the clicked web post");
+                var source = model.GetAwaiter().GetResult();
+                Check(source.Contains(passage) && !source.Contains("错误邻项") && !source.Contains("utm_source") &&
+                    !source.Contains("先留着的草稿"), "Send only the displayed answer and preserve the editor draft");
+                Check(panel.IsVisible && panel.WindowState == WindowState.Normal &&
+                    ((TextBox)editorField.GetValue(panel)).Text == "先留着的草稿" &&
+                    Buttons(panel).Any(b => AutomationProperties.GetName(b) == "打开知乎原帖：" + title), "Discussion opens the journal with an original link");
+                var reopened = new CompanionService("共读伙伴", directory);
+                var note = reopened.GetMemoryNodes(reopened.ActivePersona.Id).Single(n => n.Kind == MemoryKind.Reading);
+                Check(reopened.Transcript.First().Content.Contains(title) && reopened.Transcript.Last().Content.Contains("黄色") &&
+                    note.Url == link && note.Text.Contains(title), "Discussion history and its reading star survive restart without an official account");
+                model = Answer(server, "里面原本就有黄色的色素。");
+                pet.SendAsync("刚才那篇里面还提到了什么色素？", CancellationToken.None).GetAwaiter().GetResult();
+                Check(model.GetAwaiter().GetResult().Contains(passage),"The next turn retains the original article context");
+                model = Answer(server, "再聊一次。");
+                pet.SendTurnAsync("再看看这篇", CancellationToken.None, DateTime.UtcNow, null, post).GetAwaiter().GetResult();
+                model.GetAwaiter().GetResult();
+                Check(pet.GetMemoryNodes(pet.ActivePersona.Id).Count(n => n.Kind == MemoryKind.Reading) == 1,
+                    "Revisiting the same post adds one turn without duplicating its star");
+                var scoped = new ZhihuAccountService(Path.Combine(directory,"scoped"),new ZhihuOfficialClient((u,k,ct) =>
+                    Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+                scoped.ConnectAsync("one-account", CancellationToken.None).GetAwaiter().GetResult();
+                var other = new CompanionService("共读伙伴",Path.Combine(directory,"scoped"),scoped);
+                other.SaveProfile(null,"local","http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port, "local", "", true);
+                model = Answer(server, "在这个账号下一起聊过的内容。");
+                other.SendTurnAsync("一起看看", CancellationToken.None, DateTime.UtcNow, null, post).GetAwaiter().GetResult();
+                model.GetAwaiter().GetResult();
+                model = Answer(server, "不会写入", scoped.Disconnect);
+                try { other.SendTurnAsync("聊这个", CancellationToken.None, DateTime.UtcNow, null, post).GetAwaiter().GetResult();
+                    throw new Exception("Account change should cancel the discussion"); }
+                catch (OperationCanceledException) { }
+                model.GetAwaiter().GetResult();
+                Check(other.History.Count == 2 && other.Transcript.Count == 0 && !other.GetMemoryNodes(other.ActivePersona.Id).Any(n => n.Kind == MemoryKind.Reading),
+                    "A cancelled discussion writes nothing and a disconnected account's prior discussion stays out of the current journal");
+                foreach (var sample in new[] {
+                    new[] { "https://www.zhihu.com/pin/75", "在桌边发现了叶子形状的影子" },
+                    new[] { "https://zhuanlan.zhihu.com/p/76", "文章正文里的透明叶脉" },
+                    new[] { "https://www.zhihu.com/zvideo/77", "视频简介里有拍摄时间" },
+                    new[] { "https://www.zhihu.com/question/85", "这个问题的标题是：" + title } })
+                {
+                    string url = sample[0];
+                    browser.Navigate(url); WaitFor(() => loaded == url, "Load " + url);
+                    int before = pet.History.Count;
+                    model = Answer(server, "这次看到的也记下来了。");
+                    browser.Dispatcher.BeginInvoke(new Action(delegate { discuss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }));
+                    WaitFor(() => model.IsCompleted && !panel.WaitingForReply && pet.History.Count == before + 2, "Discuss " + url);
+                    Check(model.GetAwaiter().GetResult().Contains(sample[1]) && pet.History.Last().Sources.Single().Url == url,
+                        "Keep the source and text of " + url);
+                }
             }
             finally { panel.ShutdownPanel(); }
         }
@@ -234,12 +343,16 @@ namespace ZhihuPet
                 catch (OperationCanceledException) { }
                 reply.GetAwaiter().GetResult();
                 Check(pet.History.Count == savedCount, "Account switch during ranking discards stale result");
-                Console.WriteLine("Zhihu chat passed: verified search, browse, ranking, no-key fallback, stale requests and original links in both windows.");
+                Together(Path.Combine(data,"together"),server,app);
+                Console.WriteLine("Zhihu chat passed: search, rankings, original links, and one-click co-reading with persisted conversation, source, memory and cancellation.");
             }
             finally
             {
                 server.Stop(); app.Shutdown();
-                if (Directory.Exists(data)) Directory.Delete(data, true);
+                for (int i = 0; Directory.Exists(data) && i < 50; i++)
+                    try { Directory.Delete(data,true); }
+                    catch (IOException) { Thread.Sleep(100); }
+                    catch (UnauthorizedAccessException) { Thread.Sleep(100); }
             }
         }
     }

@@ -10,8 +10,10 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 
 namespace ZhihuPet
 {
@@ -43,6 +45,64 @@ namespace ZhihuPet
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
 
+        private static void CheckLayout(ZhihuBrowserWindow window, CoreWebView2 core)
+        {
+            var root = (Grid)window.Content;
+            var grid = ((DrawingBrush)root.Background).Transform as TranslateTransform;
+            Check(grid != null && grid.HasAnimatedProperties == SystemParameters.ClientAreaAnimation, "Use the journal's moving grid and reduced motion preference.");
+            var talk = Buttons(root).Single(b => AutomationProperties.GetName(b) == "和知乎娘聊聊这篇帖子");
+            Check(!talk.IsEnabled && !Buttons(root).Any(b => Equals(b.Content, "在浏览器打开")), "The feed requires opening a post before discussing it.");
+            var page = (WebView2)((Border)((Grid)root.Children[0]).Children[1]).Child;
+            window.Width = Math.Min(window.Width,448); window.Height = Math.Min(window.Height,420); window.UpdateLayout();
+            Until(() => page.ZoomFactor < .5);
+            var measure = core.ExecuteScriptAsync("document.documentElement.scrollWidth - document.documentElement.clientWidth");
+            Until(() => measure.IsCompleted);
+            Check(Int32.Parse(measure.GetAwaiter().GetResult()) <= 1, "The fixed-width desktop feed fits the narrow viewport.");
+            var lastNav = Buttons(root).Single(b => Equals(b.Content, "刷新"));
+            Check(talk.TranslatePoint(new Point(),root).Y >= lastNav.TranslatePoint(new Point(0,lastNav.ActualHeight),root).Y &&
+                Buttons(root).All(b => b.TranslatePoint(new Point(b.ActualWidth,0),root).X <= root.ActualWidth + 1),
+                "Narrow browser wraps its actions and exposes every button.");
+            window.Width = Math.Min(980,SystemParameters.WorkArea.Width - 20); window.UpdateLayout();
+            var expectedZoom = Math.Min(1,page.ActualWidth / 1066);
+            Until(() => page.ZoomFactor >= expectedZoom - .01);
+            Check(root.ActualWidth < 560 || talk.TranslatePoint(new Point(),root).Y == lastNav.TranslatePoint(new Point(),root).Y,
+                "Wide window puts discussion and navigation in one row.");
+            window.WindowState = WindowState.Minimized;
+            Check(!grid.HasAnimatedProperties, "Grid suspends on minimize.");
+            window.WindowState = WindowState.Normal;
+        }
+
+        private static void CheckReflowingPage(ZhihuBrowserWindow window, CoreWebView2 core)
+        {
+            var page = (WebView2)((Border)((Grid)((Grid)window.Content).Children[0]).Children[1]).Child;
+            window.Width = 460; window.Height = 390; window.UpdateLayout();
+            var elapsed = Stopwatch.StartNew();
+            Until(() => elapsed.ElapsedMilliseconds >= 400);
+            var ready = core.ExecuteScriptAsync("document.documentElement.scrollWidth - document.documentElement.clientWidth");
+            Until(() => ready.IsCompleted);
+            Check(ready.Result == "0" && Math.Abs(page.ZoomFactor - 1) < .01,
+                "A responsive page preserves normal type at the same narrow size.");
+            string preview = Environment.GetEnvironmentVariable("ZHIHU_BROWSER_LAYOUT_PREVIEW");
+            if (String.IsNullOrWhiteSpace(preview)) return;
+            var shell = (FrameworkElement)window.Content;
+            var capture = new RenderTargetBitmap((int)Math.Ceiling(shell.ActualWidth),
+                (int)Math.Ceiling(shell.ActualHeight),96,96,PixelFormats.Pbgra32);
+            capture.Render(shell);
+            // The native WebView has its own compositor; layer its capture at the actual WPF content bounds.
+            using (var stream = new MemoryStream())
+            {
+                var shot = core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,stream);
+                Until(() => shot.IsCompleted); shot.GetAwaiter().GetResult(); stream.Position = 0;
+                var web = BitmapFrame.Create(stream,BitmapCreateOptions.None,BitmapCacheOption.OnLoad);
+                var overlay = new DrawingVisual();
+                using (var dc = overlay.RenderOpen())
+                    dc.DrawImage(web,new Rect(page.TranslatePoint(new Point(),shell),page.RenderSize));
+                capture.Render(overlay);
+            }
+            var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(capture));
+            using (var file = File.Create(preview)) png.Save(file);
+        }
+
         private static void LetterLinks(string data, Application app)
         {
             var account = new ZhihuAccountService(data,new ZhihuOfficialClient((uri,key,ct) =>
@@ -56,7 +116,7 @@ namespace ZhihuPet
             string source = "打开知乎原帖：" + post.Title;
             try
             {
-                panel.Show(); panel.Navigate("chat"); Click(panel,source);
+                panel.Show(); panel.Navigate("chat"); Click(panel,"一起看知乎");
                 var browser = app.Windows.OfType<ZhihuBrowserWindow>().Single();
                 browser.Opacity = 0; browser.ShowInTaskbar = false;
                 int postVisits = 0;
@@ -74,7 +134,14 @@ namespace ZhihuPet
                         if (lastPage == post.Url) postVisits++;
                     };
                 };
-                Until(() => lastPage == post.Url);
+                Until(() => lastPage == ZhihuBrowserWindow.HomeUrl);
+                Click(panel, source); Until(() => lastPage == post.Url);
+                var discuss = Buttons(browser).Single(b => AutomationProperties.GetName(b) == "和知乎娘聊聊这篇帖子");
+                Check(discuss.IsEnabled, "Discussion is available on a loaded article.");
+                browser.WindowState = WindowState.Minimized;
+                Click(panel, "一起看知乎");
+                Check(lastPage == post.Url && postVisits == 1 && browser.WindowState == WindowState.Normal,
+                    "Together resumes the article and restores the existing window.");
                 browser.Navigate(ZhihuBrowserWindow.HomeUrl); Until(() => lastPage == ZhihuBrowserWindow.HomeUrl);
                 browser.WindowState = WindowState.Minimized;
                 panel.OpenMiniChat(new Rect(0,0,800,600),new Rect(32,240,170,230));
@@ -103,27 +170,38 @@ namespace ZhihuPet
                 Check(!ZhihuBrowserWindow.Allowed("https://zhihu.com.example.org/hot") &&
                     !ZhihuBrowserWindow.IsHotPage("https://www.zhihu.com/signin?next=/hot") &&
                     !ZhihuBrowserWindow.Allowed("file:///C:/test.html"), "Reject non-Zhihu hosts, redirects and local files.");
+                foreach (var work in new[] { new Rect(0,0,640,432), new Rect(-1680,120,1680,900), new Rect(1920,-160,2560,1400) })
+                {
+                    var initial = ZhihuBrowserWindow.InitialBounds(work);
+                    Check(work.Contains(initial) && Math.Abs((initial.Left + initial.Width/2) - (work.Left + work.Width/2)) < 1,
+                        "Browser initially fits even small or secondary monitor work areas.");
+                }
                 try { CoreWebView2Environment.GetAvailableBrowserVersionString(); }
                 catch (WebView2RuntimeNotFoundException) { Console.WriteLine("Browser host policy passed; Edge runtime unavailable for rendering."); return 0; }
                 var hot = new List<ZhihuKnowledgeCard>();
                 var home = new List<ZhihuKnowledgeCard>();
                 window = new ZhihuBrowserWindow(data, ZhihuBrowserWindow.HotUrl, list => hot = list, list => home = list)
                     { Opacity = 0, ShowInTaskbar = false, ShowActivated = false };
+                CoreWebView2 renderer = null;
                 window.BrowserReady += core => {
+                    renderer = core;
                     core.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
                     core.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs e) {
                         bool isHot = ZhihuBrowserWindow.IsHotPage(e.Request.Uri);
-                        string html = "<html><meta charset='utf-8'><article><h2><a href='/question/" + (isHot ? "71" : "72") +
+                        string style = isHot ? "body{min-width:1032px}" : "body{font:15px 'Microsoft YaHei',sans-serif;color:#28465f;background:#fff}article{padding:14px}h2{font-size:19px}p{line-height:1.8}a{color:#2463a2}";
+                        string html = "<!doctype html><html><meta charset='utf-8'><style>" + style + "</style><article><h2><a href='/question/" + (isHot ? "71" : "72") +
                             "'>夜里的星光从哪里来？</a></h2><p>星光来自恒星本身，穿过很远的距离才抵达地球。</p></article>" +
-                            "<article><a href='https://example.org/question/9'>并非知乎原帖</a></article></html>";
+                            "<article hidden><a href='https://example.org/question/9'>外部链接</a></article></html>";
                         e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html)),
                             200,"OK","Content-Type: text/html; charset=utf-8");
                     };
                 };
                 window.Show(); Until(() => hot.Count > 0);
                 Check(hot.Count == 1 && hot[0].Url == "https://www.zhihu.com/question/71" && hot[0].Text.Contains("恒星"), "Extract the hot topic and its own excerpt.");
+                CheckLayout(window,renderer);
                 window.Navigate(ZhihuBrowserWindow.HomeUrl); Until(() => home.Count > 0);
                 Check(home.Single().Url == "https://www.zhihu.com/question/72" && hot.Count == 1, "Homepage recommendations stay separate from public hot cards.");
+                CheckReflowingPage(window,renderer);
                 window.Close(); window = null;
                 LetterLinks(Path.Combine(data,"letter"),app);
                 Console.WriteLine("Embedded Edge rendered the hot list, home feed and a delivered letter's original article from journal, compact chat and memory."); return 0;

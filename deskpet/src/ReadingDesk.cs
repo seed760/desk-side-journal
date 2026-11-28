@@ -15,14 +15,27 @@ namespace ZhihuPet
         private ZhihuBrowserWindow zhihuBrowser;
         internal bool IsBrowsingZhihu { get { return zhihuBrowser != null && zhihuBrowser.IsVisible; } }
 
+        private void OpenReadingTogether()
+        {
+            if (quitting) return;
+            if (zhihuBrowser == null) OpenZhihuBrowser(ZhihuBrowserWindow.HomeUrl);
+            else RevealBrowser();
+        }
+
+        private void RevealBrowser()
+        {
+            if (!zhihuBrowser.IsVisible) zhihuBrowser.Show();
+            if (zhihuBrowser.WindowState == WindowState.Minimized) zhihuBrowser.WindowState = WindowState.Normal;
+            zhihuBrowser.Activate();
+        }
+
         internal void OpenZhihuBrowser(string url)
         {
             if (quitting || !ZhihuBrowserWindow.Allowed(url)) return;
             if (zhihuBrowser != null)
             {
                 zhihuBrowser.Navigate(url);
-                if (zhihuBrowser.WindowState == WindowState.Minimized) zhihuBrowser.WindowState = WindowState.Normal;
-                zhihuBrowser.Activate();
+                RevealBrowser();
                 return;
             }
             int revision = ZhihuAccount.Revision;
@@ -31,6 +44,7 @@ namespace ZhihuPet
                     if (DesktopPrefs.AllowZhihuReading) Reader.SetPageRecommendations(cards, revision);
                 });
             zhihuBrowser.Closed += delegate { zhihuBrowser = null; };
+            zhihuBrowser.DiscussionRequested += DiscussPostInJournal;
             zhihuBrowser.Show();
         }
 

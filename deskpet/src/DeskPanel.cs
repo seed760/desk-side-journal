@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -195,9 +196,10 @@ namespace ZhihuPet
             grid.RowDefinitions.Add(Paper.Row()); grid.RowDefinitions.Add(Paper.Row(true)); grid.RowDefinitions.Add(Paper.Row());
             var title = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
             var mine = AvatarButton(); DockPanel.SetDock(mine, Dock.Right); title.Children.Add(mine);
-            var manage = Paper.Button("连接设置", delegate { Navigate("settings"); }); DockPanel.SetDock(manage, Dock.Right);
-            manage.VerticalAlignment = VerticalAlignment.Center; manage.Margin = new Thickness(0, 0, 7, 0);
-            title.Children.Add(manage); title.Children.Add(Paper.Text("桌边聊天", 26, Paper.Ink, true)); Paper.Put(grid, title);
+            var browse = Paper.Button("一起看知乎", OpenReadingTogether);
+            AutomationProperties.SetName(browse, "一起看知乎"); DockPanel.SetDock(browse, Dock.Right);
+            browse.VerticalAlignment = VerticalAlignment.Center; browse.Margin = new Thickness(0, 0, 7, 0);
+            title.Children.Add(browse); title.Children.Add(Paper.Text("桌边聊天", 26, Paper.Ink, true)); Paper.Put(grid, title);
             conversationList = new StackPanel { Margin = new Thickness(6, 4, 7, 2) };
             AutomationProperties.SetName(conversationList, "聊天记录");
             chatScroll = Paper.Scroll(conversationList);
@@ -392,27 +394,40 @@ namespace ZhihuPet
                 panel.Children.Add(link);
             }
         }
-        private async void SendMessage()
+        private async void SendMessage() { await SendChatAsync(null); }
+
+        private async Task DiscussPostInJournal(ZhihuPost post)
         {
-            if (sending != null || composer == null) return;
+            if (quitting) return;
+            RememberDraft();
+            ShowJournal(Rect.Empty, new Point(), false, delegate { Navigate("chat"); });
+            if (sending != null) { chatError = "她正在回复上一条消息，等她说完再聊这篇。"; FillConversation(); return; }
+            await SendChatAsync(post);
+        }
+
+        private async Task SendChatAsync(ZhihuPost post)
+        {
+            if (sending != null || composer == null || quitting) return;
             EndListening();
-            var text = composer.Text.Trim();
-            var image = DraftImage();
+            var text = post == null ? composer.Text.Trim() : "一起聊聊《" + post.Title + "》吧。";
+            var image = post == null ? DraftImage() : null;
             if (text.Length == 0 && image == null) return;
             var active = service.ActiveProfile;
-            if (!active.HasKey && !IsLoopback(active.BaseUrl) && (image != null ||
+            if (!active.HasKey && !IsLoopback(active.BaseUrl) && (post != null || image != null ||
                 (ChatMemoryCommand.Parse(text) == null && ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected) == null)))
-            { chatError = "请先在「连接设置」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
+            { chatError = "请先在「设置 → 接口」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); SetSending(cts);
             StopReplyPresentation();
             pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;
             DateTime sentAtUtc = DateTime.UtcNow;
             pendingMessage = new ChatEntry { Role = "user", Content = image == null ? text : ChatImageAttachment.TranscriptText(text), SentAtUtc = sentAtUtc };
             pendingImage = image;
-            chatError = ""; drafts[senderId] = ""; draftImages.Remove(senderId); RefreshStage();
+            chatError = "";
+            if (post == null) { drafts[senderId] = ""; draftImages.Remove(senderId); }
+            RefreshStage();
             try
             {
-                var reply = await service.SendTurnAsync(text, cts.Token, sentAtUtc, image);
+                var reply = await service.SendTurnAsync(text, cts.Token, sentAtUtc, image, post);
                 if (!quitting && senderId == service.ActivePersona.Id)
                 {
                     PresentReply(reply, senderId);
@@ -422,13 +437,13 @@ namespace ZhihuPet
             catch (OperationCanceledException)
             {
                 if (!quitting && senderId == service.ActivePersona.Id) chatError = "已取消发送。";
-                drafts[senderId] = text;
+                if (post == null) drafts[senderId] = text;
                 if (image != null) draftImages[senderId] = image;
             }
             catch (Exception ex)
             {
                 if (!quitting && senderId == service.ActivePersona.Id) chatError = ex.Message;
-                drafts[senderId] = text;
+                if (post == null) drafts[senderId] = text;
                 if (image != null) draftImages[senderId] = image;
             }
             finally

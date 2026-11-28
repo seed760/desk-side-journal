@@ -113,8 +113,10 @@ namespace ZhihuPet
                         }
                         if (i < owner.Turns.Count)
                         {
-                            InsertTranscriptQuestion(messages, owner.Turns[i]);
                             var answer = owner.Turns[i+1];
+                            if (owner.Turns[i].DiscussionExcerpt != null && answer.ReadingScope != null && answer.ReadingScope != scope)
+                                continue;
+                            InsertTranscriptQuestion(messages, owner.Turns[i]);
                             var parts = ChatReplyBubbles.Read(answer);
                             if (parts.Length == 1) messages.Add(answer);
                             else for (int n = 0; n < parts.Length; n++)

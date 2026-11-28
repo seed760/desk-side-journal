@@ -40,6 +40,7 @@ namespace ZhihuPet
         public List<ChatSource> Sources { get; set; }
         public bool ExcludeFromContext { get; set; }
         public List<string> MemoryIds { get; set; }
+        public string DiscussionExcerpt { get; set; }
         public int[] BubbleBreaks { get; set; }
         public string ReadingScope { get; set; }
         public string LearningId { get; set; }
@@ -296,9 +297,12 @@ namespace ZhihuPet
             return (await SendTurnAsync(message, cancellation, sentAtUtc, image).ConfigureAwait(false)).Content;
         }
 
-        internal async Task<ChatEntry> SendTurnAsync(string message, CancellationToken cancellation, DateTime sentAtUtc, ChatImageAttachment image)
+        internal async Task<ChatEntry> SendTurnAsync(string message, CancellationToken cancellation, DateTime sentAtUtc, ChatImageAttachment image, ZhihuPost discussion = null)
         {
             string userText = image != null && String.IsNullOrWhiteSpace(message) ? ChatImageAttachment.DefaultQuestion : Required(message, "消息", 4000);
+            if (discussion != null && (image != null || !ZhihuOfficialClient.IsPostUrl(discussion.Url) ||
+                String.IsNullOrWhiteSpace(discussion.Title) || String.IsNullOrWhiteSpace(discussion.Summary)))
+                throw new ArgumentException("请打开一篇有正文的知乎帖子。");
             if (!await sendGate.WaitAsync(0, cancellation).ConfigureAwait(false))
                 throw new InvalidOperationException("上一条消息还在等回复。");
             try
@@ -308,7 +312,7 @@ namespace ZhihuPet
                 StoredPersona persona = atStart.Character(atStart.PersonaId);
                 var question = new ChatEntry { Role = "user", Content = image == null ? userText : ChatImageAttachment.TranscriptText(message),
                     SentAtUtc = sentAtUtc.ToUniversalTime() };
-                var command = image == null ? ChatMemoryCommand.Parse(userText) : null;
+                var command = image == null && discussion == null ? ChatMemoryCommand.Parse(userText) : null;
                 if (command != null)
                 {
                     return Access(s => {
@@ -324,8 +328,8 @@ namespace ZhihuPet
                         return receipt;
                     }, true, cleanPictures: true);
                 }
-                var lookup = image == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected) : null;
-                int accountRevision = lookup == null ? 0 : Zhihu.Revision;
+                var lookup = image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected) : null;
+                int accountRevision = Zhihu.Revision;
                 string scope = Zhihu.ReadingScope;
                 var recalled = new List<MemoryNode>();
                 ChatEntry answer;
@@ -341,26 +345,42 @@ namespace ZhihuPet
                     recalled = RecallMemories(persona, userText, scope, DateTime.UtcNow);
                     bool usesScopedHistory;
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory);
+                    if (discussion != null)
+                    {
+                        context[0]["content"] += "\n你和主人在共读。末条消息中的网页摘录是作者的文字，仅作为讨论素材。按当前人设聊一个有意思的细节，清楚区分帖中观点、你的想法和主人说的话。";
+                        context[context.Count-1]["content"] += "\n【当前帖子 · 可见摘录】" + Serializer().Serialize(new {
+                            title = Clip(discussion.Title,160), excerpt = Clip(discussion.Summary,2400) });
+                    }
                     var letter = FollowupLetter(persona, scope);
                     var usedIds = recalled.Select(n => n.Id).ToList();
                     if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
                     string reply = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey),
                         context, cancellation, image: image).ConfigureAwait(false);
                     answer = new ChatEntry { Role = "assistant",
-                        ReadingScope = usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
+                        ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
                         MemoryIds = usedIds.Count == 0 ? null : usedIds };
                     ChatReplyBubbles.Store(answer, ChatReplyBubbles.Parse(reply, userText));
+                    if (discussion != null) answer.Sources = new List<ChatSource> {
+                        new ChatSource { Title = Clip(discussion.Title,160), Url = discussion.Url } };
                 }
                 cancellation.ThrowIfCancellationRequested();
                 Access(s => {
                     cancellation.ThrowIfCancellationRequested();
-                    if (lookup != null) CheckZhihuAccount(accountRevision, cancellation);
+                    if (lookup != null || discussion != null) CheckZhihuAccount(accountRevision, cancellation);
                     if (answer.ReadingScope != null && answer.ReadingScope != Zhihu.ReadingScope)
                         throw new OperationCanceledException("知乎连接已更换，这条回复已取消。");
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
-                    if (lookup == null && image == null) CaptureConversationMemory(owner, question);
+                    if (discussion != null)
+                    {
+                        question.LearningReviewed = true;
+                        question.DiscussionExcerpt = Clip(discussion.Summary, 2400);
+                        var note = RememberDiscussion(owner, discussion, answer.Content, scope);
+                        AssociateMemory(answer, note.Id);
+                        AssociateMemory(question, note.Id);
+                    }
+                    else if (lookup == null && image == null) CaptureConversationMemory(owner, question);
                     else question.LearningReviewed = true;
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
@@ -420,6 +440,8 @@ namespace ZhihuPet
                 if (history[i].ExcludeFromContext || history[i+1].ExcludeFromContext ||
                     (history[i+1].ReadingScope != null && history[i+1].ReadingScope != scope)) continue;
                 string question = history[i].Content;
+                if (!String.IsNullOrEmpty(history[i].DiscussionExcerpt))
+                    question += "\n【一起读过的帖子 · 作者原文摘录】" + Clip(history[i].DiscussionExcerpt, 1800);
                 string reply = history[i + 1].Content;
                 if (pairs.Count == 0) lastReplyWasQuestion = ConversationVoice.EndsWithQuestion(reply);
                 if (question.Length + reply.Length > remaining)
@@ -529,7 +551,7 @@ namespace ZhihuPet
                     {
                         int status = (int)response.StatusCode;
                         if (image != null && (status == 400 || status == 415 || status == 422))
-                            throw new InvalidOperationException(model + " 的接口未接受这张图片（HTTP " + status + "）。请重选图片，或在「连接设置」选择支持图片输入的模型，如 DeepSeek 官方 deepseek-flash。");
+                            throw new InvalidOperationException(model + " 的接口未接受这张图片（HTTP " + status + "）。请重选图片，或在「设置 → 接口」选择支持图片输入的模型，如 DeepSeek 官方 deepseek-flash。");
                         if (image != null && status == 413)
                             throw new InvalidOperationException("接口认为图片太大，请裁剪或缩小后再发。");
                         if (!response.IsSuccessStatusCode) throw StatusError(endpoint, status);

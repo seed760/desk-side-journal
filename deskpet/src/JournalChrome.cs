@@ -1,11 +1,9 @@
 using System;
-using System.ComponentModel;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 
@@ -20,16 +18,11 @@ namespace ZhihuPet
         private readonly NotebookPage[] leaves = new NotebookPage[JournalPages.Length];
         private NotebookTurn turn;
         private TextBlock folio;
-        private TranslateTransform gridDrift;
-        private bool gridMoving;
-        internal static readonly TimeSpan GridTravelTime = TimeSpan.FromSeconds(6.5);
 
         private UIElement BuildNotebook()
         {
-            gridDrift = new TranslateTransform();
-            var ground = NotebookArt.GridPattern.Clone();
-            ground.Transform = gridDrift;
-            var shell = new Grid { Background = ground, ClipToBounds = true };
+            var shell = new Grid { ClipToBounds = true };
+            NotebookArt.ApplyMovingGrid(this, shell, delegate { if (turn != null) turn.Stop(); });
             book = new Grid { Margin = new Thickness(13, 15, 10, 14) };
             shell.Children.Add(book);
             var cover = new Border { Background = NotebookArt.Cover, CornerRadius = new CornerRadius(8, 13, 13, 8),
@@ -99,37 +92,7 @@ namespace ZhihuPet
                 }
             };
             fit(); shell.SizeChanged += delegate { turn.Stop(); fit(); };
-            PropertyChangedEventHandler motionChanged = delegate(object sender, PropertyChangedEventArgs e) {
-                if (e.PropertyName == "ClientAreaAnimation") UpdateNotebookMotion();
-            };
-            shell.Loaded += delegate { SystemParameters.StaticPropertyChanged += motionChanged; UpdateNotebookMotion(); };
-            shell.Unloaded += delegate { SystemParameters.StaticPropertyChanged -= motionChanged; StopNotebookMotion(); };
-            IsVisibleChanged += delegate { UpdateNotebookMotion(); };
-            StateChanged += delegate { UpdateNotebookMotion(); };
             return shell;
-        }
-
-        private void UpdateNotebookMotion()
-        {
-            if (!IsVisible || WindowState == WindowState.Minimized || !SystemParameters.ClientAreaAnimation || quitting) {
-                StopNotebookMotion(); return;
-            }
-            if (gridMoving || gridDrift == null) return;
-            // Each repeat travels one tile, keeping the grid continuous at its starting position.
-            var drift = new DoubleAnimation(0, NotebookArt.TileSize, GridTravelTime) {
-                RepeatBehavior = RepeatBehavior.Forever };
-            gridDrift.BeginAnimation(TranslateTransform.XProperty, drift);
-            gridDrift.BeginAnimation(TranslateTransform.YProperty, drift);
-            gridMoving = true;
-        }
-
-        private void StopNotebookMotion()
-        {
-            if (turn != null) turn.Stop();
-            if (!gridMoving) return;
-            gridDrift.BeginAnimation(TranslateTransform.XProperty, null);
-            gridDrift.BeginAnimation(TranslateTransform.YProperty, null);
-            gridMoving = false;
         }
 
         private Button MakeBookmark(int index)

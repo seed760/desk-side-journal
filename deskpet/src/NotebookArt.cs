@@ -1,8 +1,10 @@
 using System;
+using System.ComponentModel;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 
 namespace ZhihuPet
 {
@@ -12,11 +14,46 @@ namespace ZhihuPet
         internal static readonly LinearGradientBrush Cover = Fade("#7392B6", "#A2BBD3", "#6F90B3");
         internal static readonly LinearGradientBrush Stock = Fade("#F1EEE7", "#FFFEFA", "#FFFDF8", "#F8F6EE");
         internal static readonly DrawingBrush GridPattern = Grid();
+        internal static readonly TimeSpan GridTravelTime = TimeSpan.FromSeconds(6.5);
         internal static readonly DrawingBrush Grain = Fibres();
         internal static readonly Brush Edge = Paper.ColorOf("#9FAEB8");
         internal static readonly Pen Hair = Stroke("#BCC7CD", .75), Line = Stroke("#D9E4EA", .7);
         internal static readonly Pen MarginPen = Stroke("#CAD9E0", .75);
         internal static readonly Brush TabInk = Paper.ColorOf("#344F69");
+
+        internal static void ApplyMovingGrid(Window window, Grid surface, Action onPause = null)
+        {
+            var drift = new TranslateTransform();
+            var ground = GridPattern.Clone();
+            ground.Transform = drift; surface.Background = ground;
+            Action update = delegate {
+                if (!surface.IsLoaded || !window.IsVisible || window.WindowState == WindowState.Minimized || !SystemParameters.ClientAreaAnimation)
+                {
+                    if (onPause != null) onPause();
+                    drift.BeginAnimation(TranslateTransform.XProperty, null);
+                    drift.BeginAnimation(TranslateTransform.YProperty, null);
+                }
+                else if (!drift.HasAnimatedProperties)
+                {
+                    var tile = new DoubleAnimation(0, TileSize, GridTravelTime) { RepeatBehavior = RepeatBehavior.Forever };
+                    drift.BeginAnimation(TranslateTransform.XProperty, tile);
+                    drift.BeginAnimation(TranslateTransform.YProperty, tile);
+                }
+            };
+            PropertyChangedEventHandler preference = delegate(object sender, PropertyChangedEventArgs e) {
+                if (e.PropertyName == "ClientAreaAnimation") update();
+            };
+            DependencyPropertyChangedEventHandler visible = delegate { update(); };
+            EventHandler state = delegate { update(); };
+            surface.Loaded += delegate {
+                SystemParameters.StaticPropertyChanged += preference; window.IsVisibleChanged += visible;
+                window.StateChanged += state; update();
+            };
+            surface.Unloaded += delegate {
+                SystemParameters.StaticPropertyChanged -= preference; window.IsVisibleChanged -= visible;
+                window.StateChanged -= state; update();
+            };
+        }
 
         internal static LinearGradientBrush Fade(params string[] colors)
         {

@@ -119,7 +119,8 @@ namespace ZhihuPet
                 !String.IsNullOrWhiteSpace(node.Text) && node.Text.Length <= MaxMemoryText &&
                 !String.IsNullOrWhiteSpace(node.Source) && Enum.IsDefined(typeof(MemoryKind), node.Kind) &&
                 node.Kind != MemoryKind.Identity && node.UpdatedUtc != default(DateTime) &&
-                (!IsPostMemory(node.Kind) || (ZhihuOfficialClient.IsPostUrl(node.Url) && !String.IsNullOrEmpty(node.Binding)) ||
+                (!IsPostMemory(node.Kind) || (ZhihuOfficialClient.IsPostUrl(node.Url) &&
+                    (!String.IsNullOrEmpty(node.Binding) || (node.Kind == MemoryKind.Reading && node.LearningKind == "discussion"))) ||
                     (node.Kind == MemoryKind.Letter && node.Url == null && node.Binding == null &&
                     (node.Source == QuietLetterSource || node.Source == PersonaLetterSource)));
         }
@@ -171,6 +172,21 @@ namespace ZhihuPet
 
         internal bool IsReadingPersonaCurrent(ReadingPersonaSnapshot snapshot)
         { return Access(s => SameReadingPersona(s, snapshot)); }
+
+        private static MemoryNode RememberDiscussion(StoredPersona owner, ZhihuPost post, string reply, string scope)
+        {
+            string key = ZhihuOfficialClient.PostKey(post.Url);
+            var note = owner.Memories.Find(n => n.Kind == MemoryKind.Reading && n.LearningKind == "discussion" &&
+                n.Binding == scope && ZhihuOfficialClient.PostKey(n.Url) == key);
+            if (note != null) return note;
+            string title = Clip(post.Title, 120);
+            note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Kind = MemoryKind.Reading, LearningKind = "discussion",
+                Binding = scope, Url = post.Url, Source = "一起看知乎 · " + title, UpdatedUtc = DateTime.UtcNow,
+                Text = Clip("一起聊了《" + title + "》。我说：" + reply, MaxMemoryText) };
+            owner.Memories.Add(note);
+            PruneMemories(owner, DateTime.UtcNow);
+            return note;
+        }
 
         internal bool RecordPostMemory(ReadingPersonaSnapshot snapshot, MemoryKind kind, ZhihuPost post, string text, string binding)
         {
