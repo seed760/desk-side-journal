@@ -13,6 +13,8 @@ namespace ZhihuPet
     internal sealed partial class ReadingEntry
     {
         public string Scope { get; set; }
+        public string ProfileSource { get; set; }
+        public string ActivitySource { get; set; }
         public string Title { get; set; }
         public string Author { get; set; }
         public string Summary { get; set; }
@@ -162,7 +164,7 @@ namespace ZhihuPet
                 var ledger = Load();
                 if (enabled && ledger.Entries.Any(e => e.Scope == scope && (e.ReadingMemoryPending || e.LetterMemoryPending != null)))
                     FlushMemoryWrites(Capture(), ledger);
-                return ledger.Entries.Where(x => x.Scope == scope).Reverse().ToList();
+                return ledger.Entries.Where(x => x.Scope == scope && Permitted(x)).Reverse().ToList();
             }
         }
 
@@ -214,7 +216,7 @@ namespace ZhihuPet
                 if (busy) return Status(visit, "我正在翻这篇，等我一下。");
                 model = companion.GetModelTaskProfile();
                 var ledger = Load();
-                var entries = ledger.Entries.Where(e => e.Scope == visit.Scope);
+                var entries = ledger.Entries.Where(e => e.Scope == visit.Scope && Permitted(e));
                 pending = url == null ? entries.LastOrDefault(e => e.ReflectionVersion == 1 && e.Reflection == null &&
                     (e.Failures < 2 || (model != null && e.FailureModelRevision != model.Revision))) :
                     entries.LastOrDefault(e => ZhihuOfficialClient.PostKey(e.Url) == ZhihuOfficialClient.PostKey(url));
@@ -250,6 +252,8 @@ namespace ZhihuPet
         private async Task<ReadingResult> FindPostAsync(ReadingVisit visit, CancellationToken token)
         {
             var topics = ZhihuReadingTopics.Make(visit.Persona, visit.Source.Favorites);
+            var profile = await TryProfileAsync(visit, topics, token).ConfigureAwait(false);
+            if (profile != null) return profile;
             var discovery = await TryDiscoveryAsync(visit, topics, token).ConfigureAwait(false);
             if (discovery != null) return discovery;
             ReadingTopic selected;
@@ -339,10 +343,11 @@ namespace ZhihuPet
         }
 
         private ReadingResult Record(ReadingVisit visit, Ledger ledger, List<ReadingEntry> recent, ReadingTopic topic,
-            List<ReadingTopic> topics, ZhihuPost post)
+            List<ReadingTopic> topics, ZhihuPost post, string profileSource = null)
         {
             bool favorite = ZhihuReadingTopics.Affinity(post, topics) >= 3 && !recent.AsEnumerable().Reverse().Take(2).Any(e => e.Remembered);
-            var entry = new ReadingEntry { Scope = visit.Scope, Title = post.Title, Url = post.Url, Author = post.Author,
+            var entry = new ReadingEntry { Scope = visit.Scope, ProfileSource = profileSource ?? topic.ProfileSource,
+                ActivitySource = post.ActivitySource ?? topic.ActivitySource, Title = post.Title, Url = post.Url, Author = post.Author,
                 Summary = Clip(post.Summary, 1200), Topic = topic.Query, Reason = topic.Reason, ReadUtc = clock(),
                 ReflectionVersion = 1, MayRemember = favorite };
             if (!Current(visit)) throw new OperationCanceledException();
@@ -365,7 +370,7 @@ namespace ZhihuPet
                 if (!Current(visit)) return null;
                 var ledger = Load();
                 FlushMemoryWrites(visit, ledger);
-                var recent = ledger.Entries.Where(e => e.Scope == visit.Scope).Reverse();
+                var recent = ledger.Entries.Where(e => e.Scope == visit.Scope && Permitted(e)).Reverse();
                 var entry = letter ? recent.FirstOrDefault(e => ReadyPostLetter(e)) :
                     recent.FirstOrDefault(e => !e.FactShown && !e.LetterShown && !e.WantsToShare);
                 if (entry == null) return null;
@@ -443,7 +448,7 @@ namespace ZhihuPet
         private void FlushMemoryWrites(ReadingVisit visit, Ledger ledger)
         {
             bool changed = false;
-            foreach (var entry in ledger.Entries.Where(e => e.Scope == visit.Scope && (e.ReadingMemoryPending || e.LetterMemoryPending != null)))
+            foreach (var entry in ledger.Entries.Where(e => e.Scope == visit.Scope && Permitted(e) && (e.ReadingMemoryPending || e.LetterMemoryPending != null)))
             {
                 if (!Current(visit)) break;
                 if (entry.ReadingMemoryPending && StoreMemory(visit, entry, MemoryKind.Reading,

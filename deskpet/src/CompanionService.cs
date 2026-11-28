@@ -151,7 +151,7 @@ namespace ZhihuPet
                 mutexName = "Local\\ZhihuDeskPet.Config." + BitConverter.ToString(
                     sha.ComputeHash(Encoding.UTF8.GetBytes(primaryPath.ToUpperInvariant()))).Replace("-", "");
             Access(state => { SweepChatPictures(state); return state.Version; });
-            Zhihu = zhihu ?? new ZhihuAccountService(DataDirectory, new ZhihuOfficialClient());
+            Zhihu = zhihu ?? new ZhihuAccountService(DataDirectory, new ZhihuOfficialClient(), TimeSpan.FromMinutes(5), () => ChatDataDirectory);
         }
 
         public List<ApiProfile> Profiles { get { return Access(s => s.Apis.Select(a => a.Snapshot()).ToList()); } }

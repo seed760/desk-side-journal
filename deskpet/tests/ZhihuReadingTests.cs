@@ -571,12 +571,49 @@ namespace ZhihuPet
             }
         }
 
+        private static async Task MixedActivityAccess(string dir)
+        {
+            var f = new Fixture(dir);
+            var token = CancellationToken.None;
+            f.Search = q => Task.FromResult(Rows(q,3810));
+            await f.Account.ConnectAsync("profile-activity-fixture", token);
+            f.Account.SetProfileAccess("activities",true);
+            f.Account.SetProfileAccess("pin",true);
+            const string postUrl = "https://www.zhihu.com/pin/202611";
+            f.Account.ProfileWebRead = (path,kind,cursor,allowed,owner,sample,ct) =>
+                Task.FromResult(new ProfileWebPage { Owner="https://www.zhihu.com/people/fixture",
+                    Items=new List<ZhihuPost> { new ZhihuPost { Url=postUrl, Title="咖啡手账", Summary="在手账里记下今天磨咖啡的步骤。",
+                        ActivitySource="pin" } } });
+            using (var reader = f.Reader())
+            {
+                reader.SetEnabled(true);
+                var read = await reader.ReadAsync(token);
+                Check(read.Entry != null && read.Entry.Url==postUrl && read.Entry.ProfileSource=="activities" && read.Entry.ActivitySource=="pin" &&
+                    reader.Recent().Single().ActivitySource=="pin","Autonomous reading records both activity and underlying permission");
+                var outgoing = reader.PrepareShare(true);
+                Check(outgoing!=null,"A permitted activity can become a letter");
+                f.Account.SetProfileAccess("pin",false);
+                int calls=f.ReflectionRequests;
+                Check(reader.Recent().Count==0 && reader.PrepareShare(true)==null && !reader.MarkShown(outgoing) &&
+                    (await reader.ReflectAsync(postUrl,token)).Entry==null && calls==f.ReflectionRequests,
+                    "Revoking only pins hides mixed activity and stops its pending letter and model work");
+            }
+            using(var again=f.Reader())
+            {
+                again.SetEnabled(true);
+                Check(again.Recent().Count==0 && again.PrepareShare(true)==null,"Restart cannot revive a mixed-source letter");
+                f.Account.SetProfileAccess("pin",true); f.Account.SetProfileAccess("activities",false);
+                Check(again.Recent().Count==0,"Disabling the parent activity source independently excludes its records");
+            }
+        }
+
         public static void Main()
         {
             string root = Path.Combine(Path.GetTempPath(), "Zhihu-reading-" + Guid.NewGuid().ToString("N"));
             try
             {
                 TopicsReadingAndLetters(Path.Combine(root, "topics")).GetAwaiter().GetResult();
+                MixedActivityAccess(Path.Combine(root,"mixed-access")).GetAwaiter().GetResult();
                 LimitsAndFailures(Path.Combine(root, "quota")).GetAwaiter().GetResult();
                 StaleReads(Path.Combine(root, "stale")).GetAwaiter().GetResult();
                 RotateOnEmpty(Path.Combine(root, "rotate")).GetAwaiter().GetResult();

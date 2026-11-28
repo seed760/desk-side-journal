@@ -235,6 +235,8 @@ internal static class ServiceTests
                 var newId = first.SaveProfile(null, "DeepSeek", "https://api.deepseek.com", "deepseek-flash", "dummy-deepseek", true);
                 Check(first.UsingRecoveryDirectory && first.ChatDataDirectory == alternate && parallel.ActiveProfile.Id == newId,
                     "existing and concurrent instances adopt the recovery commit");
+                Check(first.Zhihu.BrowserDataDirectory == alternate,
+                    "Profile reads and the visible reading window share the adopted browser login directory");
             });
             Check(File.ReadAllBytes(originalFile).SequenceEqual(before), "readable source database preserved byte for byte");
             var restarted = new CompanionService("新默认，不得覆盖", original, alternate);

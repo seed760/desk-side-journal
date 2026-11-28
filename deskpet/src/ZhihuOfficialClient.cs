@@ -34,6 +34,7 @@ namespace ZhihuPet
 
     internal sealed class ZhihuPost
     {
+        public string ActivitySource { get; set; }
         public string Title { get; set; }
         public string Summary { get; set; }
         public string Author { get; set; }
@@ -96,6 +97,34 @@ namespace ZhihuPet
         public async Task<List<ZhihuPost>> RecentAsync(string secret, CancellationToken token)
         {
             return Posts(await ReadAsync("user/collections?Limit=20", secret, token).ConfigureAwait(false), false);
+        }
+
+        internal async Task<ZhihuPostPage> ProfilePageAsync(string secret, string kind, string offset, CancellationToken token)
+        {
+            long cursor;
+            if (!ReadNumber(offset ?? "0", out cursor)) throw new ArgumentException("主页分页位置无效。");
+            bool following = kind == "followees";
+            if (!following && !Regex.IsMatch(kind, @"\A(?:answer|article|zvideo|pin|question)\z"))
+                throw new ArgumentException("未知的主页栏目。");
+            string path = following ? "user/followees?" : "user/contents?ContentType=" + kind + "&SortField=ts&SortOrder=desc&";
+            var data = await ReadAsync(path + "Offset=" + (offset ?? "0") + "&Limit=20", secret, token).ConfigureAwait(false);
+            var items = new List<ZhihuPost>();
+            foreach (var row in data.Items)
+            {
+                if (row == null) continue;
+                if (following)
+                {
+                    if (!ZhihuProfileWeb.IsPerson(row.Url)) continue;
+                    string name = Plain(row.Fullname, 100);
+                    if (name.Length > 0) items.Add(new ZhihuPost { Title = name, Author = name, Summary = Plain(row.Headline, 240), Url = row.Url });
+                }
+                else if (row.ContentType == kind)
+                    items.AddRange(Posts(new Data { Items = new List<Row> { row } }, false));
+            }
+            long next;
+            return new ZhihuPostPage { Items = items, IsEnd = data.Paging == null || data.Paging.IsEnd != false,
+                NextOffset = data.Paging != null && data.Paging.IsEnd == false && ReadNumber(data.Paging.NextOffset, out next) &&
+                    next != cursor ? data.Paging.NextOffset : null };
         }
 
         public async Task<List<ZhihuPost>> SearchAsync(string secret, string query, CancellationToken token)
@@ -295,6 +324,9 @@ namespace ZhihuPet
         private sealed class NameRecord { public string Name { get; set; } }
         private sealed class Row
         {
+            public string ContentType { get; set; }
+            public string Fullname { get; set; }
+            public string Headline { get; set; }
             public string UrlToken { get; set; }
             public bool? IsPublic { get; set; }
             public string Title { get; set; }

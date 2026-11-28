@@ -425,10 +425,16 @@ namespace ZhihuPet
                     Due(pet,true); Check(panel.Reader.Recent().Count == 2,"Sleep suppresses reading.");
                     panel.DesktopPrefs.Sleeping = false;
                     pet.Hide(); Due(pet,true); Check(panel.Reader.Recent().Count == 2,"Hidden pet stays quiet.");
+                    // The hidden-state probe deliberately made reading due. Park that deadline while
+                    // reopening the UI so a legitimate enabled tick cannot race the opt-out click.
+                    PetField("nextRead").SetValue(pet,TimeSpan.MaxValue);
                     pet.Show(); Pump(pet); CheckNewWait(pet);
                     panel.Show(); panel.OpenSettingsPart("reading"); Pump(panel); Toggle(panel);
                     Check(!DesktopPreferences.Load(temp).AllowZhihuReading && !pet.PresentShare(prepared),"Disabling invalidates prepared share.");
-                    Due(pet,true); Check(panel.Reader.Recent().Count == 2 && service.Transcript.Count(t => t.Role == "letter") == 2,
+                    int beforeReads = panel.Reader.Recent().Count, beforeLetters = service.Transcript.Count(t => t.Role == "letter");
+                    int beforeSearches = OfficialFixture.Searches;
+                    Due(pet,true); Check(panel.Reader.Recent().Count == beforeReads && service.Transcript.Count(t => t.Role == "letter") == beforeLetters &&
+                        OfficialFixture.Searches == beforeSearches,
                         "No more reading or letters after opt-out.");
                 }
                 Console.WriteLine("Reading desk UI passed (frozen speech across rest, focus, tray, system sleep and restart, model silence and in-flight cancellation)."); return 0;

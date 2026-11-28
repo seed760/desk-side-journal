@@ -50,6 +50,14 @@ namespace ZhihuPet
         private static ComboBox Picker(FrameworkElement root)
         { return Find<ComboBox>(root).Single(c => AutomationProperties.GetName(c) == "桌宠读取的收藏夹"); }
 
+        private static void ToggleSource(FrameworkElement root, string label)
+        {
+            var check = Find<CheckBox>(root).Single(c => AutomationProperties.GetName(c) == "允许查看：" + label);
+            check.IsChecked = check.IsChecked != true;
+            check.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            root.UpdateLayout();
+        }
+
         private static bool Message(FrameworkElement root, string value)
         { return Find<TextBlock>(root).Any(t => t.Visibility == Visibility.Visible && t.Text.Contains(value)); }
 
@@ -69,6 +77,10 @@ namespace ZhihuPet
                 Func<int, string> post = id => "{\"Title\":\"收藏条目" + id + "\",\"Author\":{\"Name\":\"作者" + id +
                     "\"},\"Url\":\"https://www.zhihu.com/question/" + id + "\"}";
                 var client = new ZhihuOfficialClient((uri, key, ct) => {
+                    if (uri.AbsolutePath == "/api/v1/user/contents") {
+                        Check(uri.Query.Contains("ContentType=answer"), "The chosen profile tab requests only answers");
+                        return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[{\"ContentType\":\"answer\",\"Title\":\"一篇回答\",\"Summary\":\"个人主页的回答摘要\",\"Url\":\"https://www.zhihu.com/question/12/answer/34\"}]}}");
+                    }
                     if (uri.AbsolutePath == "/api/v1/user/collections")
                     {
                         posts.Add(uri.PathAndQuery);
@@ -101,7 +113,10 @@ namespace ZhihuPet
                 var picker = Picker(root);
                 Check(((ComboBoxItem)picker.SelectedItem).Content.Equals("最近收藏") &&
                     Find<PasswordBox>(root).Single().Password.Length == 0, "Connected with recent favorites and a cleared input");
-                Click(root, "看收藏");
+                var permissions = Find<CheckBox>(root).Where(c => AutomationProperties.GetName(c).StartsWith("允许查看：")).ToList();
+                Check(permissions.Count == ZhihuAccountService.ProfileSources.Length && permissions.Count(c => c.IsChecked == true) == 1,
+                    "New sources have individual switches, with the existing favorites grant retained");
+                Click(root, "查看我的主页内容");
                 Wait(root, () => Message(root, "↗ 收藏条目9"), "Open recent favorites from settings without a chat key");
                 Check(Message(root, "作者9") && !Find<Button>(root).Single(b => Object.Equals(b.Content, "下一页")).IsEnabled,
                     "The recent feed has a trusted link and author but no further page");
@@ -109,7 +124,7 @@ namespace ZhihuPet
                 picker.SelectedItem = picker.Items.OfType<ComboBoxItem>().Single(i => Object.Equals(i.Content, "学习手记"));
                 root.UpdateLayout();
                 Check(gateway.SelectedFolderId == "32" && gateway.SelectedFolderTitle == "学习手记", "Folder selection stored");
-                Click(root, "看收藏");
+                Click(root, "查看我的主页内容");
                 Wait(root, () => Message(root, "↗ 收藏条目4"), "Selected folder displays its own first four links");
                 Check(!Message(root, "收藏条目9") && !Message(root, "收藏条目5"), "Old account scope and next group hidden");
                 Click(root, "下一页");
@@ -139,10 +154,36 @@ namespace ZhihuPet
                 Find<PasswordBox>(root).Single().Password = "settings-empty-secret"; Click(root, "验证并更换");
                 Wait(root, () => Message(root, "没有返回公开收藏夹"), "Valid empty account is accepted");
                 Check(String.IsNullOrEmpty(gateway.SelectedFolderId) && Picker(root).Items.Count == 1, "New account drops the old folder");
+                ToggleSource(root, "收藏");
+                Check(!gateway.ProfileAccess("favorites") && !Find<Button>(root).Any(b => Equals(b.Content, "立即同步")),
+                    "Turning off favorites removes its sync and browsing controls");
+                Click(root, "查看我的主页内容");
+                Check(Message(root, "还没有开启栏目") && !Find<ComboBox>(root).Any(),
+                    "A profile with no permissions does not open any feed");
+                Click(root, "返回设置");
+                ToggleSource(root, "回答"); ToggleSource(root, "赞同");
+                Check(gateway.ProfileAccess("answer") && gateway.ProfileAccess("votes") && !gateway.ProfileAccess("activities"),
+                    "Answers and approvals can be enabled independently of the activity feed");
+                var reopened = new ZhihuAccountService(directory, client);
+                Check(reopened.ProfileAccess("answer") && reopened.ProfileAccess("votes") && !reopened.ProfileAccess("favorites"),
+                    "Consent settings persist under the current account");
+                Click(root, "查看我的主页内容");
+                var sourcePicker = Find<ComboBox>(root).Single(c => AutomationProperties.GetName(c) == "查看主页栏目");
+                Wait(root, () => Message(root, "个人主页的回答摘要"), "The profile reader displays a real result from the selected source");
+                Check(sourcePicker.Items.Cast<ComboBoxItem>().Select(i => (string)i.Content).SequenceEqual(new[] { "回答", "赞同" }),
+                    "The profile reader lists only the enabled sources");
+                Click(root, "返回设置");
+                Click(root, "全部开启");
+                Check(ZhihuAccountService.ProfileSources.All(s => gateway.ProfileAccess(s.Key)), "Enable the complete homepage in one click");
+                ToggleSource(root, "赞同");
+                Check(ZhihuAccountService.ProfileSources.Where(s => s.Key != "votes").All(s => gateway.ProfileAccess(s.Key)) &&
+                    !gateway.ProfileAccess("votes"), "After bulk enable one source can still be turned off");
+                Click(root, "全部关闭");
+                Check(ZhihuAccountService.ProfileSources.All(s => !gateway.ProfileAccess(s.Key)), "Revoke every homepage permission together");
                 Click(root, "断开知乎");
                 Check(!gateway.IsConnected && Message(root, "已断开知乎") && !Find<ComboBox>(root).Any(),
                     "Disconnect removes the folder and displays connection action");
-                Console.WriteLine("Zhihu settings tests passed: verification, favorites reader, trusted source links, cached and cursor paging, account replacement and disconnect.");
+                Console.WriteLine("Zhihu settings tests passed: individual profile grants, persisted settings, permitted sources, answers, favorites paging, account replacement and disconnect.");
             }
             finally
             {

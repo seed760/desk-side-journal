@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -20,8 +21,8 @@ namespace ZhihuPet
             bool connected = account.IsConnected;
             if (!connected || zhihuFoldersRevision != account.Revision) zhihuFolders = null;
             form.Children.Add(Paper.Text(connected ? "知乎已连接" : "连接我的知乎", 20, Paper.Ink, true));
-            var intro = Paper.Text(connected ? "选一个公开收藏夹，让看山从里面找帖子。" :
-                "在知乎开放平台个人中心复制 Access Secret，粘贴到这里，就能找公开收藏、搜知乎帖子。", 13, Paper.Soft);
+            var intro = Paper.Text(connected ? "选好可以看的栏目，再和她一起翻你的主页。" :
+                "在知乎开放平台个人中心复制 Access Secret，连接后可以逐项选择允许她查看的主页内容。", 13, Paper.Soft);
             intro.Margin = new Thickness(0, 5, 0, 2); form.Children.Add(intro);
             var credentials = new StackPanel { Visibility = connected ? Visibility.Collapsed : Visibility.Visible };
             var secret = Paper.Secret();
@@ -76,55 +77,57 @@ namespace ZhihuPet
             buttons.Margin = new Thickness(0, 10, 0, 0); credentials.Children.Add(buttons);
             form.Children.Add(credentials); form.Children.Add(status);
             var reading = Paper.Button("阅读手帐", delegate { OpenSettingsPart("reading"); });
-            reading.HorizontalAlignment = HorizontalAlignment.Left;
-            reading.Margin = new Thickness(0, 8, 0, 2);
-            form.Children.Add(reading);
+            var shortcuts = connected ? Paper.Buttons(Paper.Button("查看我的主页内容", delegate { BuildZhihuReader(form); }, true), reading)
+                : Paper.Buttons(reading);
+            shortcuts.Margin = new Thickness(0, 8, 0, 6); form.Children.Add(shortcuts);
             if (!connected) return;
 
-            var picker = Paper.Choice();
-            var defaultChoice = new ComboBoxItem { Content = "最近收藏", Tag = null };
-            picker.Items.Add(defaultChoice);
-            var saved = account.SelectedFolderId;
-            ComboBoxItem current = defaultChoice;
-            if (zhihuFolders != null)
+            bool favoritesAllowed = account.ProfileAccess("favorites");
+            AddProfilePermissions(form, account);
+            if (favoritesAllowed)
             {
-                foreach (var folder in zhihuFolders)
+                var picker = Paper.Choice();
+                var defaultChoice = new ComboBoxItem { Content = "最近收藏", Tag = null };
+                picker.Items.Add(defaultChoice);
+                var saved = account.SelectedFolderId;
+                ComboBoxItem current = defaultChoice;
+                if (zhihuFolders != null)
                 {
-                    var item = new ComboBoxItem { Content = folder.Title, Tag = folder };
-                    picker.Items.Add(item);
-                    if (folder.Id == saved) current = item;
+                    foreach (var folder in zhihuFolders)
+                    {
+                        var item = new ComboBoxItem { Content = folder.Title, Tag = folder };
+                        picker.Items.Add(item);
+                        if (folder.Id == saved) current = item;
+                    }
                 }
-            }
-            if (!String.IsNullOrEmpty(saved) && current == defaultChoice)
-            {
-                current = new ComboBoxItem { Content = account.SelectedFolderTitle +
-                    (zhihuFolders == null ? "" : "（本次列表未返回）"), IsEnabled = false };
-                picker.Items.Add(current);
-            }
-            picker.SelectedItem = current;
-            picker.SelectionChanged += delegate {
-                var item = picker.SelectedItem as ComboBoxItem;
-                if (item == null || !item.IsEnabled) return;
-                var folder = item.Tag as ZhihuFolder;
-                try
+                if (!String.IsNullOrEmpty(saved) && current == defaultChoice)
                 {
-                    account.SelectFolder(folder); zhihuFoldersRevision = account.Revision;
-                    settingsMessage = "已选用「" + item.Content + "」。"; settingsError = false;
+                    current = new ComboBoxItem { Content = account.SelectedFolderTitle +
+                        (zhihuFolders == null ? "" : "（本次列表未返回）"), IsEnabled = false };
+                    picker.Items.Add(current);
                 }
-                catch (Exception ex) { settingsMessage = ex.Message; settingsError = true; }
-                RefreshStage();
-            };
-            AutomationProperties.SetName(picker, "桌宠读取的收藏夹");
-            var choose = new DockPanel();
-            var refresh = Paper.Button("刷新列表", delegate { query(false); });
-            secret.PasswordChanged += delegate { refresh.IsEnabled = secret.Password.Length == 0; };
-            refresh.Margin = new Thickness(7, 0, 0, 0);
-            DockPanel.SetDock(refresh, Dock.Right); choose.Children.Add(refresh); choose.Children.Add(picker);
-            Paper.Labelled(form, "桌宠读取的收藏夹", choose);
-            AddFavoritesSyncControls(form, account);
-            var usage = Paper.Text("桌宠运行时约每 5 分钟检查一次。你可以问“现在能看到我收藏夹内容吗？”或说“搜知乎 英语阅读”。选帖时，聊天模型只收到关键词和少量候选帖的标题、摘要。", 12, Paper.Soft);
-            usage.Margin = new Thickness(0, 7, 0, 6); form.Children.Add(usage);
-            var browse = Paper.Button("看收藏", delegate { BuildZhihuReader(form); }, true);
+                picker.SelectedItem = current;
+                picker.SelectionChanged += delegate {
+                    var item = picker.SelectedItem as ComboBoxItem;
+                    if (item == null || !item.IsEnabled) return;
+                    var folder = item.Tag as ZhihuFolder;
+                    try
+                    {
+                        account.SelectFolder(folder); zhihuFoldersRevision = account.Revision;
+                        settingsMessage = "已选用「" + item.Content + "」。"; settingsError = false;
+                    }
+                    catch (Exception ex) { settingsMessage = ex.Message; settingsError = true; }
+                    RefreshStage();
+                };
+                AutomationProperties.SetName(picker, "桌宠读取的收藏夹");
+                var choose = new DockPanel();
+                var refresh = Paper.Button("刷新列表", delegate { query(false); });
+                secret.PasswordChanged += delegate { refresh.IsEnabled = secret.Password.Length == 0; };
+                refresh.Margin = new Thickness(7, 0, 0, 0);
+                DockPanel.SetDock(refresh, Dock.Right); choose.Children.Add(refresh); choose.Children.Add(picker);
+                Paper.Labelled(form, "桌宠读取的收藏夹", choose);
+                AddFavoritesSyncControls(form, account);
+            }
             var chat = Paper.Button("去聊天", delegate { Navigate("chat"); });
             var change = Paper.Button("更换密钥", delegate {
                 credentials.Visibility = Visibility.Visible; secret.Focus(); secret.BringIntoView();
@@ -133,8 +136,7 @@ namespace ZhihuPet
                 SettingAction(delegate { account.Disconnect(); zhihuFolders = null; secret.Clear(); }, "已断开知乎并移除本机保存的连接密钥。");
             });
             leave.Foreground = Paper.Coral;
-            form.Children.Add(Paper.Buttons(browse, chat));
-            var connections = Paper.Buttons(change, leave);
+            var connections = Paper.Buttons(chat, change, leave);
             connections.Margin = new Thickness(0, 8, 0, 0); form.Children.Add(connections);
         }
 
@@ -179,6 +181,55 @@ namespace ZhihuPet
             form.Children.Add(row);
         }
 
+        private void AddProfilePermissions(StackPanel form, ZhihuAccountService account)
+        {
+            var body = new StackPanel();
+            body.Children.Add(Paper.Text("允许她查看", 16, Paper.Ink, true));
+            var note = Paper.Text("勾选她可以查看的栏目。开启自主阅读后，她会轮流翻看这些内容。赞同每次最多抽看两条。", 12, Paper.Soft);
+            note.Margin = new Thickness(0, 3, 0, 6); body.Children.Add(note);
+            var choices = new WrapPanel();
+            foreach (var source in ZhihuAccountService.ProfileSources)
+            {
+                var key = source.Key;
+                var check = new CheckBox { Content = source.Label, IsChecked = account.ProfileAccess(key),
+                    Width = 115, Margin = new Thickness(0, 4, 4, 4), Foreground = Paper.Ink,
+                    FontFamily = Paper.Face, VerticalContentAlignment = VerticalAlignment.Center };
+                AutomationProperties.SetName(check, "允许查看：" + source.Label);
+                string channel = source.Web ? "通过「一起看知乎」中已登录的本人主页读取" : "通过已连接的知乎开放平台账号读取";
+                check.ToolTip = channel;
+                check.ToolTipOpening += delegate { check.ToolTip = channel + "\n" + account.ProfileSourceStatus(key); };
+                check.Click += delegate {
+                    try {
+                        account.SetProfileAccess(key, check.IsChecked == true);
+                        zhihuFoldersRevision = account.Revision;
+                        if (key == "favorites") {
+                            if (check.IsChecked != true) zhihuFolders = null;
+                            RefreshStage();
+                        }
+                    }
+                    catch (Exception ex) {
+                        check.IsChecked = account.ProfileAccess(key);
+                        ReadingFeedback(ex.Message);
+                    }
+                };
+                choices.Children.Add(check);
+            }
+            body.Children.Add(choices);
+            var enable = Paper.Button("全部开启", delegate {
+                SettingAction(delegate { account.SetAllProfileAccess(true); zhihuFoldersRevision = account.Revision; }, "已允许查看全部主页栏目。");
+            });
+            var disable = Paper.Button("全部关闭", delegate {
+                SettingAction(delegate {
+                    account.SetAllProfileAccess(false); zhihuFolders = null; zhihuFoldersRevision = account.Revision;
+                }, "已关闭全部主页栏目。");
+            });
+            var batch = Paper.Buttons(enable, disable);
+            batch.Margin = new Thickness(0, 5, 0, 0); body.Children.Add(batch);
+            var card = Paper.Card(body, new Thickness(12, 9, 10, 9), Paper.White, Paper.Line, 6);
+            card.Margin = new Thickness(0, 3, 0, 9);
+            form.Children.Add(card);
+        }
+
         private void BuildZhihuReader(StackPanel form)
         {
             form.Children.Clear();
@@ -186,15 +237,34 @@ namespace ZhihuPet
             var header = new DockPanel();
             var back = Paper.Button("返回设置", delegate { settingsMessage = ""; RefreshStage(); });
             DockPanel.SetDock(back, Dock.Right); header.Children.Add(back);
-            header.Children.Add(Paper.Text(service.Zhihu.SelectedFolderTitle ?? "最近收藏", 18, Paper.Ink, true));
+            header.Children.Add(Paper.Text("我的主页内容", 18, Paper.Ink, true));
             form.Children.Add(header);
+            var account = service.Zhihu;
+            var allowed = ZhihuAccountService.ProfileSources.Where(s => account.ProfileAccess(s.Key)).ToList();
+            if (allowed.Count == 0) {
+                form.Children.Add(Paper.Text("还没有开启栏目。返回设置，勾选你愿意让她看的内容。", 13, Paper.Soft));
+                return;
+            }
+            var picker = Paper.Choice();
+            foreach (var source in allowed) picker.Items.Add(new ComboBoxItem { Tag = source.Key, Content = source.Label });
+            AutomationProperties.SetName(picker, "查看主页栏目");
+            Paper.Labelled(form, "查看栏目", picker);
             var posts = new StackPanel { Margin = new Thickness(0, 10, 0, 4) };
             form.Children.Add(posts);
-            var paging = new ZhihuReader(this, posts);
-            var controls = Paper.Buttons(paging.Previous, paging.Next);
+            var controls = new WrapPanel();
             form.Children.Add(controls);
-            form.Unloaded += delegate { paging.Cancel(); };
-            paging.Start();
+            ZhihuReader paging = null;
+            picker.SelectionChanged += delegate {
+                if (paging != null) paging.Cancel();
+                posts.Children.Clear(); controls.Children.Clear();
+                var item = picker.SelectedItem as ComboBoxItem;
+                if (item == null) return;
+                paging = new ZhihuReader(this, posts, (string)item.Tag);
+                controls.Children.Add(paging.Previous); controls.Children.Add(paging.Next);
+                paging.Start();
+            };
+            form.Unloaded += delegate { if (paging != null) paging.Cancel(); };
+            picker.SelectedIndex = Math.Max(0, allowed.FindIndex(s => s.Key == "favorites"));
         }
 
         private sealed class ZhihuReader
@@ -203,14 +273,15 @@ namespace ZhihuPet
             private readonly StackPanel list;
             private readonly DeskPanel owner;
             private readonly int revision;
+            private readonly string key;
             private readonly List<ZhihuPostPage> pages = new List<ZhihuPostPage>();
             private int index, start;
             private CancellationTokenSource request;
             internal readonly Button Previous, Next;
 
-            internal ZhihuReader(DeskPanel owner, StackPanel list)
+            internal ZhihuReader(DeskPanel owner, StackPanel list, string key)
             {
-                this.owner = owner; this.list = list; revision = owner.service.Zhihu.Revision;
+                this.owner = owner; this.list = list; this.key = key; revision = owner.service.Zhihu.Revision;
                 Previous = Paper.Button("上一页", delegate {
                     if (start >= PageSize) start -= PageSize;
                     else if (index > 0)
@@ -237,18 +308,25 @@ namespace ZhihuPet
                 if (request != null) return;
                 var loading = new CancellationTokenSource();
                 request = loading; Previous.IsEnabled = Next.IsEnabled = false;
-                var status = Paper.Text("正在读取收藏…", 12, Paper.Soft); list.Children.Add(status);
+                var account = owner.service.Zhihu;
+                var status = Paper.Text("正在读取这一栏…", 12, Paper.Soft); list.Children.Add(status);
                 try
                 {
-                    var page = await owner.service.Zhihu.BrowseAsync(offset, loading.Token);
-                    if (loading.IsCancellationRequested || owner.service.Zhihu.Revision != revision || owner.quitting) return;
+                    var page = key == "favorites" ? await account.BrowseAsync(offset, loading.Token)
+                        : new ZhihuPostPage { Items = await account.ReadProfileSourceAsync(key, loading.Token), IsEnd = true };
+                    if (loading.IsCancellationRequested || account.Revision != revision || !account.ProfileAccess(key) || owner.quitting) return;
                     pages.Add(page); index = pages.Count - 1; start = 0; Render();
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)
                 {
+                    if (loading.IsCancellationRequested || account.Revision != revision || owner.quitting) return;
                     Render();
                     list.Children.Add(Paper.Text(ex.Message, 12, Paper.Coral));
+                    if (ZhihuAccountService.ProfileSources.Any(s => s.Key == key && s.Web)) {
+                        var open = Paper.Button("一起看知乎", owner.OpenReadingTogether);
+                        open.HorizontalAlignment = HorizontalAlignment.Left; list.Children.Add(open);
+                    }
                     if (pages.Count == 0) { Next.Content = "重新读取"; Next.IsEnabled = true; }
                 }
                 finally { request = null; loading.Dispose(); }
@@ -261,14 +339,26 @@ namespace ZhihuPet
                 if (pages.Count == 0) return;
                 var page = pages[index];
                 int end = Math.Min(start + PageSize, page.Items.Count);
-                if (page.Items.Count == 0) list.Children.Add(Paper.Text("这一页没有可显示的公开帖子。", 13, Paper.Soft));
+                if (page.Items.Count == 0) list.Children.Add(Paper.Text("这一栏暂时没有读到内容。", 13, Paper.Soft));
                 for (int i = start; i < end; i++)
                 {
                     var post = page.Items[i];
                     var row = new StackPanel { Margin = new Thickness(0, 0, 0, 7) };
-                    owner.AddSourceLinks(row, new List<ChatSource> { new ChatSource { Title = post.Title, Url = post.Url } });
+                    if (ZhihuOfficialClient.IsPostUrl(post.Url))
+                        owner.AddSourceLinks(row, new List<ChatSource> { new ChatSource { Title = post.Title, Url = post.Url } });
+                    else if (ZhihuBrowserWindow.Allowed(post.Url)) {
+                        var link = Paper.Button("↗ " + post.Title, delegate { owner.OpenZhihuBrowser(post.Url); });
+                        link.HorizontalAlignment = HorizontalAlignment.Left; row.Children.Add(link);
+                    }
+                    else row.Children.Add(Paper.Text(post.Title, 14, Paper.Ink, true));
                     if (!String.IsNullOrWhiteSpace(post.Author))
                         row.Children.Add(Paper.Text(post.Author, 12, Paper.Soft));
+                    if (!String.IsNullOrWhiteSpace(post.Summary)) {
+                        var excerpt = Paper.Text(post.Summary, 12, Paper.Soft);
+                        excerpt.MaxHeight = 40;
+                        excerpt.TextTrimming = TextTrimming.CharacterEllipsis;
+                        row.Children.Add(excerpt);
+                    }
                     list.Children.Add(row);
                 }
                 Next.IsEnabled = end < page.Items.Count || index + 1 < pages.Count || (!page.IsEnd && page.NextOffset != null);

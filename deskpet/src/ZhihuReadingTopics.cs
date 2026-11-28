@@ -8,6 +8,7 @@ namespace ZhihuPet
     internal sealed class ReadingTopic
     {
         internal string Query, Source;
+        internal string ProfileSource, ActivitySource;
         internal bool Personal;
         internal string Reason { get { return Source + " · " + Query; } }
     }

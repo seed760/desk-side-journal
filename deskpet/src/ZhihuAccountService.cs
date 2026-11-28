@@ -18,11 +18,15 @@ namespace ZhihuPet
             public string EncryptedSecret { get; set; }
             public string FolderId { get; set; }
             public string FolderTitle { get; set; }
+            public Dictionary<string, bool> ProfilePermissions { get; set; }
+            public string WebOwner { get; set; }
         }
 
         private readonly object gate = new object();
         private readonly string file;
         private readonly ZhihuOfficialClient client;
+        private readonly Func<string> browserDataDirectory;
+        internal string BrowserDataDirectory { get { return browserDataDirectory(); } }
         private Account account = new Account();
         private List<ZhihuFolder> knownFolders = new List<ZhihuFolder>();
         private int revision, connectionAttempt, topicIndex;
@@ -32,10 +36,11 @@ namespace ZhihuPet
         internal ZhihuAccountService(string directory, ZhihuOfficialClient client)
             : this(directory, client, TimeSpan.FromMinutes(5)) { }
 
-        internal ZhihuAccountService(string directory, ZhihuOfficialClient client, TimeSpan favoritesInterval)
+        internal ZhihuAccountService(string directory, ZhihuOfficialClient client, TimeSpan favoritesInterval, Func<string> browserDirectory = null)
         {
             if (favoritesInterval <= TimeSpan.Zero) throw new ArgumentOutOfRangeException("favoritesInterval");
             syncInterval = favoritesInterval;
+            browserDataDirectory = browserDirectory ?? (() => directory);
             file = Path.Combine(directory, "zhihu-account.json");
             this.client = client;
             if (!File.Exists(file)) return;
@@ -77,6 +82,7 @@ namespace ZhihuPet
         internal Task<List<ZhihuFolder>> ListFoldersAsync(CancellationToken token)
         {
             return Read(async (current, secret, cancel) => {
+                RequireProfileAccess("favorites");
                 var folders = await client.ListFoldersAsync(secret, cancel).ConfigureAwait(false);
                 lock (gate) { cancel.ThrowIfCancellationRequested(); knownFolders = folders.ToList(); }
                 return folders;
@@ -92,7 +98,8 @@ namespace ZhihuPet
                 if (folder != null && selected == null) throw new InvalidOperationException("请刷新列表后重新选择收藏夹。");
                 if (account.FolderId == (selected == null ? null : selected.Id)) return;
                 var updated = new Account { EncryptedSecret = account.EncryptedSecret,
-                    FolderId = selected == null ? null : selected.Id, FolderTitle = selected == null ? null : selected.Title };
+                    FolderId = selected == null ? null : selected.Id, FolderTitle = selected == null ? null : selected.Title,
+                    ProfilePermissions = account.ProfilePermissions, WebOwner = account.WebOwner };
                 Save(updated);
                 ResetTo(updated);
                 ++connectionAttempt;
@@ -121,6 +128,7 @@ namespace ZhihuPet
         {
             account = updated;
             revision++;
+            ResetProfileReads();
             ResetFavoritesSync();
             topicIndex = 0;
             displayed.Clear();
@@ -192,6 +200,7 @@ namespace ZhihuPet
         internal Task<ZhihuPostPage> BrowseAsync(string offset, CancellationToken token)
         {
             return Read(async (current, secret, cancel) => {
+                RequireProfileAccess("favorites");
                 if (!String.IsNullOrEmpty(current.FolderId))
                     return await client.GetFolderPageAsync(secret, current.FolderId, offset, cancel).ConfigureAwait(false);
                 return new ZhihuPostPage { Items = await client.RecentAsync(secret, cancel).ConfigureAwait(false), IsEnd = true };

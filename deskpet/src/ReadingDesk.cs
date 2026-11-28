@@ -39,7 +39,7 @@ namespace ZhihuPet
                 return;
             }
             int revision = ZhihuAccount.Revision;
-            zhihuBrowser = new ZhihuBrowserWindow(service.ChatDataDirectory, url,
+            zhihuBrowser = new ZhihuBrowserWindow(ZhihuAccount.BrowserDataDirectory, url,
                 cards => Knowledge.AcceptHotPage(cards), cards => {
                     if (DesktopPrefs.AllowZhihuReading) Reader.SetPageRecommendations(cards, revision);
                 });

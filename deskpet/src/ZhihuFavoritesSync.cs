@@ -84,7 +84,7 @@ namespace ZhihuPet
         {
             lock (gate)
             {
-                if (syncTimer != null) syncTimer.Change(IsConnected ? 0 : Timeout.Infinite, Timeout.Infinite);
+                if (syncTimer != null) syncTimer.Change(IsConnected && ProfileAccess("favorites") ? 0 : Timeout.Infinite, Timeout.Infinite);
             }
         }
 
@@ -100,7 +100,7 @@ namespace ZhihuPet
         {
             lock (gate)
             {
-                if (syncStopped || !IsConnected || syncError is ZhihuAuthorizationException) return;
+                if (syncStopped || !IsConnected || !ProfileAccess("favorites") || syncError is ZhihuAuthorizationException) return;
                 var remaining = nextSyncUtc - DateTime.UtcNow;
                 if (pendingSync == null && remaining > TimeSpan.Zero)
                     syncTimer.Change(remaining, Timeout.InfiniteTimeSpan);
@@ -230,6 +230,7 @@ namespace ZhihuPet
             {
                 CheckRunning();
                 token.ThrowIfCancellationRequested();
+                RequireProfileAccess("favorites");
                 if (!Object.ReferenceEquals(account, current)) throw new OperationCanceledException();
                 if (!IsConnected) throw new InvalidOperationException("请先到「设置 → 知乎」连接你的账号。");
                 if (!force && pendingSync == null && DateTime.UtcNow < nextSyncUtc) return AvailableSnapshot(false);
