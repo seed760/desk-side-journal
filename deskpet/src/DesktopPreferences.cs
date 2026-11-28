@@ -15,6 +15,12 @@ namespace ZhihuPet
         public bool MuteLetters { get; set; }
         public string LastJournalPage { get; set; }
         public bool MuteInterfaceSounds { get; set; }
+        private int interfaceVolume = 100;
+        public int InterfaceVolume
+        {
+            get { return interfaceVolume; }
+            set { interfaceVolume = Math.Max(0, Math.Min(100, value)); }
+        }
         public bool AllowZhihuReading { get; set; }
         public int ReadingPace { get; set; }
         public long? SpeechRemainingTicks { get; set; }

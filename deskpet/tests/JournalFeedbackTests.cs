@@ -13,6 +13,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace ZhihuPet
@@ -175,6 +176,60 @@ namespace ZhihuPet
             Pump(480);
         }
 
+        private static void VolumeSettings(string directory)
+        {
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "desktop.json");
+            File.WriteAllText(path, "{\"InterfaceVolume\":270}");
+            Check(DesktopPreferences.Load(directory).InterfaceVolume == 100, "Reject volume above the original gain.");
+            File.WriteAllText(path, "{\"InterfaceVolume\":-5}");
+            Check(DesktopPreferences.Load(directory).InterfaceVolume == 0, "Reject negative volume.");
+            File.WriteAllText(path, "{\"MuteInterfaceSounds\":true}");
+            var journal = new DeskPanel(new CompanionService("测试", directory)) {
+                Left = -2000, Top = -2000, WindowStartupLocation = WindowStartupLocation.Manual,
+                ShowInTaskbar = false, ShowActivated = false };
+            var heard = new List<string>();
+            JournalFeedback.Install(journal.DesktopPrefs, (cue, level) => heard.Add(cue + "/" + level));
+            try
+            {
+                journal.Navigate("settings"); journal.Show(); journal.UpdateLayout();
+                Find<Button>(journal).Single(b => Equals(b.Content, "声音")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                journal.UpdateLayout();
+                var slider = Find<Slider>(journal).Single(s => AutomationProperties.GetName(s) == "界面音量");
+                var range = (IRangeValueProvider)UIElementAutomationPeer.CreatePeerForElement(slider).GetPattern(PatternInterface.RangeValue);
+                Check(range.Value == 100 && range.Minimum == 0 && range.Maximum == 100 && heard.Count == 0,
+                    "Opening sound settings preserves old volume/mute and exposes the native range.");
+                range.SetValue(12); range.SetValue(37); Pump(450); journal.UpdateLayout();
+                Check(DesktopPreferences.Load(directory).InterfaceVolume == 37 && heard.Count == 0 &&
+                    Find<TextBlock>(journal).Any(t => t.Text == "37%"), "Adjustment while muted is saved and displayed silently.");
+                var thumb = ((Track)slider.Template.FindName("PART_Track", slider)).Thumb;
+                var position = thumb.TranslatePoint(new Point(thumb.ActualWidth / 2, 0), slider).X / slider.ActualWidth;
+                Check(position > .34 && position < .4, "Slider thumb tracks the displayed value.");
+
+                var mute = Find<Button>(journal).Single(b => AutomationProperties.GetAutomationId(b) == "JournalSoundSwitch");
+                mute.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                range.SetValue(71); range.SetValue(54); Pump(450);
+                Check(heard.SequenceEqual(new[] { "button-tap/37", "button-tap/54" }), "Unmute restores previous volume; rapid moves yield one preview.");
+                string preview = Environment.GetEnvironmentVariable("DESKPET_VOLUME_PREVIEW");
+                if (!String.IsNullOrWhiteSpace(preview))
+                {
+                    var root = (FrameworkElement)journal.Content;
+                    var image = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth), (int)Math.Ceiling(root.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+                    image.Render(root);
+                    var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(image));
+                    using (var file = File.Create(preview)) encoder.Save(file);
+                }
+                range.SetValue(0); Pump(430);
+                JournalFeedback.Play("paper-page"); JournalFeedback.Play("mouse-click");
+                Check(heard.Count == 2 && !DesktopPreferences.Load(directory).MuteInterfaceSounds, "Zero silences every cue independently of mute.");
+                range.SetValue(23); JournalFeedback.Play("paper-page"); JournalFeedback.Play("mouse-click");
+                journal.Hide(); Pump(430);
+                Check(DesktopPreferences.Load(directory).InterfaceVolume == 23 &&
+                    heard.Skip(2).SequenceEqual(new[] { "paper-page/23", "mouse-click/23" }), "All cues use new volume immediately; hiding saves without a preview.");
+            }
+            finally { journal.ShutdownPanel(); }
+        }
+
         private static void Picker(ComboBox combo, PasswordBox password, List<string> sounds)
         {
             if (SystemParameters.HighContrast) return;
@@ -237,7 +292,8 @@ namespace ZhihuPet
             string directory = Path.Combine(Path.GetFullPath(fixtureRoot), "ZhihuPet-feedback-" + Guid.NewGuid().ToString("N"));
             var settings = new DesktopPreferences();
             var sounds = new List<string>();
-            JournalFeedback.Install(settings, sounds.Add); JournalFeedback.Install(settings, sounds.Add);
+            Action<string, int> record = (cue, level) => sounds.Add(cue);
+            JournalFeedback.Install(settings, record); JournalFeedback.Install(settings, record);
             var sound = JournalFeedback.SoundButton(settings, directory);
             var editor = Paper.Input(); var readOnly = new TextBox { IsReadOnly = true };
             var password = Paper.Secret();
@@ -292,7 +348,8 @@ namespace ZhihuPet
                     Check(layer.GetAdorners(root) == null || !layer.GetAdorners(root).OfType<PencilSpark>().Any(),
                         "Hiding the window stops unfinished effects immediately");
                 }
-                Console.WriteLine("Journal feedback passed: native cursors, pencil hotspot, click animation, PCM cues, mute, popup mouse/keyboard/automation, and secure password input.");
+                VolumeSettings(Path.Combine(directory, "volume"));
+                Console.WriteLine("Journal feedback passed: native cursors, animation, PCM cues, mute, volume slider and persistence, popup automation, and secure input.");
             }
             finally
             {

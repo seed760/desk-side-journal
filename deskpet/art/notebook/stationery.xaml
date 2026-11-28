@@ -4,6 +4,50 @@
   <ControlTemplate x:Key="PageTrackButton" TargetType="RepeatButton">
     <Border Background="Transparent"/>
   </ControlTemplate>
+  <ControlTemplate x:Key="VolumeTrack" TargetType="Slider">
+    <Grid Background="Transparent" Margin="2,0">
+      <Border Height="4" Margin="5,0" VerticalAlignment="Center" Background="#DCE6ED" CornerRadius="2"/>
+      <Track x:Name="PART_Track" Orientation="Horizontal">
+        <Track.DecreaseRepeatButton>
+          <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+            <RepeatButton.Template>
+              <ControlTemplate TargetType="RepeatButton">
+                <Grid Background="Transparent">
+                  <Border Height="4" VerticalAlignment="Center" Background="#6993B7" CornerRadius="2"/>
+                </Grid>
+              </ControlTemplate>
+            </RepeatButton.Template>
+          </RepeatButton>
+        </Track.DecreaseRepeatButton>
+        <Track.Thumb>
+          <Thumb x:Name="Knob" Width="20" Background="#FFFDF7" BorderBrush="#557EA1">
+            <Thumb.Template>
+              <ControlTemplate TargetType="Thumb">
+                <Grid Background="Transparent">
+                  <Border Width="16" Height="19" CornerRadius="5" Background="{TemplateBinding Background}"
+                          BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1.5">
+                    <Path HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="#80A3BB"
+                          StrokeThickness="1.2" Data="M0,0 L0,7 M3,0 L3,7"/>
+                  </Border>
+                </Grid>
+              </ControlTemplate>
+            </Thumb.Template>
+          </Thumb>
+        </Track.Thumb>
+        <Track.IncreaseRepeatButton>
+          <RepeatButton Command="Slider.IncreaseLarge" Focusable="False" Template="{StaticResource PageTrackButton}"/>
+        </Track.IncreaseRepeatButton>
+      </Track>
+    </Grid>
+    <ControlTemplate.Triggers>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter TargetName="Knob" Property="BorderBrush" Value="#203E61"/>
+      </Trigger>
+      <Trigger Property="IsMouseOver" Value="True">
+        <Setter TargetName="Knob" Property="Background" Value="#E5F1FA"/>
+      </Trigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate>
   <Style x:Key="PageScrollBar" TargetType="ScrollBar">
     <Style.Resources>
       <!-- Track allocates at least half this metric. Thumb.MinHeight alone is

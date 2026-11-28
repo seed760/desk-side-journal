@@ -15,13 +15,13 @@ namespace ZhihuPet
         private static readonly Dictionary<string, byte[]> samples = new Dictionary<string, byte[]>();
         private static readonly Semaphore slots = new Semaphore(8, 8);
 
-        internal static void Play(string cue)
+        internal static void Play(string cue, int volume)
         {
-            if (!slots.WaitOne(0)) return;
+            if (volume <= 0 || !slots.WaitOne(0)) return;
             ThreadPool.QueueUserWorkItem(delegate {
                 try
                 {
-                    uint result = PlayToCompletion(cue);
+                    uint result = PlayToCompletion(cue, volume);
                     if (result != 0) Report(cue, "waveOut error " + result);
                 }
                 catch (IOException ex) { Report(cue, ex.Message); }
@@ -102,9 +102,26 @@ namespace ZhihuPet
         [DllImport("winmm.dll")] private static extern uint waveOutReset(IntPtr output);
         [DllImport("winmm.dll")] private static extern uint waveOutClose(IntPtr output);
 
-        internal static uint PlayToCompletion(string cue)
+        // Scale a private buffer for this voice; overlapping cues can share the original recording.
+        internal static byte[] AtVolume(byte[] source, int percent)
         {
-            byte[] pcm = Load(cue);
+            if (percent >= 100) return source;
+            var scaled = new byte[source.Length];
+            if (percent <= 0) return scaled;
+            for (int i = 0; i < source.Length; i += 2)
+            {
+                short sample = unchecked((short)(source[i] | source[i + 1] << 8));
+                int value = sample * percent / 100;
+                scaled[i] = unchecked((byte)value);
+                scaled[i + 1] = unchecked((byte)(value >> 8));
+            }
+            return scaled;
+        }
+
+        internal static uint PlayToCompletion(string cue, int volume = 100)
+        {
+            if (volume <= 0) return 0;
+            byte[] pcm = AtVolume(Load(cue), volume);
             var format = new WaveFormat { Tag = 1, Channels = 1, Rate = 22050, BytesPerSecond = 44100, Alignment = 2, Bits = 16 };
             using (var signal = new AutoResetEvent(false))
             {

@@ -1,9 +1,12 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace ZhihuPet
 {
@@ -30,15 +33,15 @@ namespace ZhihuPet
             var page = new Grid();
             page.RowDefinitions.Add(Paper.Row()); page.RowDefinitions.Add(Paper.Row()); page.RowDefinitions.Add(Paper.Row(true));
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-            var tabs = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            var tabs = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             DockPanel.SetDock(tabs, Dock.Right); head.Children.Add(tabs);
             head.SizeChanged += delegate {
-                DockPanel.SetDock(tabs, head.ActualWidth < 355 ? Dock.Bottom : Dock.Right);
+                DockPanel.SetDock(tabs, head.ActualWidth < 405 ? Dock.Bottom : Dock.Right);
             };
-            foreach (var id in new[] { "api", "zhihu", "persona", "memory" })
+            foreach (var id in new[] { "api", "zhihu", "persona", "memory", "sound" })
             {
                 var tab = id;
-                var b = Paper.Button(tab == "api" ? "接口" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : "记忆",
+                var b = Paper.Button(tab == "api" ? "接口" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : tab == "memory" ? "记忆" : "声音",
                     delegate { settingsPart = tab; settingsMessage = ""; RefreshStage(); });
                 bool active = id == settingsPart || (id == "zhihu" && settingsPart == "reading");
                 b.Template = Paper.ButtonSkin(3);
@@ -58,9 +61,60 @@ namespace ZhihuPet
             else if (settingsPart == "zhihu") BuildZhihuSettings(form);
             else if (settingsPart == "reading") BuildReadingDesk(form);
             else if (settingsPart == "persona") BuildPersonaSettings(form);
+            else if (settingsPart == "sound") BuildSoundSettings(form);
             else BuildMemory(form);
             var scroll = Paper.Scroll(form); scroll.Padding = new Thickness(0, 0, 4, 0);
             Paper.Put(page, Paper.Card(scroll, new Thickness(15, 9, 10, 11), NotebookInserts.Ruled, Paper.Line, 5), 2); return page;
+        }
+        private void BuildSoundSettings(StackPanel form)
+        {
+            var body = new StackPanel();
+            var heading = new DockPanel();
+            var percent = Paper.Text(DesktopPrefs.InterfaceVolume + "%", 18, Paper.Blue, true);
+            DockPanel.SetDock(percent, Dock.Right);
+            heading.Children.Add(percent);
+            heading.Children.Add(Paper.Text("界面音量", 18, Paper.Ink, true));
+            body.Children.Add(heading);
+            const string scope = "按钮、空白处点击和翻页的声音";
+            var detail = Paper.Text(scope, 12, Paper.Soft);
+            detail.Margin = new Thickness(0, 4, 0, 8); body.Children.Add(detail);
+
+            var slider = new Slider { Minimum = 0, Maximum = 100, Value = DesktopPrefs.InterfaceVolume, Height = 30,
+                SmallChange = 1, LargeChange = 10, TickFrequency = 1, IsSnapToTickEnabled = true, IsMoveToPointEnabled = true };
+            if (!SystemParameters.HighContrast) slider.Template = (ControlTemplate)Stationery.Resources["VolumeTrack"];
+            AutomationProperties.SetName(slider, "界面音量");
+            body.Children.Add(slider);
+            var scale = new DockPanel();
+            var full = Paper.Text("原始音量", 11, Paper.Soft);
+            DockPanel.SetDock(full, Dock.Right); scale.Children.Add(full);
+            scale.Children.Add(Paper.Text("无声", 11, Paper.Soft)); body.Children.Add(scale);
+            var card = Paper.Card(body, new Thickness(14, 12, 14, 12), Paper.White, Paper.Line, 6);
+            card.Margin = new Thickness(0, 6, 0, 6); form.Children.Add(card);
+
+            // Changes apply instantly. Save and play one sample after a drag or a burst of arrow keys.
+            var settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+            bool pending = false;
+            Action<bool> finish = delegate(bool preview) {
+                settle.Stop();
+                if (!pending) return;
+                pending = false;
+                try { DesktopPrefs.Save(service.DataDirectory); }
+                catch (Exception ex) {
+                    if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                    detail.Text = "当前音量已生效，保存失败。"; detail.Foreground = Paper.Coral;
+                    return;
+                }
+                detail.Text = scope; detail.Foreground = Paper.Soft;
+                if (preview) JournalFeedback.Play("button-tap");
+            };
+            settle.Tick += delegate { finish(slider.IsVisible); };
+            slider.ValueChanged += delegate {
+                DesktopPrefs.InterfaceVolume = (int)Math.Round(slider.Value);
+                percent.Text = DesktopPrefs.InterfaceVolume + "%"; pending = true;
+                settle.Stop(); settle.Start();
+            };
+            slider.Unloaded += delegate { finish(false); };
+            slider.IsVisibleChanged += delegate { if (!slider.IsVisible) finish(false); };
         }
         private static void PickerRow(Panel form, string heading, ComboBox select, Action add)
         {

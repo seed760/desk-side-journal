@@ -16,12 +16,12 @@ namespace ZhihuPet
         private static DesktopPreferences preferences;
         private static bool installed;
         private static Cursor arrow, pencil;
-        private static Action<string> playback = InterfaceAudio.Play;
+        private static Action<string, int> playback = InterfaceAudio.Play;
         private static WeakReference blankPress;
         private static Point pressPosition;
         private const string MuteId = "JournalSoundSwitch";
 
-        internal static void Install(DesktopPreferences settings, Action<string> soundOutput = null)
+        internal static void Install(DesktopPreferences settings, Action<string, int> soundOutput = null)
         {
             preferences = settings;
             playback = soundOutput ?? InterfaceAudio.Play;
@@ -166,10 +166,10 @@ namespace ZhihuPet
             feedback.Start();
         }
 
-        private static void Play(string cue)
+        internal static void Play(string cue)
         {
-            if (preferences == null || preferences.MuteInterfaceSounds) return;
-            playback(cue);
+            if (preferences == null || preferences.MuteInterfaceSounds || preferences.InterfaceVolume == 0) return;
+            playback(cue, preferences.InterfaceVolume);
         }
 
         internal static Button SoundButton(DesktopPreferences settings, string directory)
