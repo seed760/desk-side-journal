@@ -110,6 +110,7 @@ namespace ZhihuPet
             var owner = new StoredPersona { Id = "own", Prompt = "你说话温和，习惯用自己的话。", Turns = new List<ChatEntry>() };
             const string input = "我把两张书签放在一起了。你看。";
             var directions = new HashSet<string>();
+            var shapes = new HashSet<string>();
             var notes = new List<MemoryNode>();
             foreach (string feeling in "雀跃、期待、被逗乐、得意、好奇、挂心、放心、感激、害羞、失落、委屈、气恼、无聊、困倦、意外、犹豫".Split('、'))
             {
@@ -121,8 +122,30 @@ namespace ZhihuPet
                     string plan = ConversationVoice.EventTone(feeling,round);
                     Check(system.Contains(plan) && directions.Add(plan) && !system.Contains(owner.Feeling.Quote),
                         "The same outgoing prompt uses each feeling's own attention and own sentence delivery: " + feeling);
+                    string detailed = ConversationVoice.EventTone(feeling,round,input);
+                    Check(system.Contains(detailed) && detailed.Length > plan.Length && detailed.Contains("只借节奏") &&
+                        system.Contains("【文字分享】") && system.Contains("物件照他的原称呼"),
+                        "Only the current rhythm example and a text-grounding direction reach the active chat.");
+                    if (round == 0)
+                        Check(shapes.Add(detailed.Substring(detailed.IndexOf("只借节奏",StringComparison.Ordinal))),
+                            "Each group has an independent rhythm cue.");
                 }
             }
+            owner.Feeling.First = "困倦";
+            const string shortReply = "正文只写一句短话";
+            Check(Request(service,owner,input,notes)[0]["content"].Contains(shortReply) &&
+                !Request(service,owner,"我把书签放在一起了。多聊一点吧。",notes)[0]["content"].Contains(shortReply) &&
+                !Request(service,owner,"我把书签放在一起了。说说你喜欢哪个。",notes)[0]["content"].Contains(shortReply) &&
+                !Request(service,owner,"我把书签放在一起了。分两条回。",notes)[0]["content"].Contains(shortReply),
+                "Only a sleepy, simple text share selects a single sentence; the user's actual request wins.");
+            bool scoped;
+            Check(!service.Context(owner,input,false,null,notes,out scoped,imageAttached:true)[0]["content"].Contains("【文字分享】"),
+                "A real attached picture does not receive the text-only warning.");
+            Check(ConversationVoice.EventTone("好奇",1,input).Contains("窄问题") &&
+                ConversationVoice.EventTone("委屈",1,input).Contains("没有明确冒犯") &&
+                ConversationVoice.EventTone("气恼",0,input).Contains("不假定对方做错") &&
+                ConversationVoice.EventTone("感动",1,input).Contains("不替他补出赠礼"),
+                "The active writing decisions distinguish curiosity from accusations or imagined gifts.");
             owner.Feeling = new CharacterFeeling { First = "挂心", Quote = "小猫今天还没有回家", AtUtc = DateTime.UtcNow.AddMinutes(-1) };
             Check(Request(service,owner,input,notes)[0]["content"].Contains("新话题只承接"), "A new topic may take the pace of an active feeling without reviving its source.");
         }

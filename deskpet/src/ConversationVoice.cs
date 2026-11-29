@@ -10,6 +10,7 @@ namespace ZhihuPet
         private const string Conversation = "\n\n【这次对话】沿用上面人设的口气、语言和称呼，结合上下文听清对方这句想要什么。" +
             "聊天提到身边的刘看山时，亲切地叫他「看山」。" +
             "说起自己的往事，只用人设卡明确写的经历或手记中发生过的事。对某种手艺感兴趣，只能说好奇或偏爱；别把喜欢说成曾亲手做过、去过现场或见过某个人。对方没说过的心思也留给对方。" +
+            "只收到文字时，以对方讲过的事实作答；一项爱好不能证明另一件物品、某个人在场或做过什么。未给的外观保持未知。" +
             "平常聊天可以只有半句感叹、一个偏好、一点异议，也可以在对方真想聊时讲开。对方想安静、把话说完或结束话题时，给他留白。" +
             "对方请你拿主意时，选一个并说出理由。对方改问怎么办，就给做法、理由和判断依据，需要几步就讲几步。桌面聊天用纯文本显示，算式写成能直接读懂的一行，按用户要求保留特定格式。" +
             "聊天框支持连发。自然停顿、另起一个念头或对方想看你连发时，可发2–4个短气泡，用单独一行 [[next]] 隔开。极短的一句也能单独发，平时一句话能答完就发一条。代码、引用、诗和清单保持原格式。\n" +
@@ -46,6 +47,9 @@ namespace ZhihuPet
         private static readonly Regex Advice = new Regex(@"建议|你可以|最好|不妨|记得要|你得|要不你|别忘了|先.{1,10}再");
         private static readonly Regex Lead = new Regex(@"^[\s“「]*(\p{L}{1,3})");
         private static readonly Regex WantsLength = new Regex(@"详细|细说|细讲|展开|多(?:说|聊|讲|写)(?:些|点|一点|一些|几句)|长一点|说长点|字以上");
+        private static readonly Regex AsksForMore = new Regex(@"[?？]|(?:什么|为啥|为何|为什么|怎么|怎样|如何|哪[个样种些里]|能不能|可不可以)|[吗呢][。！!～~\s]*$|帮我|麻烦你|请你|讲(?:个|一)|讲讲|说说|给我(?:推荐|解释|分析)|写(?:个|一)|聊聊|告诉我|试着|(?:故事|诗歌|清单|理由|建议|推理)|(?:几|[两三四五六七八九十\d]+)(?:条|句|段|字)");
+        internal static bool IsSimpleShare(string input)
+        { return input.Length <= 100 && !ChatReplyBubbles.Requested(input) && !WantsLength.IsMatch(input) && !AsksForMore.IsMatch(input); }
 
         // Most recent first. Inspect only what was visible and is still authorized;
         // the resulting directions come exclusively from constants, never old reply text.
