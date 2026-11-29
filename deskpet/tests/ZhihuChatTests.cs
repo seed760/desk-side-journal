@@ -135,6 +135,49 @@ namespace ZhihuPet
             Check(ready(), why);
         }
 
+        static void RetryProfileInJournal(string directory)
+        {
+            var account = new ZhihuAccountService(directory,new ZhihuOfficialClient((uri,key,ct) =>
+                Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+            var service = new CompanionService("伙伴",directory,account);
+            account.ConnectAsync(TestKey,CancellationToken.None).GetAwaiter().GetResult();
+            account.SetAllProfileAccess(false);
+            account.SetProfileAccess("votes",true);
+            int reads = 0;
+            account.ProfileWebRead = (dir,key,cursor,allowed,who,sample,ct) => {
+                Check(key == "votes","The journal retries only the granted section");
+                reads++;
+                return Task.FromResult(new ProfileWebPage { Owner = "https://www.zhihu.com/people/fixture",
+                    Items = new List<ZhihuPost> { new ZhihuPost { Title = "池塘观察", Summary = "测试用的赞同条目",
+                        Url = "https://www.zhihu.com/question/40/answer/52" } } });
+            };
+            var path = Path.Combine(directory,"companion.json");
+            var state = CompanionService.ReadState(path);
+            var turns = state.Character(state.PersonaId).Turns;
+            // Earlier versions saved a normal assistant turn even when it incorrectly denied access.
+            foreach (string text in new[] { "我知乎里赞同的帖子你看的到吗", "现在呢 能看到吗", "现在呢现在呢" }) {
+                turns.Add(new ChatEntry { Role = "user", Content = text });
+                turns.Add(new ChatEntry { Role = "assistant", Content = "我只读到了之前的资料。\n\n主页里的赞同和动态我没有接口去翻。" });
+            }
+            File.WriteAllText(path,new JavaScriptSerializer().Serialize(state),Encoding.UTF8);
+            var panel = new DeskPanel(service) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
+            var prior = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(panel.Dispatcher));
+            try {
+                panel.Show(); panel.Navigate("chat"); panel.UpdateLayout();
+                var field = typeof(DeskPanel).GetField("composer", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                ((TextBox)field.GetValue(panel)).Text = "现在呢现在呢";
+                Buttons(panel).Single(b => Equals(b.Content,"发送")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WaitFor(() => {
+                    panel.UpdateLayout();
+                    return !panel.WaitingForReply && Buttons(panel).Any(b => AutomationProperties.GetName(b) == "打开知乎原帖：池塘观察");
+                }, "Retrying the real legacy chat through the Send button shows the actual profile result and link");
+                Check(reads == 1 && service.History.Last().Sources.Single().Url.EndsWith("/52"),
+                    "One profile read supplies the source that appears in the journal, without a model credential");
+            }
+            finally { panel.ShutdownPanel(); SynchronizationContext.SetSynchronizationContext(prior); }
+        }
+
         static void Replies(string directory, TcpListener server)
         {
             var pet = new CompanionService("测试人设",directory);
@@ -430,6 +473,7 @@ namespace ZhihuPet
                 Check(pet.History.Count == savedCount, "Account switch during ranking discards stale result");
                 Replies(Path.Combine(data,"reply-flow"),server);
                 Together(Path.Combine(data,"together"),server,app);
+                RetryProfileInJournal(Path.Combine(data,"profile-retry"));
                 Console.WriteLine("Zhihu chat passed: search, rankings, source links, co-reading drafts and retries, reply visibility, natural closings and optional motions.");
             }
             finally

@@ -30,6 +30,16 @@ namespace ZhihuPet
             Check(parse("在。","在吗").Single() == "在。", "Short ordinary replies stay single");
             Check(parse("嗯。那我再等等。","我不急").Length == 1, "Unmarked ordinary punctuation is not a split request");
             Check(parse("嗯\r\n[[next]]\r\n到了。","到哪了").SequenceEqual(new[] { "嗯","到了。" }), "Model can choose brief bubbles");
+            string[] screenshot = { "还是一样，我能翻到的只有这些。", "主页那边的赞同、动态，一条都没有。" };
+            string raw = String.Join("\r\n　\r\n\r\n",screenshot);
+            Check(parse(raw,"现在呢现在呢").SequenceEqual(screenshot), "Plain paragraphs in the screenshot become two nonempty messages");
+            Check(parse("第一行\r\n第二行","好呀").Single() == "第一行\r\n第二行", "A single CRLF is not a paragraph break");
+            string quote = "她当时说：“先看湖蓝。”\n\n嗯，我也选它。";
+            Check(parse(quote,"你觉得呢").Length == 2, "Inline quotes preserve their text without obscuring a separate thought");
+            const string quotedBlock = "她说：「第一段。\n\n第二段。」";
+            Check(parse(quotedBlock,"聊聊吧").Single() == quotedBlock, "A quotation spanning a paragraph keeps its own line breaks");
+            Check(parse("\n[[next]]\n \n[[next]]\n真的。\n\n还有一句。\n[[next]]\n", "好呀")
+                .SequenceEqual(new[] {"真的。","还有一句。"}), "Mixed empty model separators never create a blank bubble");
             Check(parse("好。先浇水！再等一晚。","分三条告诉我怎么养薄荷").Length == 3, "Requested split survives missing model delimiters");
             Check(parse("嗯。\n[[next]]\n到了。","别分开发，一条就好").Length == 1, "Explicit one-bubble preference wins");
             Check(parse("可以。","你能连发三条消息吗？").Length == 3, "A bare acknowledgment demonstrates the requested number");
@@ -39,13 +49,24 @@ namespace ZhihuPet
             Check(parse(code,"分两条发给我").Single() == code && parse(code,"请原样输出代码").Single() == code, "Fence contents, line endings and code stay intact");
             string table = "| 列一 | 列二 |\n|---|---|\n| A | B。 |";
             Check(parse(table,"分成两条消息").Single() == table, "Markdown table retained");
+            string list = "我会这样做。\n\n1. 先洗菜\n\n2. 再切菜";
+            Check(parse(list,"你有什么建议").Single() == list && parse(raw,"请逐字照录").Single() == raw &&
+                parse(raw,"只发一条").Length == 1, "Lists, literal layout and explicit single-bubble preference are preserved");
             Check(parse("你好\n再见","请原样输出").Single() == "你好\n再见", "Requested layout survives");
             string[] many = parse("一\n[[next]]\n二\n[[next]]\n三\n[[next]]\n四\n[[next]]\n五","随便聊聊");
             Check(many.Length == 4 && many.Last() == "四\n五", "Excess markers merge without dropping text");
             var legacy = new ChatEntry { Role = "assistant", Content = "旧日记\n[[next]]\n还有一段" };
-            Check(ChatReplyBubbles.Read(legacy).Single() == legacy.Content, "Multiline historical entries never get retroactively split");
+            Check(ChatReplyBubbles.Read(legacy, "回顾一下").Single() == legacy.Content, "Old literal marker data has no inferred protocol delimiters");
             legacy.BubbleBreaks = new[] { -3 };
             Check(ChatReplyBubbles.Read(legacy).Single() == legacy.Content, "Invalid optional offsets degrade to full answer");
+            var old = new ChatEntry { Role = "assistant", Content = raw };
+            Check(ChatReplyBubbles.Read(old,"现在呢现在呢").SequenceEqual(screenshot) &&
+                ChatReplyBubbles.Read(old,"按原格式").Single() == raw && old.BubbleBreaks == null && old.Content == raw,
+                "Old prose splits for display only using its own question");
+            Check(ReplyExposure.Visible(old,new[] {2}) == "还是",
+                "A previous-version desktop preview is still measured against its original single bubble");
+            old.ProfileRequestKey = "votes";
+            Check(ChatReplyBubbles.Read(old,"我知乎里赞同的帖子").Single() == raw,"A structured profile receipt retains its original layout");
             var clipped = new ChatEntry();
             ChatReplyBubbles.Store(clipped, new[] { "她  想\n早点回来。", "这句被提醒挡住了" });
             Check(ReplyExposure.Visible(clipped,new[] { 3,0 }) == "她 想", "Desktop exposure includes only the normalized preview actually shown");
@@ -78,7 +99,13 @@ namespace ZhihuPet
                 service.SendAsync("记住：我喜欢薄荷",CancellationToken.None).GetAwaiter().GetResult();
                 string path = Path.Combine(dir,"companion.json");
                 var state = CompanionService.ReadState(path);
-                var answer = state.Character(state.PersonaId).Turns.Last();
+                var turns = state.Character(state.PersonaId).Turns;
+                var answer = turns.Last();
+                var oldText = "以前在小窗聊过的第一段。\r\n\r\n后来补上的第二段。";
+                turns.InsertRange(0,new[] {
+                    new ChatEntry {Role="user", Content="刚才聊到哪里了？"},
+                    new ChatEntry {Role="assistant", Content=oldText}
+                });
                 string[] sample = { "冒芽了。","看山也来瞧了。","明天再量量。" };
                 ChatReplyBubbles.Store(answer,sample);
                 File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
@@ -96,6 +123,10 @@ namespace ZhihuPet
                 Check(pet.CurrentAction == before, "Disabled expressions never interrupt the desktop animation");
                 panel.Navigate("chat"); panel.UpdateLayout();
                 Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate {}));
+                Check(oldText.Split(new[] {"\r\n\r\n"},StringSplitOptions.None).All(part =>
+                    Find<TextBox>(panel).Count(t => t.Text == part) == 1) &&
+                    !Find<TextBox>(panel).Any(t => t.Text == oldText),
+                    "The journal shows two real message cards when reopening an old two-paragraph reply");
                 var shown = new List<string>();
                 panel.ReplyBubbleReceived += shown.Add;
                 var present = typeof(DeskPanel).GetMethod("PresentReply",Private);

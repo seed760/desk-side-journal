@@ -15,7 +15,7 @@ namespace ZhihuPet
             Term("followedCollections","关注的?收藏夹"), Term("followedColumns","关注的?专栏"),
             Term("followedTopics","(?:关注|订阅)的?话题"), Term("subscriptions","(?:关注|订阅)的?问题|问题订阅|订阅"),
             Term("followees","关注的?(?:人|用户|作者)|关注列表|关注"),
-            Term("votes","(?:赞同|赞过|点过赞|点赞)(?:过|了)?"), Term("activities","(?:最近)?动态"),
+            Term("votes","(?:赞同|赞过|点(?:过|了)(?:的)?赞|点赞)(?:过|了)?"), Term("activities","(?:最近)?动态"),
             Term("answer","回答"), Term("question","提问|提出的问题"), Term("article","文章"),
             Term("zvideo","视频"), Term("columns","专栏"), Term("pin","想法"), Term("highlights","划线|划过的线"),
             Term("favorites","(?:公开)?收藏夹?")
@@ -25,37 +25,85 @@ namespace ZhihuPet
 
         private static ZhihuChatRequest ParseProfile(string input, List<ChatEntry> history, string scope, string webOwner)
         {
-            string prior = null;
-            if (history != null && history.Count >= 2) {
-                var reply = history[history.Count-1];
-                if ((reply.ReadingScope == null || reply.ReadingScope == scope) &&
-                    (reply.ProfileWebOwner == null || reply.ProfileWebOwner == webOwner)) {
-                    prior = reply.ProfileRequestKey;
-                    // Chats from before profile lookups were implemented only saved the original question.
-                    if (prior == null) prior = ProfileSubject(history[history.Count-2].Content, false);
-                }
-            }
-            string key = ProfileSubject(input, prior != null);
-            if (key == null && prior != null && Regex.IsMatch(input,
-                @"^\s*(?:那|那么)?(?:现在|这次|刚才)?(?:呢|了)?[\s，,]*(?:你)?(?:还是|已经|还能|能不能|能|可以)?(?:看(?:不|得)?到|看见|读到)?(?:了|吗|么|呢|嘛)?[？?。]?\s*$") &&
-                !String.IsNullOrWhiteSpace(input)) key = prior;
-            return key == null ? null : Create(ZhihuChatAction.Profile, key);
+            var explicitKey = ProfileSubject(input, false);
+            if (explicitKey != null) return Create(ZhihuChatAction.Profile, explicitKey);
+            var section = ProfileSubject(input, true);
+            if (section == null && !ProfileRetry(input)) return null;
+            var prior = PreviousProfileSubject(history, scope, webOwner);
+            return prior == null ? null : Create(ZhihuChatAction.Profile, section ?? prior);
         }
+
+        private static string PreviousProfileSubject(List<ChatEntry> history, string scope, string webOwner)
+        {
+            // Legacy model answers have no tool marker. Walk back through consecutive user retries
+            // and section changes to a real user request. Assistant prose cannot authorize a read.
+            string section = null;
+            for (int i = history == null ? -1 : history.Count - 2; i >= 0; i -= 2) {
+                var question = history[i];
+                var reply = history[i + 1];
+                if (question.Role != "user" || reply.Role != "assistant" || question.PictureId != null ||
+                    question.DiscussionExcerpt != null || question.ExcludeFromContext || reply.Silent ||
+                    reply.ReadingScope != null && reply.ReadingScope != scope ||
+                    reply.ProfileWebOwner != null && reply.ProfileWebOwner != webOwner) break;
+                var key = reply.ProfileRequestKey ?? ProfileSubject(question.Content, false);
+                if (key != null) return section ?? key;
+                if (ProfileRetry(question.Content)) continue;
+                var fragment = ProfileSubject(question.Content, true);
+                if (fragment == null) break;
+                if (section == null) section = fragment;
+            }
+            return null;
+        }
+
+        private static bool ProfileRetry(string input)
+        {
+            if (String.IsNullOrWhiteSpace(input) || input.Length > 80) return false;
+            var text = ProfileText(input);
+            text = Regex.Replace(text, @"^(?:我(?:刚刚?|现在|已经)?(?:重新)?(?:登(?:录|上)(?:知乎)?|开(?:了|好)?(?:查看)?权限|打开(?:了)?权限|授权)|(?:查看)?权限(?:我)?(?:刚刚?|已经|现在)?(?:开启|开好|打开|开|授权))(?:好了|好|了)?", "");
+            // Repeated spoken nudges such as “现在呢，现在呢？” still request one fresh read.
+            text = Regex.Replace(text, @"(?<nudge>现在呢|这次呢|现在可以了吗|能看到了吗|再看看)\k<nudge>+", "${nudge}");
+            return RetryQuestion.IsMatch(text);
+        }
+
+        private static readonly Regex RetryQuestion = new Regex(
+            @"^(?:那(?:么)?|嗯)?" +
+            @"(?:(?:现在|这次|这回|刚才)(?:呢|了)?(?:你)?(?:还是|已经)?(?:能不能|可以|能|还)?(?:看得到|看不到|看到|看见|读到|打开|进去)?(?:了吗|了没|了|吗|么|呢|呀|啊)?|" +
+            @"(?:你)?(?:还是|现在)?(?:能不能|可不可以|可以|能|还)?(?:看得到|看不到|看到|看见|读到|进去)(?:了吗|了没|了|吗|么|呢|呀|啊)?|" +
+            @"(?:你)?(?:重新|再)?(?:帮我)?(?:看看|看下|看一下|试试|试一下|刷新一下)(?:呢|吧|呀)?|(?:好了|可以了|行了)吗)$");
+
+        private static string ProfileText(string input)
+        {
+            return Regex.Replace(input.Trim(), @"[\s？?，,。！!~～]", "").Replace("看的到","看得到");
+        }
+
+        // Keep the subject intact and normalize access questions on either side of it:
+        // “能看看 [我的主页] 吗” and “[我点过的赞]，你这边能看见了没” share one subject.
+        private const string AccessVerb = @"(?:看不看得到|看得到|看不到|看不见|看见|看到|读不到|读到|查看|读取|打开|访问|浏览)";
+        private static readonly Regex AskAccessFirst = new Regex(
+            @"^(?:为什么|为啥|怎么就|怎么)?(?:你(?:这边|那边)?)?(?:现在|刚才|目前)?(?:还是|仍然|依然|就)?(?:还|已经)?(?:没法|无法|不能|能不能|可以|能)?" +
+            AccessVerb + @"(?=我|自己的?知乎主页|知乎)");
+        private static readonly Regex AskAccessLast = new Regex(
+            @"(?:呢|吗|嘛|么|吧|呀|啊)?(?:你(?:这边|那边)?)?(?:现在|目前|这次|都)?(?:还|已经)?(?:能不能|可不可以|可以|能)?" +
+            AccessVerb + @"(?:了没(?:有)?|了|没(?:有)?)?(?:吗|呢|么|嘛|吧|呀|啊)?$");
 
         private static string ProfileSubject(string input, bool continuing)
         {
             if (String.IsNullOrWhiteSpace(input) || input.Length > 160) return null;
-            string text = Regex.Replace(input.Trim(), @"[\s？?，,。！!]", "");
+            string text = ProfileText(input);
             text = Regex.Replace(text, @"^(?:现在)?(?:还是|仍然)?看不到(?:了)?吗(?:那么|那)", "");
+            text = AskAccessFirst.Replace(text,"");
+            text = Regex.Replace(text, @"^(?:那么|那)?(?:你)?(?:能不能|可不可以|可以|能)?帮我看看?自己(?:的)?知乎主页", "我的知乎主页");
             text = Regex.Replace(text, @"^(?:(?:那么|那|所以|现在|目前|请问|麻烦|请|你|可不可以|能不能|能否|可以|能|直接|帮我|给我|再|试着|主动|查看|看看|看一下|看一眼|看不看得到|看得到|看到|看见|读到|读取|浏览|列出|打开|看))+", "");
+            text = AskAccessFirst.Replace(text,"");
+            text = AskAccessLast.Replace(text,"");
+            text = Regex.Replace(text, @"了没(?:有)?$", "吗");
             if (Regex.IsMatch(text, @"^我(?:最近|之前|以前)?关注(?:了|过)?(?:谁|哪些(?:人|用户|作者))(?:呢|了|呀|啊)?$")) return "followees";
             bool owner = Regex.IsMatch(text, @"^我(?:的)?(?:在)?(?:知乎|(?:个人)?主页)") ||
                 Regex.IsMatch(text, @"^我(?:的)?主业(?:上|里|的)?(?:其他|其它|内容|栏目)") ||
-                Regex.IsMatch(text, @"^我(?:的)?(?:最近|以前|之前)?(?:赞同|点赞|赞过|点过赞)(?:过|了)?的(?:帖子|回答|文章|内容)") ||
+                Regex.IsMatch(text, @"^我(?:的)?(?:最近|以前|之前)?(?:赞同|点赞|赞过|点过赞)(?:过|了)?的(?:[那这](?:篇|些))?(?:帖子|回答|文章|内容)") ||
                 Regex.IsMatch(text, @"^知乎(?:上)?我的");
             if (!owner && (!continuing || Regex.IsMatch(text, @"^(?:他|她|别人|你的|不要|先别|别)"))) return null;
             text = Regex.Replace(text, @"^(?:知乎(?:上)?我的|我(?:的)?(?:在)?(?:知乎)?(?:里|上)?(?:的)?(?:(?:个人)?(?:主页|主业))?(?:上|中|里)?(?:的)?)", "");
-            text = Regex.Replace(text, @"(?:呢|吗|嘛|么|吧|呀|啊)?(?:你)?(?:现在|都)?(?:能不能|可以|能)?(?:看不看得到|看得到|看到|看见|读到)(?:了)?(?:吗|呢|么|嘛)?$", "");
             if (Regex.IsMatch(text, @"^(?:最近|之前|以前)?(?:关注(?:了|过)?(?:谁|哪些(?:人|用户|作者)))(?:呢|了|呀|啊)?$")) return "followees";
             if (Regex.IsMatch(text, @"^(?:最近|之前|以前)?(?:点(?:过|了)?(?:哪些|什么)赞|(?:赞同|点赞|赞)(?:过|了)?(?:什么|哪些)(?:帖子|回答|文章|内容)?)(?:呢|呀|啊)?$")) return "votes";
             if (Regex.IsMatch(text, @"^(?:(?:还|都|能|可以|看|看到|查看|其他|其它|什么|哪些|有|的|里面|全部|所有)*(?:信息|栏目|板块|部分|内容|东西)?(?:呢|吗|么|嘛|吧)?)$"))
@@ -63,7 +111,7 @@ namespace ZhihuPet
             foreach (var term in ProfileTerms)
             {
                 if (!Regex.IsMatch(text, @"^(?:最近|以前|之前|已经)?(?:发表过?的?|发布过?的?|发过的?|写过的?|写的|的)?(?:" + term.Value +
-                    @")(?:过|了)?(?:里|里面|中)?(?:的)?(?:帖子|回答|文章|内容|记录|东西|列表|用户)?(?:都)?(?:有什么|有哪些|有谁)?(?:呢|吗|么|嘛|吧)?$")) continue;
+                    @")(?:过|了)?(?:里|里面|中)?(?:的)?(?:[那这](?:篇|些))?(?:帖子|回答|文章|内容|记录|东西|列表|用户)?(?:都)?(?:有什么|有哪些|有谁)?(?:呢|吗|么|嘛|吧)?$")) continue;
                 // Existing collection commands also understand keyword searches and explicit synchronization.
                 if (term.Key == "favorites" && !input.Contains("主页") && !input.Contains("主业") && input.Contains("我")) return null;
                 return term.Key;

@@ -563,6 +563,71 @@ internal static class ServiceTests
         }
     }
 
+    private static void ImmediateFeeling(string dir)
+    {
+        const string input = "我改了三晚上，今天终于让第一张封面印出来了。";
+        const string detail = "终于让第一张封面印出来了";
+        const string spoken = "第一张，想多看它一眼。";
+        var pet = new CompanionService("说话很轻，对封面的颜色有自己的眼光。",dir);
+        var id = pet.ActivePersona.Id;
+        Func<StoredPersona> read = () => CompanionService.ReadState(Path.Combine(dir,"companion.json")).Character(id);
+        Check(CompanionService.CanOfferFeeling("今天真的好累。") && !CompanionService.CanOfferFeeling("他终于把封面印好了。") &&
+            !CompanionService.CanOfferFeeling("作者说我终于打过了。"), "an implied first person can share how today feels, another person's success stays theirs");
+        var json = new JavaScriptSerializer();
+        Func<string,string> response = line => json.Serialize(new {choices=new[] {new {message=new {content=line}}}});
+        using (var api = new LocalApi()) {
+            pet.SaveProfile(null,"当面反应",api.Url,"trial","",true);
+            api.Body = response(spoken + "\n[[feeling:雀跃|心疼|" + detail + "]]");
+            Check(Send(api,pet,input) == spoken && api.LastRequest.Contains("【此刻的反应】") &&
+                !pet.Transcript.Any(m => m.Content.Contains("[[feeling:")), "one first-turn request delivers speech, hides the receipt");
+            var state = read();
+            Check(state.Feeling != null && state.Feeling.Quote == detail && state.Feeling.Second == "心疼" &&
+                state.Feeling.TurnId == state.Turns[0].LearningId && state.Turns.Count == 2 && !state.Memories.Any(n => n.Text.Contains("雀跃")),
+                "the immediate feeling is linked to the successful turn before background learning, separate from stars");
+            api.Body = WrapModel(new {notes=new object[0],feeling=new {turn=1,quote="我改了三晚上",first="失落"}});
+            var worker = api.AcceptOne();
+            Check(pet.LearnPendingMemoriesAsync(CancellationToken.None).Result == 0 && worker.Wait(5000) && read().Feeling.First == "雀跃",
+                "a late second opinion about the same turn cannot replace the live reaction");
+            api.Body = response("封面印出来那下，还有点高兴。");
+            Send(api,pet,"你现在是什么心情？");
+            Check(api.LastRequest.Contains("【短时心情】") && api.LastRequest.Contains("雀跃、心疼") &&
+                !api.LastRequest.Contains("【此刻的反应】"), "directly asking the pet about her mood recalls its real source");
+            api.Body = response("嗯。\n[[feeling:心疼||随便杜撰的经历]]");
+            Check(Send(api,pet,"我昨天在街口看到了树影。") == "嗯。" && read().Feeling.Quote == detail,
+                "unverifiable source is stripped from chat and never replaces the stored feeling");
+            api.Body = response("嗯。\n[[feeling:不合规范的标签]]");
+            Check(Send(api,pet,"我今天在街口看到了另一棵树。") == "嗯。" && read().Feeling.Quote == detail,
+                "malformed optional metadata cannot spoil a normal spoken answer");
+            const string compliment = "谢谢你陪我看画";
+            api.Body = response("我也爱看。\n[[next]]\n下次还想来。\n[[pet:thanks]]\n[[feeling:开心||" + compliment + "]]");
+            var accepting = api.AcceptOne();
+            ChatEntry split = pet.SendTurnAsync(compliment,CancellationToken.None,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            Check(accepting.Wait(5000) && split.Expression == PetAction.Thanks && ChatReplyBubbles.Read(split).Length == 2 &&
+                !split.Content.Contains("[[") && read().Feeling.First == "开心", "short bubbles, private affect and a motion coexist in one reply");
+            int count = read().Turns.Count;
+            api.Body = response("[[pet:thanks]]\n[[next]]\n[[feeling:开心||" + compliment + "]]");
+            Expect<InvalidDataException>(() => Send(api,pet,compliment));
+            Check(read().Turns.Count == count, "a response made of tags cannot commit an empty or metadata-only bubble");
+            const string literal = "[[feeling:开心||这是代码示例]]";
+            api.Body = response(literal);
+            Check(Send(api,pet,"请逐字输出：" + literal) == literal && !api.LastRequest.Contains("【此刻的反应】") &&
+                read().Feeling.Quote == compliment, "literal formatting keeps text intact without applying it as an emotion");
+            api.Body = response("印出来了。");
+            Send(api,pet,"作者说“我终于把第一张封面印出来了”。");
+            Check(!api.LastRequest.Contains("【此刻的反应】"), "quoting a speaker does not invite first-person emotion capture");
+            Send(api,pet,"我终于把代码修好了，帮我算九点到十点有多久。");
+            Check(!api.LastRequest.Contains("【此刻的反应】") && !api.LastRequest.Contains("【短时心情】"), "the task in a mixed turn takes priority");
+            pet.SetEmotionalContinuity(id,false);
+            Send(api,pet,input);
+            Check(!api.LastRequest.Contains("【此刻的反应】") && read().Feeling == null, "disabling emotional continuity also disables in-turn capture");
+            pet.SetEmotionalContinuity(id,true);
+            api.Body = response("听到了。\n[[feeling:雀跃||" + detail + "]]");
+            api.BeforeReply = delegate { pet.ClearExperience(id); };
+            Expect<OperationCanceledException>(() => Send(api,pet,input));
+            Check(read().Feeling == null, "a stale in-flight response cannot restore a cleared feeling");
+        }
+    }
+
     private static void ModelLearning(string dir)
     {
         var pet = new CompanionService("不应发送给记忆提取器的人设", dir);
@@ -706,7 +771,7 @@ internal static class ServiceTests
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
+        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

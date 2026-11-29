@@ -12,12 +12,60 @@ namespace ZhihuPet
         private static void Check(bool passes, string name)
         { if (!passes) throw new Exception(name); }
 
+        private static void AddOldTurn(List<ChatEntry> history, string question, string reply)
+        {
+            history.Add(new ChatEntry { Role="user", Content=question });
+            history.Add(new ChatEntry { Role="assistant", Content=reply });
+        }
+
+        private static void OldConversation(string question)
+        {
+            const string askOverview = "现在还是看不到吗 那我主业的其他内容呢 你看的到吗";
+            const string retry = "现在呢现在呢";
+            var history = new List<ChatEntry>();
+            AddOldTurn(history,question,"之前的回答说还没有入口。");
+            AddOldTurn(history,"现在呢 能看到吗","上次只谈了收藏。");
+            AddOldTurn(history,askOverview,"主页上的赞同、动态、关注这些，我都没有接口去翻。");
+            AddOldTurn(history,retry,"还是一样。主页那边的赞同、动态，一条都没有。");
+            foreach (var phrase in new[] {retry,"那现在呢，现在呢？","权限已经打开了，现在呢？","我重新登录了，再帮我看看","这次能看得到了吗？","再试试"})
+                Check(ZhihuChatRequest.Parse(phrase,history).Query == ZhihuChatRequest.Overview,"Actual legacy thread can retry its latest subject: " + phrase);
+            AddOldTurn(history,"那动态呢","我没有那个接口。");
+            AddOldTurn(history,"你再看看吧","还是一样。");
+            Check(ZhihuChatRequest.Parse(retry,history).Query == "activities", "A section named during a sequence of unmarked legacy replies wins over the older overview");
+            Check(ZhihuChatRequest.Parse("再看看这个项目的接口",history) == null,"A new object ends the Zhihu retry");
+            Check(ZhihuChatRequest.Parse("暂时别再看我的知乎主页",history) == null,"Withholding consent cannot become a retry");
+            AddOldTurn(history,"我想看看这张照片","我也想看看。");
+            Check(ZhihuChatRequest.Parse(retry,history) == null,"An unrelated conversation does not revive an old lookup");
+            history.Clear();
+            AddOldTurn(history,"天气呢","我看不到你主页上的赞同。");
+            Check(ZhihuChatRequest.Parse(retry,history)==null, "Unsupported assistant claims alone never trigger a private read");
+            history.Clear();
+            AddOldTurn(history,question,"那个账号的赞同");
+            history[history.Count-1].ReadingScope = "other";
+            AddOldTurn(history,"现在呢","旧回复");
+            Check(ZhihuChatRequest.Parse(retry,history,true,"current")==null, "The backtrack never crosses a scoped turn for a different connection");
+            Check(ZhihuChatRequest.Parse("为什么你还是看不到我的知乎主页？").Query == ZhihuChatRequest.Overview, "Capability questions actually check the user's profile");
+            foreach (var example in new Dictionary<string,string> {
+                {"我在知乎点过的赞，你这边能看见了没","votes"}, {"那能帮我看看自己知乎主页都有什么吗",ZhihuChatRequest.Overview},
+                {"还是看不到我赞过的那些回答吗","votes"}, {"我的知乎动态，这次可以读到了吗","activities"},
+                {"你那边能看到我知乎的关注列表了没","followees"} })
+            {
+                var route = ZhihuChatRequest.Parse(example.Key);
+                Check(route != null && route.Action == ZhihuChatAction.Profile && route.Query == example.Value,
+                    "Natural prefix and suffix with the same owner and source: " + example.Key);
+            }
+            foreach (var example in new[] {"我在知乎点过的赞其实很少","我现在不想让你读我的知乎主页","她那边能看到我赞过的回答吗",
+                "帮朋友看看自己知乎主页都有什么吗","帮我看看他在知乎赞过什么","我不赞同你的这个判断"})
+                Check(ZhihuChatRequest.Parse(example,history) == null, "A statement, a refusal or a third party cannot initiate a lookup: " + example);
+        }
+
         private static async Task Run(string dir)
         {
             var ct = CancellationToken.None;
             const string question = "你现在能看到我知乎里赞同的帖子吗";
             const string again = "现在呢 能看到吗";
             const string overview = "现在还是看不到吗 那我主业的其他内容呢 你看得到吗";
+            OldConversation(question);
             foreach (var section in ZhihuAccountService.ProfileSources) {
                 var route = ZhihuChatRequest.Parse("看看我知乎主页的" + section.Label);
                 Check(route != null && route.Action == ZhihuChatAction.Profile && route.Query == section.Key, section.Label);
@@ -69,6 +117,9 @@ namespace ZhihuPet
             var list = await send(overview);
             Check(list.Content.Contains("本人回答样本") && ZhihuAccountService.ProfileSources.All(s=>list.Content.Contains(s.Label)) &&
                 apiReads==1 && votes==2, "Overview distinguishes the full grant list from a short, real read");
+            var retried = await send("现在呢现在呢");
+            Check(retried.ProfileRequestKey == ZhihuChatRequest.Overview && retried.Sources != null && retried.Content.Contains("本人回答样本"),
+                "Exact screenshot nudge goes through the real authorized service without a model key");
             var activity = await send("看看我知乎主页的动态");
             Check(activity.ProfilePermissions.OrderBy(k=>k).SequenceEqual(new[]{"activities","pin"}),"Mixed activity binds the underlying content permission");
             var sampleOwner = new StoredPersona { Id="p", Prompt="p", Memories=new List<MemoryNode>(),

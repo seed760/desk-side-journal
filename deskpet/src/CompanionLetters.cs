@@ -122,7 +122,7 @@ namespace ZhihuPet
                                 continue;
                             InsertTranscriptQuestion(messages, owner.Turns[i]);
                             if (answer.Silent) continue;
-                            var parts = ChatReplyBubbles.Read(answer);
+                            var parts = ChatReplyBubbles.Read(answer, owner.Turns[i].ExcludeFromContext ? null : owner.Turns[i].Content);
                             if (parts.Length == 1) messages.Add(answer);
                             else for (int n = 0; n < parts.Length; n++)
                                 messages.Add(new ChatEntry { Role = answer.Role, Content = parts[n], SentAtUtc = answer.SentAtUtc,

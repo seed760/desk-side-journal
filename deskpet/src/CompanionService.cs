@@ -364,6 +364,7 @@ namespace ZhihuPet
                 string scope = Zhihu.ReadingScope;
                 var lookup = image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
                 var recalled = new List<MemoryNode>();
+                CharacterFeeling replyFeeling = null;
                 ChatEntry answer;
                 if (lookup != null)
                 {
@@ -404,10 +405,19 @@ namespace ZhihuPet
                     if (allowExpression) context[0]["content"] += ReplyExpression.Instruction;
                     var usedIds = recalled.Select(n => n.Id).ToList();
                     if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
+                    bool offerFeeling = !persona.PauseEmotionalContinuity && image == null && discussion == null &&
+                        !usesScopedHistory && requestedProfilePermissions.Count == 0 &&
+                        !recalled.Any(n => n.Binding != null) && CanOfferFeeling(userText);
+                    if (offerFeeling) context[0]["content"] += InTurnFeeling;
                     if (discussion != null || usesScopedHistory || requestedProfilePermissions.Count != 0 ||
                         recalled.Any(n => n.Binding != null)) CheckZhihuAccount(accountRevision, cancellation);
                     string reply = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey),
                         context, cancellation, image: image).ConfigureAwait(false);
+                    if (offerFeeling)
+                    {
+                        question.LearningId = Guid.NewGuid().ToString("N");
+                        replyFeeling = TakeReplyFeeling(ref reply,question);
+                    }
                     answer = new ChatEntry { Role = "assistant",
                         ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
                         ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
@@ -442,7 +452,10 @@ namespace ZhihuPet
                     }
                     else if (lookup == null && image == null && answer.ProfilePermissions == null) {
                         CaptureConversationMemory(owner, question);
-                        if (answer.ReadingScope == null) OnUserExperience(owner, userText, question.SentAtUtc.Value);
+                        if (answer.ReadingScope == null) {
+                            OnUserExperience(owner, userText, question.SentAtUtc.Value);
+                            KeepFeeling(owner,replyFeeling,DateTime.UtcNow);
+                        }
                     }
                     else question.LearningReviewed = true;
                     AppendTurns(owner, question, answer);

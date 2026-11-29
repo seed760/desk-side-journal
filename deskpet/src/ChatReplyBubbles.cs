@@ -17,8 +17,10 @@ namespace ZhihuPet
         private static readonly Regex DemoOnly = new Regex(@"^[\s，,。.!！?？你我能不能可否会以是否给请发回送复消息信息条句话说聊两二三四几多234分成开连续着把什么怎么试一试看下演示现在子到底那这样真的同时还来次个吧呢嘛吗呀啊]+$");
         private static readonly Regex DeniesAbility = new Regex(@"(?:一次|每次|一回).{0,6}(?:只|仅).{0,5}一条|(?:不能|没法|无法|做不到|不支持|不会).{0,9}(?:连|分开|分条|多条|好几条)");
         private static readonly Regex ExactFormat = new Regex(@"原样|原封不动|逐字|逐行|照抄|照录|原格式|诗|代码|表格|逐句翻译|一字不改|JSON|Markdown", RegexOptions.IgnoreCase);
-        private static readonly Regex Structured = new Regex(@"(?m)^(?:[ \t]*(?:`{3,}|~{3,}|[>#|]|[-*+]\s|\d+[.、)]\s*)| {4}|\t)|^\s*[{\[]|https?://|[`「」“”""]", RegexOptions.IgnoreCase);
+        private static readonly Regex Structured = new Regex(@"(?m)^(?:[ \t]*(?:`{3,}|~{3,}|[>#|]|[-*+]\s|\d+[.、)]\s*)| {4}|\t)|^\s*[{\[]|https?://|[`「」『』“”""]", RegexOptions.IgnoreCase);
         private static readonly Regex FenceOrMarker = new Regex(@"(?m)^ {0,3}(?:(?<fence>`{3,}|~{3,})[^\r\n]*|(?<marker>\[\[next\]\])[ \t]*)\r?$");
+        private static readonly Regex BlankLine = new Regex(@"(?:\r\n|\n|\r(?!\n))(?:[^\S\r\n]*(?:\r\n|\n|\r(?!\n)))+");
+        private static readonly Regex InlineQuote = new Regex(@"“[^“”\r\n]*”|「[^「」\r\n]*」|『[^『』\r\n]*』|""[^""\r\n]*""");
 
         internal static bool Requested(string user)
         { return RequestsParts.IsMatch(user) && !DeclinesParts.IsMatch(user) && !ExactFormat.IsMatch(user) && !user.Contains(Marker); }
@@ -54,6 +56,8 @@ namespace ZhihuPet
             var parts = reply.Contains(Marker) ? MarkedParts(reply) : new List<string> { reply };
             if (parts.Count == 0) throw new System.IO.InvalidDataException("模型只返回了分隔符，请再发一次。");
             if (DeclinesParts.IsMatch(user)) return new[] { String.Join("\n", parts) };
+            parts = parts.SelectMany(Paragraphs).ToList();
+            if (parts.Count == 0) throw new System.IO.InvalidDataException("模型没有返回可显示的文字，请再发一次。");
             bool requested = Requested(user);
             bool demo = requested && DemoOnly.IsMatch(user);
             int desired = MaxParts;
@@ -81,9 +85,22 @@ namespace ZhihuPet
                 if (parts.Count == 1 && demo && body.Length <= 16)
                     return Demonstrate(count.Success ? desired : 2);
             }
-            if (parts.Count > desired)
-                parts = parts.Take(desired - 1).Concat(new[] { String.Join("\n",parts.Skip(desired - 1)) }).ToList();
-            return parts.ToArray();
+            return LimitParts(parts, desired);
+        }
+
+        // Ordinary model replies also use an empty line to mark the next thought. Keep
+        // single line breaks and formatted material intact, including on a later reread.
+        private static IEnumerable<string> Paragraphs(string text)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return new string[0];
+            if (!BlankLine.IsMatch(text) || Structured.IsMatch(InlineQuote.Replace(text,"引文"))) return new[] { text };
+            return BlankLine.Split(text).Where(p => !String.IsNullOrWhiteSpace(p)).Select(p => p.Trim());
+        }
+
+        private static string[] LimitParts(List<string> parts, int limit)
+        {
+            if (parts.Count <= limit) return parts.ToArray();
+            return parts.Take(limit - 1).Concat(new[] { String.Join("\n",parts.Skip(limit - 1)) }).ToArray();
         }
 
         private static string[] Demonstrate(int count)
@@ -94,6 +111,7 @@ namespace ZhihuPet
         internal static void Store(ChatEntry entry, string[] parts)
         {
             entry.Content = String.Join("\n", parts);
+            entry.BubbleBreaks = null;
             if (parts.Length == 1) return;
             entry.BubbleBreaks = new int[parts.Length - 1];
             int index = 0;
@@ -105,10 +123,18 @@ namespace ZhihuPet
             }
         }
 
-        internal static string[] Read(ChatEntry entry)
+        internal static string[] Read(ChatEntry entry, string originalQuestion = null)
         {
             var breaks = entry.BubbleBreaks;
-            if (breaks == null || breaks.Length == 0 || breaks.Length >= MaxParts) return new[] { entry.Content };
+            if (breaks == null || breaks.Length == 0)
+            {
+                if (originalQuestion != null && entry.ProfileRequestKey == null && entry.Sources == null &&
+                    !ExactFormat.IsMatch(originalQuestion) && !DeclinesParts.IsMatch(originalQuestion) &&
+                    !originalQuestion.Contains(Marker) && !entry.Content.Contains(Marker))
+                    return LimitParts(Paragraphs(entry.Content).ToList(), MaxParts);
+                return new[] { entry.Content };
+            }
+            if (breaks.Length >= MaxParts) return new[] { entry.Content };
             var parts = new List<string>(); int start = 0;
             foreach (int at in breaks)
             {
@@ -117,7 +143,7 @@ namespace ZhihuPet
                 start = at + 1;
             }
             parts.Add(entry.Content.Substring(start));
-            return parts.ToArray();
+            return parts.Where(p => !String.IsNullOrWhiteSpace(p)).ToArray();
         }
     }
 }
