@@ -42,6 +42,9 @@ try {
     $tag = 'v' + $version
     $personaName = ([char]0x77e5).ToString() + [char]0x4e4e + [char]0x5a18 + '-' + [char]0x521d + [char]0x59cb + [char]0x4eba + [char]0x683c + '.md'
     [IO.File]::WriteAllText((Join-Path $repo $personaName), 'Fixture persona.')
+    $cardFolder = ([char]0x4eba).ToString() + [char]0x683c
+    $null = New-Item -ItemType Directory -Path (Join-Path $repo $cardFolder)
+    [IO.File]::WriteAllText((Join-Path (Join-Path $repo $cardFolder) $personaName), 'Persona from the editing folder.')
     [IO.File]::WriteAllText((Join-Path $pet 'src\App.cs'), 'namespace ZhihuPet { class AppEntry { static void Main() {} } }')
     [IO.File]::WriteAllText((Join-Path $pet 'tests\FixtureTests.cs'), 'public class FixtureTests { public static void Main() {} }')
     [IO.File]::WriteAllLines((Join-Path $repo '.gitignore'), @('/releases/','/deskpet/dist/','LocalOnly.cs','*.key'))
@@ -70,10 +73,14 @@ try {
     $released = Join-Path $worktree ('releases\' + $tag)
     $zipPath = Join-Path $released ('source-' + $tag + '.zip')
     $exePath = Join-Path $released ('ZhihuDeskPet-' + $tag + '.exe')
+    $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exePath))
+    $reader = New-Object IO.StreamReader($assembly.GetManifestResourceStream('pet.persona'))
+    try { if ($reader.ReadToEnd() -cne 'Persona from the editing folder.') { throw 'Wrong bundled persona.' } } finally { $reader.Dispose() }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry($personaName) -or
+            !$zip.GetEntry('deskpet/vendor/mood-tone/LICENSE.txt') -or
             !$zip.GetEntry('deskpet/art/motions/idle2.zip') -or !$zip.GetEntry('deskpet/art/idle.png') -or
             !$zip.GetEntry('deskpet/art/chillround/ChillRoundF.ttf') -or !$zip.GetEntry('deskpet/art/chillround/LICENSE.txt') -or
             !$zip.GetEntry('deskpet/art/fontqu-smile/Smile.ttf') -or !$zip.GetEntry('deskpet/art/fontqu-smile/LICENSE.txt') -or
@@ -100,7 +107,7 @@ try {
         throw 'Released font license must match the distributed font.'
     }
     foreach ($path in @($exePath,$zipPath,$fontLicense,(Join-Path $released 'FontQuSmile-LICENSE.txt'),(Join-Path $released 'MaokenZhuyuan-LICENSE.txt'),
-        (Join-Path $released '851MkPOP-NOTICE.txt'),(Join-Path $released 'Kenney-Audio-NOTICE.txt'))) {
+        (Join-Path $released '851MkPOP-NOTICE.txt'),(Join-Path $released 'Kenney-Audio-NOTICE.txt'),(Join-Path $released 'mood-tone-LICENSE.txt'))) {
         $expected = (Get-FileHash -LiteralPath $path).Hash + '  ' + [IO.Path]::GetFileName($path)
         if ($checksums -notcontains $expected) { throw ('Checksum mismatch: ' + $path) }
     }

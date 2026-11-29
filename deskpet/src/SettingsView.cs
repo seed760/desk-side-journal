@@ -300,12 +300,28 @@ namespace ZhihuPet
             var name = SettingField(form, "人设名称", pick == null ? "" : pick.Name, 64);
             var prompt = Paper.Input(true); prompt.MaxLength = 16000; prompt.Height = 180; prompt.Text = pick == null ? "" : pick.Prompt;
             Paper.Labelled(form, "人物设定与说话方式", prompt);
+            var loadCard = Paper.Button("从文件读入草稿", delegate {
+                var picker = new Microsoft.Win32.OpenFileDialog { Title = "读入人设卡", Filter = "人设卡|*.md;*.txt|所有文件|*.*",
+                    CheckFileExists = true };
+                if (picker.ShowDialog(this) != true) return;
+                try {
+                    LoadPersonaDraft(prompt, picker.FileName);
+                    settingsFeedback.Foreground = Paper.Green;
+                    settingsFeedback.Text = "人设卡已读入，点「保存并使用」后生效。";
+                } catch (Exception ex) {
+                    if (!(ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException)) throw;
+                    settingsFeedback.Foreground = Paper.Coral;
+                    settingsFeedback.Text = ex.Message;
+                }
+                settingsFeedback.Visibility = Visibility.Visible;
+            });
             var row = Paper.Buttons(Paper.Button("保存并使用", delegate {
                 SettingAction(delegate {
                     selectedPersona = service.SavePersona(pick == null ? null : pick.Id, name.Text, prompt.Text);
                     service.SelectPersona(selectedPersona); newPersona = false;
                 }, "已启用这份人设，聊天记忆随人设切换。");
             }, true));
+            row.Children.Add(loadCard);
             if (pick != null && entries.Count > 1)
                 row.Children.Add(DeleteButton(delegate {
                     if (Confirm("删除人设「" + pick.Name + "」和它的所有聊天记忆？"))
@@ -330,29 +346,33 @@ namespace ZhihuPet
             };
             form.Children.Add(motions);
         }
+        internal static void LoadPersonaDraft(TextBox editor, string path)
+        {
+            // Decode fully before touching the draft. UTF-8 is the project format; StreamReader also recognizes BOMs.
+            using (var stream = File.OpenRead(path)) {
+                if (stream.Length > editor.MaxLength * 4L + 4) throw new InvalidDataException("人设卡超过了可保存的长度。");
+                using (var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), true)) {
+                    var card = reader.ReadToEnd();
+                    if (String.IsNullOrWhiteSpace(card) || card.IndexOf('\0') >= 0 || card.Length > editor.MaxLength)
+                        throw new InvalidDataException("请使用 1 到 " + editor.MaxLength + " 字符的文本人设卡。");
+                    editor.Text = card;
+                    editor.CaretIndex = 0;
+                    editor.ScrollToHome();
+                }
+            }
+        }
         private void BuildMemory(StackPanel form)
         {
             var who = service.ActivePersona; var history = service.History;
+            var mood = new MoodJournalCard(service, who.Id,
+                enabled => SettingAction(delegate { service.SetEmotionalContinuity(who.Id, enabled); },
+                    enabled ? "已开启心情延续。" : "已放下心情和待续话头。"),
+                delegate { SettingAction(delegate { service.ClearExperience(who.Id); }, "已放下此刻的心情和待续话头。"); });
+            form.Children.Add(mood);
             form.Children.Add(new MemoryAtlasView(service, delegate {
                 selectedPersona = who.Id; newPersona = false; settingsPart = "persona";
                 settingsMessage = ""; RefreshStage();
             }, OpenZhihuBrowser));
-            var moment = service.ExperienceStatus(who.Id, DateTime.UtcNow);
-            var feelings = new StackPanel();
-            feelings.Children.Add(Paper.Text("此刻的心情与话头",16,Paper.Ink,true));
-            var continuity = new CheckBox { Content = "让她记住片刻的心情和约好续聊的事", Foreground = Paper.Ink,
-                Margin = new Thickness(0,6,0,6), IsChecked = service.EmotionalContinuity(who.Id) };
-            continuity.Click += delegate {
-                bool enabled = continuity.IsChecked == true;
-                SettingAction(delegate { service.SetEmotionalContinuity(who.Id,enabled); },
-                    enabled ? "她会留意接下来聊天里的小事。" : "已放下心情和待续话头。");
-            };
-            feelings.Children.Add(continuity);
-            feelings.Children.Add(Paper.Text(moment.Length == 0 ? "心情平常。等有件真想接着聊的小事，就记在这里。" : moment,12,Paper.Soft));
-            if (moment.Length != 0) feelings.Children.Add(Paper.Button("把这页暂时放下", delegate {
-                SettingAction(delegate { service.ClearExperience(who.Id); }, "已放下此刻的心情和待续话头。");
-            }));
-            form.Children.Add(Paper.Card(feelings,new Thickness(10,7,10,7),Paper.Muted));
             var journal = Paper.Text("近期聊天", 17, Paper.Ink, true);
             journal.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(journal);
             var detail = Paper.Text("本机保存了 " + (history.Count / 2) + " 轮问答。聊天时可带上最近 " +

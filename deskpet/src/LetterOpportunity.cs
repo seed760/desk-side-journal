@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace ZhihuPet
+{
+    internal enum LetterOpening { Quiet, Either, Personal }
+
+    public sealed partial class CompanionService
+    {
+        // Voluntary speech uses the pet's existing awake clock. The curve only redistributes
+        // opportunities inside its original range; reminders and Kanshan own separate clocks.
+        internal static TimeSpan LetterInterval(double sample, CharacterAffect mood, int unanswered)
+        {
+            double activity = mood.Enabled ? (mood.Energy - CharacterAffect.RestEnergy) / 55.0 +
+                (mood.Curiosity - CharacterAffect.RestCuriosity) / 75.0 + (mood.Joy - CharacterAffect.RestJoy) / 95.0 +
+                (mood.Boredom - CharacterAffect.RestBoredom) / 180.0 - (mood.Concern - CharacterAffect.RestConcern) / 155.0 : 0;
+            activity = Math.Max(-1.3, Math.Min(1.3, activity)) - Math.Min(3, unanswered) * .48;
+            double position = Math.Pow(Math.Max(0, Math.Min(1, sample)), Math.Pow(2, activity));
+            return TimeSpan.FromMinutes(10 + 35 * position);
+        }
+
+        private static int UnansweredLetters(StoredPersona owner)
+        {
+            long round = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2);
+            return (owner.Letters ?? Enumerable.Empty<ChatLetter>()).Count(l => l.Body != null && l.AfterRound == round);
+        }
+
+        internal TimeSpan NextLetterInterval(DateTime now, double sample)
+        {
+            return Access(s => {
+                var owner = s.Character(s.PersonaId);
+                return LetterInterval(sample, CharacterAffect.At(owner, now), UnansweredLetters(owner));
+            });
+        }
+
+        private static readonly Regex NeedQuiet = new Regex(@"(?:先|暂时|今天)?(?:别|不要|不用)(?:再)?(?:主动)?(?:找我|发来信|给我发消息|发消息给我|打扰我|联系我)|(?:我想|让我)(?:一个人)?(?:静[一静]*|安静一会|独处)|^(?:先)?(?:不用回了|别发了)[。！!\s]*$");
+        private static readonly Regex Ending = new Regex(@"(?:^|[，,。\s])(?:那我先睡了|我去睡了|我先睡了|晚安|明天见|先聊到这[里儿]?)[啦啊吧呀了~～。.！!\s]*$");
+        private static bool LeaveConversationQuiet(StoredPersona owner, DateTime now)
+        {
+            if (owner.Turns.Count < 2) return false;
+            var user = owner.Turns[owner.Turns.Count - 2];
+            var answer = owner.Turns.Last();
+            if (user.ExcludeFromContext || user.PictureId != null || user.DiscussionExcerpt != null ||
+                !answer.SentAtUtc.HasValue || AttributedSpeech.IsMatch(user.Content)) return false;
+            if (NeedQuiet.IsMatch(user.Content)) {
+                if (user.Content.Contains("今天")) return answer.SentAtUtc.Value.ToLocalTime().Date == now.ToLocalTime().Date;
+                if (Regex.IsMatch(user.Content, @"先|暂时|一会|静一静|独处"))
+                    return Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromHours(2));
+                return true;
+            }
+            if (Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromHours(3)) &&
+                (answer.Silent || Ending.IsMatch(user.Content) || DropTopic.IsMatch(user.Content) ||
+                    DirectDistress.IsMatch(user.Content))) return true;
+            // A reply can finish immediately before the awake timer fires.
+            return Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromMinutes(2));
+        }
+
+        internal LetterOpening ChooseLetterOpening(DateTime now, double sample)
+        {
+            if (sendGate.CurrentCount == 0) return LetterOpening.Quiet;
+            return Access(s => {
+                var owner = s.Character(s.PersonaId);
+                if (!LetterDue(s, now) || LeaveConversationQuiet(owner, now)) return LetterOpening.Quiet;
+                if (TopicReady(owner, now)) return LetterOpening.Personal;
+                int unanswered = UnansweredLetters(owner);
+                // Give an unanswered message room. An independent thought can still be shared.
+                if (unanswered >= 2 && sample < (unanswered >= 3 ? .85 : .65)) return LetterOpening.Quiet;
+                var mood = CharacterAffect.At(owner, now);
+                if (mood.Enabled && mood.Energy < CharacterAffect.RestEnergy - 6) {
+                    double quietChance = Math.Min(.65, (CharacterAffect.RestEnergy - mood.Energy) / 65.0);
+                    if (sample < quietChance) return LetterOpening.Quiet;
+                }
+                return LetterOpening.Either;
+            });
+        }
+
+        private static bool TopicReady(StoredPersona owner, DateTime now)
+        {
+            var topic = owner.OpenTopic;
+            return !owner.PauseEmotionalContinuity && topic != null && !topic.Asked && now >= topic.FromUtc && now < topic.UntilUtc;
+        }
+
+        internal static string KnownBeforeInvitation(string quote)
+        {
+            var words = ContinueLater.Match(quote);
+            if (!words.Success) return null;
+            int start = quote.LastIndexOfAny(new[] {'。','，',',','；',';','！','!','\n'}, words.Index);
+            return start < 0 ? null : quote.Substring(0, start).Trim();
+        }
+
+        internal static bool TakesOverInvitation(string wording, string topic)
+        {
+            if (Regex.IsMatch(wording, @"(?:你(?:现在|回头|有空)?(?:应该|得赶紧|记得|别忘|要抓紧)|(?:回头|现在|这下|接下来)(?:可|真|就|还是)?(?:该|得)(?:给|把|去|好好|赶紧))|" +
+                @"(?:赶紧|抓紧)(?:去|给|把|告诉我)|(?:记得|别忘了?)(?:回来|告诉我|交给我)|(?:做好了没|弄完了没|什么时候才能|进度怎么样)")) return true;
+            if (!Regex.IsMatch(topic, @"名字|命名|取名|起名|题名|叫什么")) return false;
+            return Regex.IsMatch(wording, @"(?:我|要不|不如|干脆|可以|索性|就|叫它|叫作).{0,14}(?:取名|起名|命名|叫[做作它个“「『""：:]|就叫)|" +
+                @"(?:给它|给.{1,6})(?:取|起)个.{0,5}名|(?:名字|名儿)(?:就|可以)?叫|(?:我|要不|不如|就).{0,8}叫.{1,12}(?:吧|挺好)");
+        }
+
+        // A recollection only uses unscoped material belonging to this persona. A deleted or
+        // corrected memory retires its user turns; a post citation or a model reply supplies no evidence.
+        private static bool LetterMaterial(string text)
+        {
+            return !String.IsNullOrWhiteSpace(text) && !PrivateDetails.IsMatch(text) && !DropTopic.IsMatch(text) &&
+                !NeedQuiet.IsMatch(text) && !ContinueLater.IsMatch(text) &&
+                !Regex.IsMatch(text, @"自杀|自残|家暴|性侵|病危|去世|葬礼|不要再提|不想提起|\[\[");
+        }
+
+        private static ChatEntry FeelingWitness(StoredPersona owner, DateTime now, bool invited = false)
+        {
+            var feeling = owner.Feeling;
+            if (owner.PauseEmotionalContinuity || feeling == null || String.IsNullOrEmpty(feeling.TurnId) ||
+                !Fresh(feeling.AtUtc, now, TimeSpan.FromHours(2)) || !LetterMaterial(feeling.Quote)) return null;
+            Guid turnId;
+            if (!Guid.TryParseExact(feeling.TurnId, "N", out turnId)) return null;
+            for (int i = owner.Turns.Count - 2; i >= 0; i -= 2) {
+                var user = owner.Turns[i]; var reply = owner.Turns[i + 1];
+                if (user.LearningId != feeling.TurnId) continue;
+                return user.Role == "user" && !user.ExcludeFromContext && !reply.ExcludeFromContext && user.PictureId == null &&
+                    user.DiscussionExcerpt == null && reply.ReadingScope == null && reply.ProfileRequestKey == null &&
+                    reply.ProfilePermissions == null && (reply.Sources == null || reply.Sources.Count == 0) &&
+                    (LetterMaterial(user.Content) || invited && owner.OpenTopic != null && user.Content.StartsWith(owner.OpenTopic.Quote, StringComparison.Ordinal)) &&
+                    user.Content.Contains(feeling.Quote) ? user : null;
+            }
+            return null;
+        }
+
+        internal static bool SimilarLetter(string text, string previous)
+        {
+            var a = Terms(text); var b = Terms(previous);
+            int shared = a.Count(b.Contains);
+            return shared >= 4 && (double)shared / Math.Max(a.Count, b.Count) >= .76;
+        }
+    }
+}

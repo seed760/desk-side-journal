@@ -71,6 +71,8 @@ namespace ZhihuPet
     internal sealed class StoredPersona : PersonaProfile
     {
         public CharacterFeeling Feeling { get; set; }
+        public List<AffectEvent> AffectEvents { get; set; }
+        public DateTime? AffectTrimmedThroughUtc { get; set; }
         public bool PauseEmotionalContinuity { get; set; }
         public DateTime? FeelingClearedUtc { get; set; }
         public OpenConversation OpenTopic { get; set; }
@@ -290,6 +292,7 @@ namespace ZhihuPet
                 var persona = s.Character(s.PersonaId);
                 persona.Turns.Clear();
                 persona.Feeling = null; persona.OpenTopic = null; persona.LastGame = null;
+                persona.AffectEvents = null; persona.AffectTrimmedThroughUtc = null; persona.FeelingClearedUtc = DateTime.UtcNow;
                 ClearChatLetters(persona);
                 s.ConversationRevision++;
                 return true;
@@ -390,7 +393,7 @@ namespace ZhihuPet
                         recalled.RemoveAll(n => IsPostMemory(n.Kind) && n.Url != null &&
                             (discussion == null || ZhihuOfficialClient.PostKey(n.Url) != ZhihuOfficialClient.PostKey(discussion.Url)));
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory,
-                        discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions);
+                        discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null);
                     usesScopedHistory |= readingScoped;
                     context[context.Count-1]["content"] += experience;
                     if (discussion != null)
@@ -405,18 +408,20 @@ namespace ZhihuPet
                     if (allowExpression) context[0]["content"] += ReplyExpression.Instruction;
                     var usedIds = recalled.Select(n => n.Id).ToList();
                     if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
+                    bool nativeFeeling = SupportsStructuredFeeling(endpoint,api.Model);
                     bool offerFeeling = !persona.PauseEmotionalContinuity && image == null && discussion == null &&
                         !usesScopedHistory && requestedProfilePermissions.Count == 0 &&
-                        !recalled.Any(n => n.Binding != null) && CanOfferFeeling(userText);
-                    if (offerFeeling) context[0]["content"] += InTurnFeeling;
+                        !recalled.Any(n => n.Binding != null) && (nativeFeeling ? WantsFreshAffect(userText) : CanOfferFeeling(userText));
+                    bool structuredFeeling = offerFeeling && nativeFeeling;
+                    if (offerFeeling) context[0]["content"] += structuredFeeling ? StructuredFeeling : InTurnFeeling;
                     if (discussion != null || usesScopedHistory || requestedProfilePermissions.Count != 0 ||
                         recalled.Any(n => n.Binding != null)) CheckZhihuAccount(accountRevision, cancellation);
                     string reply = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey),
-                        context, cancellation, image: image).ConfigureAwait(false);
+                        context, cancellation, image: image, jsonReply: structuredFeeling).ConfigureAwait(false);
                     if (offerFeeling)
                     {
                         question.LearningId = Guid.NewGuid().ToString("N");
-                        replyFeeling = TakeReplyFeeling(ref reply,question);
+                        replyFeeling = structuredFeeling ? TakeStructuredFeeling(ref reply,question) : TakeReplyFeeling(ref reply,question);
                     }
                     answer = new ChatEntry { Role = "assistant",
                         ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
@@ -504,7 +509,7 @@ namespace ZhihuPet
 
         internal List<Dictionary<string, string>> Context(StoredPersona persona, string input, bool zhihuConnected,
             string scope, List<MemoryNode> recalled, out bool usesScopedHistory, bool sharedPost = false, int[] previousVisibleLengths = null,
-            ISet<string> requestedProfilePermissions = null)
+            ISet<string> requestedProfilePermissions = null, bool imageAttached = false)
         {
             usesScopedHistory = false;
             var messages = new List<Dictionary<string, string>>();
@@ -551,6 +556,7 @@ namespace ZhihuPet
                 lastReplyWasQuestion, zhihuConnected) + (ChatReplyBubbles.Requested(input)
                     ? "\n对方这次明确提到分条，直接用独占一行的 [[next]] 实际发几条给对方。"
                     : "")));
+            messages[0]["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached, DateTime.UtcNow);
             messages[0]["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost);
             foreach (var pair in pairs)
             {
@@ -605,7 +611,8 @@ namespace ZhihuPet
         }
 
         private static async Task<string> RequestReply(Uri endpoint, string model, string key,
-            List<Dictionary<string,string>> messages, CancellationToken cancellation, int? maxTokens = null, ChatImageAttachment image = null)
+            List<Dictionary<string,string>> messages, CancellationToken cancellation, int? maxTokens = null, ChatImageAttachment image = null,
+            bool jsonReply = false)
         {
             if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
             {
@@ -614,6 +621,7 @@ namespace ZhihuPet
                 throw new InvalidOperationException("请填写当前接口的 API Key。" + hint);
             }
             var payload = new Dictionary<string,object> { { "model", model }, { "messages", messages }, { "stream", false } };
+            if (jsonReply) payload.Add("response_format",new { type = "json_object" });
             if (image != null)
             {
                 var multimodal = messages.Cast<object>().ToArray();
@@ -625,12 +633,9 @@ namespace ZhihuPet
                 };
                 payload["messages"] = multimodal;
             }
-            if (maxTokens.HasValue)
-            {
-                payload.Add("max_tokens", maxTokens.Value);
-                if (endpoint.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase))
-                    payload.Add("thinking", new { type = "disabled" });
-            }
+            if (maxTokens.HasValue) payload.Add("max_tokens", maxTokens.Value);
+            if ((jsonReply || maxTokens.HasValue) && endpoint.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase))
+                payload.Add("thinking", new { type = "disabled" });
             string json = Serializer().Serialize(payload);
             using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))
             {
@@ -650,7 +655,7 @@ namespace ZhihuPet
                             throw new InvalidOperationException("接口认为图片太大，请裁剪或缩小后再发。");
                         if (!response.IsSuccessStatusCode) throw StatusError(endpoint, status);
                         string text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                        return ReadAnswer(text);
+                        return ReadAnswer(text,jsonReply);
                     }
                 }
                 catch (TaskCanceledException)
@@ -678,7 +683,7 @@ namespace ZhihuPet
             public string content { get; set; }
         }
 
-        private static string ReadAnswer(string text)
+        internal static string ReadAnswer(string text, bool jsonReply = false)
         {
             Reply parsed;
             try { parsed = Serializer().Deserialize<Reply>(text); }
@@ -687,7 +692,8 @@ namespace ZhihuPet
             string answer = parsed == null || parsed.choices == null || parsed.choices.Length == 0 ||
                 parsed.choices[0] == null || parsed.choices[0].message == null ? null : parsed.choices[0].message.content;
             if (String.IsNullOrWhiteSpace(answer))
-                throw new InvalidDataException("服务没有返回有效的聊天文本，请确认接口兼容 Chat Completions。");
+                throw new InvalidDataException(jsonReply ? "模型收到了请求，这次没有返回可显示的正文。可以重新发送。"
+                    : "服务没有返回有效的聊天文本，请确认接口兼容 Chat Completions。");
             if (answer.Length > 64000) throw new InvalidDataException("回复过长，请把问题拆小后重试。");
             return answer.Trim();
         }

@@ -70,6 +70,7 @@ if ($Release) {
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\851mkpop\NOTICE.txt') -Destination (Join-Path $package '851MkPOP-NOTICE.txt')
         Copy-MotionClips (Join-Path $export "deskpet\art") $package
         Copy-WebViewSdk $package
+        Copy-Item -LiteralPath (Join-Path $export 'deskpet\vendor\mood-tone\LICENSE.txt') -Destination (Join-Path $package 'mood-tone-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\naikai\LICENSE.txt') -Destination (Join-Path $package 'Naikai-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\notebook\sounds\NOTICE.txt') -Destination (Join-Path $package 'Kenney-Audio-NOTICE.txt')
         $hashes = Get-ChildItem -LiteralPath $package -File -Recurse | ForEach-Object {
@@ -105,6 +106,9 @@ foreach ($lib in @('PresentationFramework','PresentationCore','WindowsBase','Sys
 # Keep the build script ASCII-compatible with Windows PowerShell 5.1.
 $personaName = ([char]0x77e5).ToString() + [char]0x4e4e + [char]0x5a18 + '-' + [char]0x521d + [char]0x59cb + [char]0x4eba + [char]0x683c + '.md'
 $persona = Join-Path (Split-Path $project) $personaName
+$cardFolder = ([char]0x4eba).ToString() + [char]0x683c
+$editedCard = Join-Path (Join-Path (Split-Path $project) $cardFolder) $personaName
+if (Test-Path -LiteralPath $editedCard -PathType Leaf) { $persona = $editedCard }
 $argsBase += @('/resource:' + (Join-Path $project 'art\idle.png') + ',pet.idle')
 $argsBase += @('/resource:' + (Join-Path $project 'art\portrait.png') + ',pet.portrait')
 $argsBase += @('/resource:' + (Join-Path $project 'art\pet.ico') + ',pet.ico')
@@ -138,6 +142,7 @@ $sources = @(Get-ChildItem -LiteralPath (Join-Path $project 'src') -Filter '*.cs
 $argsBase += '/resource:' + (Join-Path $project 'art\851mkpop\NOTICE.txt') + ',851MkPOP-NOTICE.txt'
 $exe = Join-Path $outDir 'ZhihuDeskPet.exe'
 $argsBase += '/resource:' + (Join-Path $project 'art\naikai\LICENSE.txt') + ',Naikai.LICENSE.txt'
+$argsBase += '/resource:' + (Join-Path $project 'vendor\mood-tone\LICENSE.txt') + ',mood-tone.LICENSE.txt'
 & $compiler @argsBase ('/resource:' + $fontPack + ',ZhihuDeskPet.g.resources') '/target:winexe' '/main:ZhihuPet.AppEntry' ('/win32manifest:' + (Join-Path $project 'app.manifest')) ('/win32icon:' + (Join-Path $project 'art\pet.ico')) ('/out:' + $exe) @sources
 if ($LASTEXITCODE -ne 0) { throw 'Desktop app build failed.' }
 Write-Output $exe

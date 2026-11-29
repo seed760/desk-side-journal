@@ -28,7 +28,7 @@ namespace ZhihuPet
             "每条保留一至三句具体且能独立核对的 user 原文，每段3至88字。如果既有记忆有新的进展，prior 填对应编号并在摘要中合并前后信息，新增主题填0。没有新信息不要重复输出。" +
             "在同一个 JSON 里也可给出 feeling 对象。听清是谁亲历了什么，只在桌边的伙伴对主人本人的一件具体经历可能仍有余味时填写。" +
             "turn 为那轮的序号，quote 为主人逐字原话4至96字，first、second 是角色自己的感受；第二种可空。" +
-            "只从" + FeelingNames + "中取。办事、引述他人、证据薄或没有变化就省略。";
+            "只从" + FeelingNames + "中取。可选 strength 为轻、明显、强，按角色受到的触动衡量。办事、引述他人、证据薄或没有变化就省略。";
         private readonly object learningLock = new object();
         private readonly SemaphoreSlim learningGate = new SemaphoreSlim(1, 1);
         private readonly CancellationTokenSource learningLifetime = new CancellationTokenSource();

@@ -1,0 +1,125 @@
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace ZhihuPet
+{
+    internal sealed class MoodJournalCard : Border
+    {
+        private readonly CompanionService service;
+        private readonly string personaId;
+        private readonly CheckBox enabled;
+        private readonly Button clear;
+        private readonly TextBlock feeling, evidence;
+        private readonly StackPanel meters;
+        private readonly DispatcherTimer clock = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+        private DeskPanel journal;
+
+        internal MoodJournalCard(CompanionService service, string personaId, Action<bool> change, Action clearMood)
+        {
+            this.service = service;
+            this.personaId = personaId;
+            Background = Paper.Cream; BorderBrush = Paper.Line; BorderThickness = new Thickness(1);
+            Padding = new Thickness(13, 9, 13, 10); CornerRadius = new CornerRadius(9);
+            Margin = new Thickness(0, 0, 0, 12);
+            var page = new StackPanel();
+            Child = page;
+            var header = new DockPanel();
+            enabled = new CheckBox { Content = "延续心情", Foreground = Paper.Soft, FontFamily = Paper.Face,
+                VerticalAlignment = VerticalAlignment.Center, ToolTip = "让这份人设记住当下的感受和约好再聊的事" };
+            AutomationProperties.SetName(enabled, "延续这份人设的心情");
+            enabled.Click += delegate { change(enabled.IsChecked == true); };
+            DockPanel.SetDock(enabled, Dock.Right);
+            header.Children.Add(enabled);
+            header.Children.Add(Paper.Text("此刻的心情", 18, Paper.Ink, true));
+            page.Children.Add(header);
+            feeling = Paper.Text("", 15, Paper.Blue, true);
+            feeling.Margin = new Thickness(0, 5, 0, 3);
+            page.Children.Add(feeling);
+            meters = new StackPanel { Margin = new Thickness(0, 1, 0, 3) };
+            page.Children.Add(meters);
+            evidence = Paper.Text("", 12, Paper.Soft);
+            page.Children.Add(evidence);
+            clear = Paper.Button("把这页暂时放下", clearMood);
+            clear.HorizontalAlignment = HorizontalAlignment.Left;
+            clear.Margin = new Thickness(0, 5, 0, 0);
+            page.Children.Add(clear);
+
+            clock.Tick += delegate { Refresh(); };
+            Loaded += delegate {
+                service.MemoriesLearned += OnMemoriesLearned;
+                journal = Window.GetWindow(this) as DeskPanel;
+                if (journal != null) journal.ReplyReceived += OnReply;
+                Refresh();
+            };
+            Unloaded += delegate {
+                clock.Stop();
+                service.MemoriesLearned -= OnMemoriesLearned;
+                if (journal != null) journal.ReplyReceived -= OnReply;
+                journal = null;
+            };
+            IsVisibleChanged += delegate { if (!IsVisible) clock.Stop(); else if (IsLoaded) Refresh(); };
+        }
+
+        private void OnReply(string unused) { if (IsVisible) Refresh(); }
+        private void OnMemoriesLearned(string owner)
+        {
+            if (owner == personaId && !Dispatcher.HasShutdownStarted)
+                Dispatcher.BeginInvoke(new Action(delegate { if (IsVisible && IsLoaded) Refresh(); }));
+        }
+
+        internal void Refresh()
+        {
+            CharacterAffect state;
+            try { state = service.AffectFor(personaId, DateTime.UtcNow); }
+            catch (Exception error) {
+                if (!(error is IOException || error is UnauthorizedAccessException)) throw;
+                feeling.Text = "暂时读不到心情记录";
+                meters.Visibility = clear.Visibility = evidence.Visibility = Visibility.Collapsed;
+                enabled.IsEnabled = false;
+                return;
+            }
+            enabled.IsEnabled = true;
+            enabled.IsChecked = state.Enabled;
+            feeling.Text = !state.Enabled ? "心情延续已关闭" : String.IsNullOrEmpty(state.First) ?
+                (state.CanClear ? "此刻" : "平常") : state.First + (String.IsNullOrEmpty(state.Second) ? "" : " · " + state.Second);
+            meters.Children.Clear();
+            if (state.Enabled) {
+                AddMeter("愉快", state.Joy, "#81A78E");
+                AddMeter("精力", state.Energy, "#B9915E");
+                AddMeter("好奇", state.Curiosity, "#709EC1");
+                AddMeter("无聊", state.Boredom, "#9C94B0");
+                AddMeter("挂心", state.Concern, "#B48088");
+            }
+            meters.Visibility = state.Enabled ? Visibility.Visible : Visibility.Collapsed;
+            evidence.Text = state.Status ?? "";
+            evidence.Visibility = state.Enabled && evidence.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            clear.Visibility = state.Enabled && state.CanClear ? Visibility.Visible : Visibility.Collapsed;
+            if (state.Enabled && state.CanClear && IsVisible && IsLoaded) clock.Start(); else clock.Stop();
+        }
+
+        private void AddMeter(string label, int value, string color)
+        {
+            var line = new Grid { Height = 19 };
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(43) });
+            line.ColumnDefinitions.Add(new ColumnDefinition());
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            line.Children.Add(Paper.Text(label, 12, Paper.Soft));
+            var track = new Grid { Height = 4, VerticalAlignment = VerticalAlignment.Center,
+                Background = Paper.Muted, ToolTip = label + "  " + value + " / 100" };
+            track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(value, GridUnitType.Star) });
+            track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100 - value, GridUnitType.Star) });
+            track.Children.Add(new Border { Background = Paper.ColorOf(color), CornerRadius = new CornerRadius(2) });
+            Grid.SetColumn(track, 1); line.Children.Add(track);
+            var score = Paper.Text(value.ToString(), 12, Paper.Ink);
+            score.HorizontalAlignment = HorizontalAlignment.Right;
+            AutomationProperties.SetName(score, label + " " + value + " / 100");
+            Grid.SetColumn(score, 2); line.Children.Add(score);
+            meters.Children.Add(line);
+        }
+    }
+}

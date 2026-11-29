@@ -577,17 +577,22 @@ internal static class ServiceTests
         Func<string,string> response = line => json.Serialize(new {choices=new[] {new {message=new {content=line}}}});
         using (var api = new LocalApi()) {
             pet.SaveProfile(null,"当面反应",api.Url,"trial","",true);
-            api.Body = response(spoken + "\n[[feeling:雀跃|心疼|" + detail + "]]");
+            api.Body = response(spoken + "\n[[feeling:雀跃|心疼|" + detail + "|强]]");
             Check(Send(api,pet,input) == spoken && api.LastRequest.Contains("【此刻的反应】") &&
                 !pet.Transcript.Any(m => m.Content.Contains("[[feeling:")), "one first-turn request delivers speech, hides the receipt");
             var state = read();
             Check(state.Feeling != null && state.Feeling.Quote == detail && state.Feeling.Second == "心疼" &&
                 state.Feeling.TurnId == state.Turns[0].LearningId && state.Turns.Count == 2 && !state.Memories.Any(n => n.Text.Contains("雀跃")),
                 "the immediate feeling is linked to the successful turn before background learning, separate from stars");
+            var affect = pet.AffectFor(id,DateTime.UtcNow);
+            Check(state.Feeling.Strength == "强" && state.AffectEvents.Count == 1 &&
+                affect.Joy > CharacterAffect.RestJoy && affect.Concern > CharacterAffect.RestConcern &&
+                affect.Status.Contains(detail), "same chat transaction applies one grounded affect event");
             api.Body = WrapModel(new {notes=new object[0],feeling=new {turn=1,quote="我改了三晚上",first="失落"}});
             var worker = api.AcceptOne();
             Check(pet.LearnPendingMemoriesAsync(CancellationToken.None).Result == 0 && worker.Wait(5000) && read().Feeling.First == "雀跃",
                 "a late second opinion about the same turn cannot replace the live reaction");
+            Check(read().AffectEvents.Count == 1, "background extraction cannot add the immediate reaction twice");
             api.Body = response("封面印出来那下，还有点高兴。");
             Send(api,pet,"你现在是什么心情？");
             Check(api.LastRequest.Contains("【短时心情】") && api.LastRequest.Contains("雀跃、心疼") &&
@@ -620,6 +625,7 @@ internal static class ServiceTests
             pet.SetEmotionalContinuity(id,false);
             Send(api,pet,input);
             Check(!api.LastRequest.Contains("【此刻的反应】") && read().Feeling == null, "disabling emotional continuity also disables in-turn capture");
+            Check(!pet.AffectFor(id,DateTime.UtcNow).Enabled && read().AffectEvents == null, "opting out clears quantitative affect");
             pet.SetEmotionalContinuity(id,true);
             api.Body = response("听到了。\n[[feeling:雀跃||" + detail + "]]");
             api.BeforeReply = delegate { pet.ClearExperience(id); };

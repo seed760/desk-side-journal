@@ -149,7 +149,8 @@ namespace ZhihuPet
 
         TimeSpan SpeechDelay(bool letter)
         {
-            return TimeSpan.FromSeconds(letter ? random.Next(10 * 60, 45 * 60 + 1) : random.Next(20 * 60, 120 * 60 + 1));
+            return letter ? panel.Reader.NextLetterInterval(random.NextDouble()) :
+                TimeSpan.FromSeconds(random.Next(20 * 60, 120 * 60 + 1));
         }
 
         void SaveSpeechProgress(TimeSpan now)
@@ -253,7 +254,10 @@ namespace ZhihuPet
                     }
                     else if (!prefs.MuteLetters)
                     {
-                        var post = prefs.AllowZhihuReading && !preferPersonalLetter ? panel.Reader.PrepareShare(true) : null;
+                        var opening = panel.Reader.ChooseLetterOpening(random.NextDouble());
+                        if (opening == LetterOpening.Quiet) return;
+                        var post = prefs.AllowZhihuReading && opening == LetterOpening.Either && !preferPersonalLetter ?
+                            panel.Reader.PrepareShare(true) : null;
                         var token = session.Token;
                         var letter = post ?? await panel.Reader.PrepareQuietLetterAsync(token);
                         if (CanFinishSpeech(token))

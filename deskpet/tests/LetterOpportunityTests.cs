@@ -1,0 +1,120 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace ZhihuPet
+{
+    internal static class LetterOpportunityTests
+    {
+        private static void Check(bool condition, string reason)
+        { if (!condition) throw new Exception(reason); }
+
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+        private static void Change(string dir, Action<StoredPersona> change)
+        {
+            string path = Path.Combine(dir, "companion.json");
+            var state = Json.Deserialize<CompanionState>(File.ReadAllText(path));
+            change(state.Character(state.PersonaId));
+            File.WriteAllText(path, Json.Serialize(state));
+        }
+
+        private static void Exercise(string dir)
+        {
+            var now = DateTime.UtcNow;
+            var pet = new CompanionService("安静地和认识的人来往", dir);
+            pet.SaveProfile(null, "测试", "http://127.0.0.1:49831/v1", "local-letter", "", true);
+            DateTime observed = now.AddMinutes(-15);
+            const string detail = "第一次看见自己刻的海鸥印在信纸上";
+            string turnId = Guid.NewGuid().ToString("N");
+            Change(dir, p => {
+                p.Turns.Add(new ChatEntry { Role = "user", Content = "我" + detail, SentAtUtc = observed, LearningId = turnId });
+                p.Turns.Add(new ChatEntry { Role = "assistant", Content = "印出来的那一下，正好。", SentAtUtc = observed });
+                p.CompletedRounds = 1;
+                p.Feeling = new CharacterFeeling { AtUtc = observed, First = "惊喜", Second = "好奇", Quote = detail, TurnId = turnId };
+            });
+            var initial = pet.NextLetterInterval(now,.5);
+            Check(initial < TimeSpan.FromMinutes(27.5), "A bright recent reaction brings the same draw closer.");
+            var moment = pet.ReserveQuietLetter(now);
+            Check(moment.WitnessId == turnId && moment.Evidence == detail && moment.VoiceTexture.Length > 0 &&
+                moment.Text == detail && moment.Feeling.Contains("惊喜"), "A real personal remark can prompt a letter before a star exists.");
+            const string reply = "我倒喜欢印章刚揭开那一下。海鸥好像是那时才飞起来的。";
+            Check(pet.DeliverLetter(moment.Persona,null,null,reply,moment.Receipt(reply),now,moment) == LetterDelivery.Added,
+                "A real observed moment delivers one note.");
+            var later = now.AddMinutes(12);
+            var reopened = new CompanionService("不要覆盖人设",dir);
+            Check(reopened.Transcript.Last().Content == reply && reopened.NextLetterInterval(now,.5) > initial,
+                "An unanswered note slows another approach across restart.");
+            // Background learning may turn a just-mentioned detail into a star after a letter has been sent.
+            Change(dir, p => {
+                string id = Guid.NewGuid().ToString("N");
+                p.Memories.Add(new MemoryNode { Id=id, Kind=MemoryKind.Shared, Text="我给海鸥刻过印章",
+                    Source="主人聊天原话 · 聊天里的经历", Evidence=new[] { detail }, UpdatedUtc=now });
+                p.Turns[0].MemoryIds = new System.Collections.Generic.List<string> { id };
+            });
+            var second = reopened.ReserveQuietLetter(later);
+            Check(second.WitnessId == null && second.NodeId == null && second.Evidence == null && second.Feeling == null &&
+                second.RecentNotes == "留了一句话" && !second.RecentNotes.Contains("海鸥"),
+                "The same detail stays retired after becoming a star; prior letters only supply their shape.");
+            Check(reopened.DeliverLetter(second.Persona,null,null,reply + "嗯。",second.Receipt(reply + "嗯。"),later,second) ==
+                LetterDelivery.Withheld, "A near-identical new aside cannot restate a previous delivery.");
+            const string next = "薄荷和巧克力，我会选那个有点凉的。";
+            Check(reopened.DeliverLetter(second.Persona,null,null,next,second.Receipt(next),later,second) == LetterDelivery.Added,
+                "An independent thought remains possible.");
+            now = later.AddMinutes(11);
+            Check(reopened.ChooseLetterOpening(now,.2) == LetterOpening.Quiet &&
+                reopened.ChooseLetterOpening(now,.95) == LetterOpening.Either, "Two unanswered notes allow an opportunity to pass locally.");
+            Change(dir, p => { p.OpenTopic = new OpenConversation { Id = Guid.NewGuid().ToString("N"), Quote = "回头跟你说纸张的事",
+                FromUtc = now.AddMinutes(-1), UntilUtc = now.AddDays(1) }; });
+            Check(reopened.ChooseLetterOpening(now,.2) == LetterOpening.Personal, "An actual invitation takes priority over another post.");
+            Change(dir,p => {
+                p.Turns.Add(new ChatEntry { Role = "user", Content = "我想一个人静静，先不要给我发消息。", SentAtUtc=now.AddMinutes(-4) });
+                p.Turns.Add(new ChatEntry { Role = "assistant", Content = "好。", SentAtUtc=now.AddMinutes(-4) });
+            });
+            Check(reopened.ChooseLetterOpening(now,.99) == LetterOpening.Quiet && reopened.ReserveQuietLetter(now) == null,
+                "A requested pause suppresses both personal and article proposals, including an eligible invitation.");
+            Change(dir,p => {
+                p.OpenTopic = null; p.Feeling.Quote = "不属于原话的片段"; p.Feeling.TurnId = Guid.NewGuid().ToString("N");
+                p.Turns.Add(new ChatEntry { Role = "user", Content = "聊聊吧。", SentAtUtc=now.AddMinutes(-3) });
+                p.Turns.Add(new ChatEntry { Role = "assistant", Content = "行。", SentAtUtc=now.AddMinutes(-3) });
+            });
+            var invalid = reopened.ReserveQuietLetter(now);
+            Check(invalid.WitnessId == null && invalid.Evidence == null && invalid.Feeling == null, "Unverified feeling text cannot become a topic.");
+            reopened.SendAsync("记住：我的邮箱是 private@example.org",CancellationToken.None).GetAwaiter().GetResult();
+            var privateSeed = reopened.ReserveQuietLetter(now.AddMinutes(11));
+            Check(privateSeed.Text == null && privateSeed.Evidence == null && privateSeed.NodeId == null,
+                "An explicitly stored private detail still cannot go into an unsolicited message.");
+            var calm = new CharacterAffect { Enabled = true };
+            var tired = new CharacterAffect { Enabled = true, Joy=30, Energy=20, Curiosity=32, Concern=45 };
+            Check(CompanionService.LetterInterval(.5, tired,0) > CompanionService.LetterInterval(.5,calm,0) &&
+                CompanionService.LetterInterval(0,tired,3).TotalMinutes == 10 &&
+                CompanionService.LetterInterval(1,tired,3).TotalMinutes == 45, "Mood tilts the existing ten-to-forty-five-minute window.");
+            const string thought = "我更喜欢那一笔。";
+            Check(CompanionService.LetterDraft(thought + "\r\n\r\n[[next]]\r\n像一只偏头的海鸥。") ==
+                thought + "\n像一只偏头的海鸥。" && CompanionService.LetterDraft("（沉默）") == null,
+                "Formatting does not turn a good thought into silence, or silence into a message.");
+            const string bowl = "刚捏了第二只碗，给碗底压了个浅浅的梅花印，回头我再来告诉你它的名字。";
+            const string takeover = "我给碗底起名叫“留个印”。你看，梅花印都压上了，回头真该给它取个好听的名字。";
+            var invitedAt = now.AddMinutes(30);
+            Change(dir,p => p.OpenTopic = new OpenConversation { Id=Guid.NewGuid().ToString("N"), Quote=bowl,
+                FromUtc=invitedAt.AddMinutes(-10), UntilUtc=invitedAt.AddDays(1) });
+            var invitation = reopened.ReserveQuietLetter(invitedAt);
+            Check(invitation.TopicId != null && CompanionService.KnownBeforeInvitation(bowl) == "刚捏了第二只碗，给碗底压了个浅浅的梅花印",
+                "The known detail and its future, user-owned outcome are separated.");
+            Check(reopened.DeliverLetter(invitation.Persona,null,null,takeover,invitation.Receipt(takeover),invitedAt,invitation) ==
+                LetterDelivery.Withheld && CompanionService.TakesOverInvitation("你记得把面试的结果告诉我。","回头跟你讲讲面试") &&
+                !CompanionService.TakesOverInvitation("我还挺喜欢那朵藏在碗底的梅花。",bowl), "No naming the user's work or assigning follow-up homework.");
+            const string appreciation = "梅花藏在碗底这点，我还挺喜欢。";
+            Check(reopened.DeliverLetter(invitation.Persona,null,null,appreciation,invitation.Receipt(appreciation),invitedAt,invitation) ==
+                LetterDelivery.Added, "A withheld intrusive draft leaves the real invitation available.");
+        }
+
+        internal static void Main()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "pet-initiative-" + Guid.NewGuid().ToString("N"));
+            try { Exercise(dir); Console.WriteLine("Letter opportunities passed: mood, silence, quoted moments, source receipts, pacing and privacy."); }
+            finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
+        }
+    }
+}

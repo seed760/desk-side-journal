@@ -164,8 +164,8 @@ namespace ZhihuPet
             letter = null;
             if (reflection.Length < 2 || reflection.Length > 480 || reflection == entry.Title || reflection == entry.Summary.Trim()) throw BadReflection();
             if (!share) return;
-            string candidate = data.TryGetValue("letter", out draft) && draft is string ? ((string)draft).Trim() : null;
-            share = CompanionService.BriefLetter(candidate) && candidate != entry.Summary.Trim() && candidate != entry.Title;
+            string candidate = data.TryGetValue("letter", out draft) ? CompanionService.LetterDraft(draft as string) : null;
+            share = candidate != null && candidate != entry.Summary.Trim() && candidate != entry.Title;
             if (share) letter = candidate;
         }
 

@@ -28,6 +28,74 @@ namespace ZhihuPet
             return messages;
         }
 
+        private static void AffectAndMemory(CompanionService service)
+        {
+            Check(CompanionService.InTurnFeeling.Contains("不诊断成因") && CompanionService.StructuredFeeling.Contains("不诊断成因"),
+                "Both model protocols distinguish sharing a setback from requesting repair instructions.");
+            var owner = new StoredPersona { Id = "quiet", Prompt = "我说话一向克制，只用书面语。", Turns = new List<ChatEntry>() };
+            Check(Request(service,owner,"我把杯子放好了。",new List<MemoryNode>())[0]["content"].Contains("人设卡明确写的经历"),
+                "A role's interests and emotional colours cannot grant it a personal history.");
+            var notes = new List<MemoryNode>();
+            Func<string,string> system = text => Request(service, owner, text, notes)[0]["content"];
+            const string turn = "再聊两句吧。";
+            const string label = "【这句的口气】";
+            Check(!system(turn).Contains(label), "An uneventful exchange at baseline stays with the authored card.");
+            string good = system("我试了十回，终于把指针修好了！");
+            string bad = system("我把表针弄丢了。");
+            Check(good.Contains("最过瘾") && bad.Contains("落空") && good.StartsWith(owner.Prompt),
+                "A first turn offers distinct directions for earned joy and a setback without overriding the persona.");
+            Check(system("我终于把表针装上了，偏偏最后装反了。").Contains("前后落差") &&
+                system("你挑的那个红色表盘我喜欢。").Contains("心意递给了你"),
+                "A mixed result and a compliment to this companion have their own cadence.");
+            owner.Feeling = new CharacterFeeling { First = "被逗乐", Second = "好奇", Quote = "钟摆撞上了铃铛", TurnId = "clock", AtUtc = DateTime.UtcNow.AddMinutes(-1) };
+            string amused = system("后来那个铃铛也响了。");
+            Check(amused.Contains("一本正经地说好笑的") && !amused.Contains(owner.Feeling.Quote),
+                "A matching follow-up gets the adapted MIT dry-humour cue. Original words do not enter system policy.");
+            owner.CompletedRounds++;
+            string next = system("后来那个铃铛也响了。");
+            Check(next.Contains("顺着再走半步") && next == system("后来那个铃铛也响了。"),
+                "Delivered turns rotate within a feeling while previews and retries are repeatable.");
+            owner.CompletedRounds++;
+            Check(system("后来那个铃铛也响了。").Contains("确实有一处想听"), "A secondary feeling can colour the same topic.");
+            foreach (string value in new[] { "请帮我算下午三点提前二十分钟是几点", "完整翻译这句话", "我想静静。", "作者说“我把表针弄丢了”。", "你理解错了。", "这句原样发给我" })
+                Check(!system(value).Contains(label), "Protect the current intent: " + value);
+            Check(system("我家里有人住院了，我好害怕。").Contains("把自己的兴致先搁下") &&
+                !system("我家里有人住院了，我好害怕。").Contains(label), "A serious moment takes priority over playful recent feelings.");
+            bool scoped;
+            Check(!service.Context(owner, turn,false,null,notes,out scoped,true)[0]["content"].Contains(label) &&
+                !service.Context(owner, turn,false,null,notes,out scoped,imageAttached:true)[0]["content"].Contains(label),
+                "Article discussions and image questions retain their own speaking situation.");
+            owner.Feeling = null;
+            var related = new MemoryNode { Id = "clock", Kind = MemoryKind.Shared, Source = "聊天", Text = "上次修钟摆时，齿轮曾卡住。", Topic = "修理钟摆" };
+            notes.Add(new MemoryNode { Id = "generic", Kind = MemoryKind.Shared, Source = "聊天", Text = "我今天终于走路回家。", Topic = "回家" });
+            notes.Add(related);
+            string matched = system("我今天终于把钟摆的齿轮装进去了。");
+            Check(matched.Contains("本地记忆的第2条") && !matched.Contains(related.Text), "A related old detail is selected as source data.");
+            Pair(owner, "前情", "回答");
+            owner.Turns[1].MemoryIds = new List<string> { related.Id };
+            Check(!system("我今天终于把钟摆的齿轮装进去了。").Contains("本地记忆的第"), "Recent memories and overlapping conversational filler do not force a callback.");
+            owner.Turns.Clear();
+            related.Binding = "private-reading";
+            Check(!system("钟摆的齿轮").Contains("本地记忆的第"), "A scoped reading cannot be promoted to a shared moment.");
+            related.Binding = null;
+            owner.PauseEmotionalContinuity = true;
+            Check(!system("我试了十回，终于把指针修好了！").Contains(label) && !system("钟摆的齿轮").Contains("本地记忆的第"),
+                "Pausing the feature silences both the style palette and its optional memory tie-in.");
+            var snapshot = new CharacterAffect { Enabled = true };
+            Check(ConversationVoice.AffectTone(snapshot,0,false) == "", "Baseline has no mood cue.");
+            var sounds = new HashSet<string>();
+            foreach (var feeling in CharacterAffect.FeelingNames.Split('、')) {
+                snapshot.First = feeling;
+                string hint = ConversationVoice.AffectTone(snapshot,0,true);
+                Check(hint.Length > 0 && hint.Length <= 88, "Every supported feeling has a short expression cue: " + feeling);
+                sounds.Add(hint);
+            }
+            Check(sounds.Count >= 15, "Use different speaking choices for meaningfully different emotions.");
+            snapshot.First = null;
+            snapshot.Boredom += 11;
+            Check(ConversationVoice.AffectTone(snapshot,0,false).Contains("小岔题"), "Boredom shifts ordinary chat without asking the user to look after the companion.");
+        }
+
         internal static void Main()
         {
             string dir = Path.Combine(Path.GetTempPath(), "ZhihuPet-voice-" + Guid.NewGuid().ToString("N"));
@@ -72,7 +140,8 @@ namespace ZhihuPet
                 owner.Id = "another"; owner.Prompt = original;
                 Check(!Request(service, owner, "在吗", notes)[0]["content"].Contains("虚构的节奏示例"),
                     "An independently created profile owns its voice.");
-                Console.WriteLine("Conversation voice passed: scenario guidance, chronological pacing, original quotes, memory and persona isolation.");
+                AffectAndMemory(service);
+                Console.WriteLine("Conversation voice passed: scene and affect cues, cadence rotation, bounded memory callbacks, serious situations and persona isolation.");
             }
             finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
         }

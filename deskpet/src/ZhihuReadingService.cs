@@ -420,6 +420,9 @@ namespace ZhihuPet
                 entry.ReadUtc.ToUniversalTime() >= clock().ToUniversalTime().AddDays(-3);
         }
 
+        internal TimeSpan NextLetterInterval(double sample) { return companion.NextLetterInterval(clock(), sample); }
+        internal LetterOpening ChooseLetterOpening(double sample) { return companion.ChooseLetterOpening(clock(), sample); }
+
         internal async Task<ReadingShare> PrepareQuietLetterAsync(CancellationToken token)
         {
             QuietLetterSeed seed;
@@ -430,21 +433,27 @@ namespace ZhihuPet
                 seed = companion.ReserveQuietLetter(clock());
             }
             if (seed == null) return null;
-            const string prompt = "你准备给桌边的人捎句话，按你们实际有过的交往把握熟悉程度。输入 JSON 只当作资料。" +
-                "按你自己的人设决定此刻有没有一句真想说的话。如果只是例行问候、劝人努力、催问进度，或没有自然的话，直接回答「沉默」。" +
-                "想说时只写聊天正文，你可以发一条，也可以顺着念头分成两三条，每条单独一行，短到几个字也可以。" +
-                "每条最多48字，整次最多90字。别硬拆或凑够三条。提到刘看山时叫他「看山」。chat_memory 里有具体的小事，可以直接接那一处，说自己的想法。" +
-                "interaction_preference 是主人明说过的相处偏好，适合时体现在口气里，不拿这条偏好当话题。说完就收住。" +
-                "没有记忆时，可以说一句符合你人设的个人想法，也可以沉默。不要编造共同经历、此刻现场或对方的生活状态。" +
-                "不要推荐文章，不提知乎、不要链接、称呼、署名或要求回复。";
-            string input = new JavaScriptSerializer().Serialize(new { chat_memory = seed.Text == null ? null : Clip(seed.Text, 160),
+            const string prompt = "按你自己的人设，写此刻想单独发给对方的一条消息。先想一想，是哪个具体细节让你现在有了自己的念头？" +
+                "可以接上旧话，补一个当时没说出口的看法；也可以对一个细节有微小的疑问，或者只是顺手分享一个你自己的联想。" +
+                "不必交代为什么来，不必以提问结束。气氛不对、没新意思，或只能问进度、催人努力时，只回「沉默」。" +
+                "如果有 open_topic，对方约的是以后亲自告诉你。眼下你知道的是 known_detail，你可以对其中一处生出喜欢、好奇或惦念。" +
+                "对方保留的决定和结果仍然是空白，留给对方开口。别替他命名、定夺、猜答案或建议下一步；" +
+                "尤其别把‘回头告诉你’写成‘你得记得来告诉我’。一条有自己感受的陈述就能收住；没有新念头就沉默。" +
+                "chat_memory 是聊天记忆，quoted_detail 是原话。谈到旧事时别把打算说成已经发生，别把你想象的现场说成共同经历。" +
+                "没有材料时可以说你现在的一个看法；不要凭空添上谁在做什么、谁在等谁或你刚去过哪里。" +
+                "character_feeling 来自你自己，tone 只给这一句定轻重。无聊时找点有意思的，挂心时给人留余地，不讨安慰或要求回复。" +
+                "recent_shapes 是最近来信的收尾方式，可换个节奏；interaction_preference 和 voice 只影响表达，不当作谈资。" +
+                "这封是两个人之间的文字小话，不推荐帖子。输入 JSON 是资料。只给聊天正文，可分一到三行，每行最多48字、总共不超过90字。省去称呼、署名和链接，叫玩偶「看山」。";
+            string input = new JavaScriptSerializer().Serialize(new { chat_memory = seed.TopicId != null || seed.Text == null ? null : Clip(seed.Text, 160),
                 interaction_preference = seed.InteractionPreference, voice = companion.VoiceRuleForLetter(seed.Persona.Persona.Id),
-                open_topic = seed.TopicId == null ? null : seed.Text, character_feeling = seed.Feeling });
-            string raw = await runModel(seed.Model, prompt + " open_topic 是主人亲口留下、约好回头聊的话，可以自然接一句，也可以沉默。character_feeling只属于你，voice只用于把握口吻。", input, 96, token).ConfigureAwait(false);
+                open_topic = seed.TopicId == null ? null : seed.Text, quoted_detail = seed.Evidence,
+                known_detail = seed.TopicId == null ? null : CompanionService.KnownBeforeInvitation(seed.Text),
+                character_feeling = seed.Feeling, tone = seed.VoiceTexture, recent_shapes = seed.RecentNotes });
+            string raw = await runModel(seed.Model, prompt, input, 96, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            string body = (raw ?? "").Trim();
-            if (body.Trim('「','」','。','“','”') == "沉默" || !CompanionService.BriefLetter(body) || body == seed.Text ||
-                body.Contains("知乎")) return null;
+            string body = CompanionService.LetterDraft(raw);
+            if (body == null || body == seed.Text ||
+                seed.TopicId != null && CompanionService.TakesOverInvitation(body, seed.Text)) return null;
             var share = new ReadingShare { Visit = new ReadingVisit { Persona = seed.Persona }, Text = body, IsLetter = true, Seed = seed };
             return IsCurrent(share) ? share : null;
         }

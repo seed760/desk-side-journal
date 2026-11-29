@@ -1,0 +1,184 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace ZhihuPet
+{
+    // Keep only short-lived, reversible contributions. The existing latest feeling owns
+    // the quoted evidence; this ledger needs only its fingerprint, never another transcript.
+    internal sealed class AffectEvent
+    {
+        public DateTime AtUtc { get; set; }
+        public string Id { get; set; }
+        public string MessageKey { get; set; }
+        public string First { get; set; }
+        public string Second { get; set; }
+        public string Strength { get; set; }
+        public string Gift { get; set; }
+    }
+
+    internal enum GiftAffect { Cheer, Novelty, Rest }
+
+    internal sealed class CharacterAffect
+    {
+        internal const int RestJoy = 52, RestEnergy = 50, RestCuriosity = 45, RestBoredom = 25, RestConcern = 12;
+        internal bool Enabled, CanClear;
+        internal int Joy = RestJoy, Energy = RestEnergy, Curiosity = RestCuriosity, Boredom = RestBoredom, Concern = RestConcern;
+        internal string First, Second, Status = "";
+
+        internal const string FeelingNames = "放心、雀跃、挂心、好奇、不好意思、得意、惋惜、意外、佩服、期待、欣慰、失落、开心、心疼、紧张、无奈、感动、释然、惦念、惊喜、委屈、害羞、感激、烦躁、沮丧、满足、困倦、无聊、兴奋、安心、犹豫、气恼、怅然、被逗乐、哭笑不得";
+        private static readonly TimeSpan Lifetime = TimeSpan.FromHours(4);
+        private const int MaxEvents = 32;
+
+        // Rows are independent design values for joy, energy, curiosity, boredom and concern.
+        // Opposite directions need not cancel on every axis: delight can coexist with concern.
+        private static readonly Dictionary<string,int[]> Reactions = new Dictionary<string,int[]> {
+            {"放心",new[]{7,-2,0,-2,-16}}, {"雀跃",new[]{15,13,4,-10,-2}}, {"挂心",new[]{-3,-1,3,-3,17}},
+            {"好奇",new[]{3,6,18,-13,0}}, {"不好意思",new[]{3,4,2,-5,6}}, {"得意",new[]{13,8,1,-6,-2}},
+            {"惋惜",new[]{-9,-4,1,-2,7}}, {"意外",new[]{1,9,13,-9,3}}, {"佩服",new[]{8,4,12,-8,0}},
+            {"期待",new[]{7,8,14,-10,1}}, {"欣慰",new[]{12,1,0,-4,-9}}, {"失落",new[]{-13,-8,-3,2,5}},
+            {"开心",new[]{14,6,2,-9,-3}}, {"心疼",new[]{-5,-2,0,-3,16}}, {"紧张",new[]{-5,10,1,-4,14}},
+            {"无奈",new[]{-6,-7,-1,4,3}}, {"感动",new[]{12,1,4,-6,-3}}, {"释然",new[]{8,-2,0,-2,-15}},
+            {"惦念",new[]{1,-1,4,-2,12}}, {"惊喜",new[]{14,10,12,-12,-2}}, {"委屈",new[]{-13,-4,0,1,8}},
+            {"害羞",new[]{5,5,1,-4,4}}, {"感激",new[]{12,3,1,-5,-4}}, {"烦躁",new[]{-10,8,-4,6,5}},
+            {"沮丧",new[]{-14,-11,-3,3,5}}, {"满足",new[]{13,-2,1,-10,-6}}, {"困倦",new[]{0,-16,-3,2,0}},
+            {"无聊",new[]{-2,-7,-3,17,0}}, {"兴奋",new[]{11,16,10,-12,1}}, {"安心",new[]{8,-3,1,-3,-13}},
+            {"犹豫",new[]{-1,-2,5,-1,8}}, {"气恼",new[]{-13,9,-3,-2,4}}, {"怅然",new[]{-9,-6,1,0,2}},
+            {"被逗乐",new[]{14,8,2,-12,-3}}, {"哭笑不得",new[]{5,3,3,-7,2}}
+        };
+
+        private static readonly Dictionary<string,int[]> Gifts = new Dictionary<string,int[]> {
+            {"cheer",new[]{7,2,0,-4,-2}}, {"novelty",new[]{3,2,6,-9,0}}, {"rest",new[]{3,5,0,-2,-6}}
+        };
+
+        private static bool Active(DateTime at, DateTime now)
+        {
+            TimeSpan age = now - at;
+            return age >= TimeSpan.Zero && age < Lifetime;
+        }
+
+        private static double Weight(string strength)
+        { return strength == "轻" ? .55 : strength == "强" ? 1.25 : 1; }
+
+        private static AffectEvent FromFeeling(CharacterFeeling f)
+        {
+            return new AffectEvent { Id = f.TurnId, MessageKey = f.MessageKey, AtUtc = f.AtUtc,
+                First = f.First, Second = f.Second, Strength = f.Strength };
+        }
+
+        private static IEnumerable<AffectEvent> Events(StoredPersona owner, DateTime now)
+        {
+            // 0.17 saves only the last verified reaction. Read it immediately after upgrade;
+            // it is transferred into the ledger on the next change, preserving its original age.
+            if (owner.AffectEvents == null) {
+                var f = owner.Feeling;
+                if (f != null && !String.IsNullOrWhiteSpace(f.Quote) && Active(f.AtUtc,now) && f.AtUtc > owner.FeelingClearedUtc.GetValueOrDefault())
+                    yield return FromFeeling(f);
+                yield break;
+            }
+            foreach (var e in owner.AffectEvents)
+                if (e != null && Active(e.AtUtc,now)) yield return e;
+        }
+
+        private static void Add(double[] totals, int[] shift, double weight)
+        {
+            for (int i = 0; i < totals.Length; i++) totals[i] += shift[i] * weight;
+        }
+
+        private static int Level(int baseline, double change)
+        {
+            // Each new contribution has less visible effect toward the limits.
+            int space = change >= 0 ? 100 - baseline : baseline;
+            return baseline + (int)Math.Round(Math.Sign(change) * space * (1 - Math.Exp(-Math.Abs(change) / space)));
+        }
+
+        internal static CharacterAffect At(StoredPersona owner, DateTime now)
+        {
+            now = now.ToUniversalTime();
+            var result = new CharacterAffect { Enabled = !owner.PauseEmotionalContinuity };
+            if (!result.Enabled) return result;
+            var totals = new double[5];
+            AffectEvent gift = null;
+            foreach (var e in Events(owner,now)) {
+                double age = (now-e.AtUtc).TotalMinutes;
+                // The early reaction is distinct; older influences continuously meet baseline at 4h.
+                double fade = Math.Exp(-age / 100) * (1 - age / Lifetime.TotalMinutes);
+                int[] shift;
+                if (e.Gift != null) {
+                    if (!Gifts.TryGetValue(e.Gift,out shift)) continue;
+                    Add(totals,shift,fade);
+                    if (gift == null || e.AtUtc > gift.AtUtc) gift = e;
+                }
+                else if (e.First != null && Reactions.TryGetValue(e.First,out shift)) {
+                    double weight = Weight(e.Strength)*fade;
+                    Add(totals,shift,weight);
+                    if (e.Second != null && e.Second != e.First && Reactions.TryGetValue(e.Second,out shift))
+                        Add(totals,shift,weight*.45);
+                }
+            }
+            result.Joy = Level(result.Joy,totals[0]);
+            result.Energy = Level(result.Energy,totals[1]);
+            result.Curiosity = Level(result.Curiosity,totals[2]);
+            result.Boredom = Level(result.Boredom,totals[3]);
+            result.Concern = Level(result.Concern,totals[4]);
+            var current = owner.Feeling;
+            if (current != null && current.First != null && Reactions.ContainsKey(current.First) &&
+                !String.IsNullOrWhiteSpace(current.Quote) && Active(current.AtUtc,now) &&
+                (now-current.AtUtc).TotalHours < 2 && current.AtUtc > owner.FeelingClearedUtc.GetValueOrDefault()) {
+                result.First = current.First;
+                if (current.Second != null && current.Second != current.First && Reactions.ContainsKey(current.Second)) result.Second = current.Second;
+            }
+            result.Status = CompanionService.ExperienceStatus(owner,now);
+            if (gift != null && (now-gift.AtUtc).TotalHours < 2) {
+                string effect = gift.Gift == "novelty" ? "添了点新鲜感" : gift.Gift == "rest" ? "松快了一些" : "添了点好心情";
+                result.Status += (result.Status.Length == 0 ? "" : "\n") + "收到的小礼物" + effect + "。";
+            }
+            result.CanClear = result.Status.Length > 0 || totals.Any(x => Math.Abs(x) >= .5);
+            return result;
+        }
+
+        private static bool AddEvent(StoredPersona owner, AffectEvent entry, DateTime now)
+        {
+            if (owner.PauseEmotionalContinuity || !Active(entry.AtUtc,now) ||
+                entry.AtUtc <= owner.FeelingClearedUtc.GetValueOrDefault() ||
+                entry.AtUtc <= owner.AffectTrimmedThroughUtc.GetValueOrDefault()) return false;
+            var events = Events(owner,now).OrderBy(e => e.AtUtc).ToList();
+            if (events.Any(e => entry.Id != null && e.Id == entry.Id ||
+                entry.MessageKey != null && e.MessageKey == entry.MessageKey)) return false;
+            if (events.Count >= MaxEvents && entry.AtUtc <= events[events.Count-MaxEvents].AtUtc) return false;
+            events.Add(entry);
+            if (events.Count > MaxEvents) {
+                events = events.OrderBy(e => e.AtUtc).ToList();
+                owner.AffectTrimmedThroughUtc = events[events.Count-MaxEvents-1].AtUtc;
+                events = events.Skip(events.Count-MaxEvents).ToList();
+            }
+            owner.AffectEvents = events;
+            return true;
+        }
+
+        internal static bool Record(StoredPersona owner, CharacterFeeling f, DateTime now)
+        { return AddEvent(owner,FromFeeling(f),now); }
+
+        // A future gift purchase must call this inside its own successful ledger transaction
+        // with the purchase's stable ID and original timestamp. Words typed into chat never call it.
+        internal static bool ApplyGift(StoredPersona owner, Guid receipt, GiftAffect effect, DateTime givenUtc, DateTime now)
+        {
+            if (receipt == Guid.Empty || !Enum.IsDefined(typeof(GiftAffect),effect)) return false;
+            string gift = effect == GiftAffect.Cheer ? "cheer" : effect == GiftAffect.Novelty ? "novelty" : "rest";
+            return AddEvent(owner,new AffectEvent { Id = "gift/" + receipt.ToString("N"),
+                Gift = gift, AtUtc = givenUtc.ToUniversalTime() },now.ToUniversalTime());
+        }
+
+        internal static void Retract(StoredPersona owner, DateTime now)
+        {
+            var recent = owner.Feeling;
+            var events = Events(owner,now).ToList();
+            var target = recent == null ? events.Where(e => e.Gift == null).OrderByDescending(e => e.AtUtc).FirstOrDefault() :
+                events.FirstOrDefault(e => e.Gift == null && e.AtUtc == recent.AtUtc);
+            if (target != null) events.Remove(target);
+            owner.AffectEvents = events;
+            owner.Feeling = null;
+            owner.FeelingClearedUtc = now;
+        }
+    }
+}
