@@ -519,7 +519,8 @@ internal static class ServiceTests
             Check(pet.LearnPendingMemoriesAsync(CancellationToken.None).Result == 0 && completed.Wait(5000), "feeling extraction shares a memory request");
             var p = read();
             Check(before == "" && p.Feeling != null && p.Feeling.Quote == quote && p.Feeling.Second == "挂心" &&
-                !p.Memories.Any(n => n.Text.Contains("欣慰")), "mixed character feelings grounded in a real user turn stay outside the atlas");
+                p.Turns.Last().MoodReview == "recorded" && !p.Memories.Any(n => n.Text.Contains("欣慰")),
+                "missing live metadata can be recovered by a grounded learning batch and its receipt becomes recorded");
             pet = new CompanionService("default", dir);
             api.Body = reply;
             Send(api, pet, "后来排版又试了一遍。");
@@ -633,6 +634,25 @@ internal static class ServiceTests
             api.BeforeReply = delegate { pet.ClearExperience(id); };
             Expect<OperationCanceledException>(() => Send(api,pet,input));
             Check(read().Feeling == null, "a stale in-flight response cannot restore a cleared feeling");
+            api.BeforeReply = null;
+            const string uneventful = "小台灯摆回书架的中间了。";
+            api.Body = response("嗯，在中间。\n[[feeling:none]]");
+            Send(api,pet,uneventful);
+            var ready = CompanionService.ReadState(Path.Combine(dir,"companion.json"));
+            ready.LearningRetryTicks = 0;
+            File.WriteAllText(Path.Combine(dir,"companion.json"),json.Serialize(ready),Encoding.UTF8);
+            api.Respond = request => {
+                var payload = json.Deserialize<Dictionary<string,object>>(request);
+                var messages = ((System.Collections.IList)payload["messages"]).Cast<Dictionary<string,object>>();
+                var inputData = json.Deserialize<Dictionary<string,object>>((string)messages.Last()["content"]);
+                var rows = ((System.Collections.IList)inputData["dialogue"]).Cast<Dictionary<string,object>>();
+                return WrapModel(new {notes=new object[0],feeling=new {turn=rows.Single(r => (string)r["user"]==uneventful)["turn"],
+                    first="好奇",quote=uneventful,strength="明显"}});
+            };
+            worker = api.AcceptOne();
+            pet.LearnPendingMemoriesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Check(worker.Wait(5000) && read().Turns.Last().MoodReview == "settled" && read().Feeling == null,
+                "the background memory job cannot replace the live model's explicit quiet decision with an emotional reaction");
         }
     }
 
@@ -733,6 +753,68 @@ internal static class ServiceTests
             Check(worker.Wait(5000) && read().Turns[read().Turns.Count-2].LearningReviewed && read().Feeling == null &&
                 read().AffectEvents.Count == beforeNeutral-1,
                 "background learning completes but cannot store an unscoped feeling from a mixed-source batch, even with an exact quote");
+        }
+    }
+
+    // A star recalled for every turn is sufficient to keep every answer account-bound.
+    // An empty/irrelevant past conversation would miss the regression in existing saves.
+    private static void EverydayFeelingWithRecall(string dir)
+    {
+        const string marker = "读过的纸鲸鱼帖子中才有的银色书架";
+        const string imaginative = "茶杯的水面上，要不要停一只纸鲸鱼？";
+        const string upset = "纸鲸鱼的尾巴被踩坏了，还没来得及拍照。";
+        var token = CancellationToken.None;
+        var json = new JavaScriptSerializer();
+        var account = new ZhihuAccountService(dir,new ZhihuOfficialClient((u,k,t) => Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+        account.ConnectAsync("synthetic-recalled-star",token).GetAwaiter().GetResult();
+        var pet = new CompanionService("同桌平时爱折纸。",dir,account);
+        var id = pet.ActivePersona.Id;
+        var path = Path.Combine(dir,"companion.json");
+        Func<StoredPersona> read = () => CompanionService.ReadState(path).Character(id);
+        using (var api = new LocalApi()) {
+            pet.SaveProfile(null,"情绪回环",api.Url,"loopback","",true);
+            Check(pet.RecordPostMemory(id,MemoryKind.Reading,new ZhihuPost {Title="纸鲸鱼",Url="https://zhuanlan.zhihu.com/p/914"},marker),
+                "synthetic scoped memory ready");
+            var state = CompanionService.ReadState(path);
+            state.LearningDay = DateTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            state.LearningAttempts = 6;
+            File.WriteAllText(path,json.Serialize(state),Encoding.UTF8);
+
+            string current = null, reply = null;
+            int judged = 0, posted = 0;
+            api.Respond = wire => {
+                var payload = json.Deserialize<Dictionary<string,object>>(wire);
+                var list = ((System.Collections.IList)payload["messages"]).Cast<Dictionary<string,object>>().ToList();
+                if (((string)list[0]["content"]).Contains("本轮原话的心情判读")) {
+                    Interlocked.Increment(ref judged);
+                    Check(list.Count == 2 && (string)list.Last()["content"] == current && !wire.Contains(marker) &&
+                        Convert.ToInt32(payload["max_tokens"]) == 192,"only current words and persona reach the bounded judge");
+                    return reply;
+                }
+                Interlocked.Increment(ref posted);
+                Check(wire.Contains(marker),"actual recalled scoped material reaches only the spoken answer");
+                return json.Serialize(new{choices=new[]{new{message=new{content="我在听。"}}}});
+            };
+            Action<string,string,string,int> send = (words,receipt,status,count) => {
+                current = words; reply = receipt;
+                var servers = new[]{api.AcceptOne(),api.AcceptOne()};
+                var answer = pet.SendTurnAsync(words,token,DateTime.UtcNow,null).GetAwaiter().GetResult();
+                Check(Task.WaitAll(servers,5000),"spoken reply and independent receipt completed");
+                var p = read();
+                Check(answer.ReadingScope == account.ReadingScope && p.Turns.Last().MoodReview == status &&
+                    p.Turns[p.Turns.Count-2].LearningId != null && (p.AffectEvents == null ? 0 : p.AffectEvents.Count) == count,
+                    "scoped chat commits the truthful receipt and exactly the verified changes: " + status);
+            };
+            string curious = WrapModel(new{feeling=new{first="好奇",second="被逗乐",strength="轻",quote="停一只纸鲸鱼"}});
+            send(imaginative,curious,"recorded",1);
+            Check(pet.AffectFor(id,DateTime.UtcNow).Curiosity > CharacterAffect.RestCuriosity,"playful speculation can change mood");
+            send(imaginative,curious,"unchanged",1);
+            send("纸鲸鱼放进盒子里了。",WrapModel(new{feeling=(object)null}),"settled",1);
+            send("纸鲸鱼底下的纸有点皱。",WrapModel(new{feeling=new{first="开心",quote=marker}}),"unconfirmed",1);
+            send(upset,WrapModel(new{feeling=new{first="惋惜",second="心疼",strength="明显",quote="尾巴被踩坏了"}}),"recorded",2);
+            var reopened = new CompanionService("同桌平时爱折纸。",dir,account).AffectFor(id,DateTime.UtcNow);
+            Check(judged == 5 && posted == 5 && reopened.First == "惋惜" && reopened.Concern > CharacterAffect.RestConcern,
+                "a later self-contained setback receives its own reaction and survives restart despite 6/6");
         }
     }
 
@@ -879,7 +961,7 @@ internal static class ServiceTests
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); EverydayFeelingAfterReading(Path.Combine(dir,"everyday")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
+        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); EverydayFeelingAfterReading(Path.Combine(dir,"everyday")); EverydayFeelingWithRecall(Path.Combine(dir,"recalled-mood")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

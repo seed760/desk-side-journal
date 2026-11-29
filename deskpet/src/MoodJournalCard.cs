@@ -8,6 +8,40 @@ using System.Windows.Threading;
 
 namespace ZhihuPet
 {
+    public sealed partial class CompanionService
+    {
+        internal CharacterAffect MoodJournalFor(string personaId, DateTime now)
+        {
+            return Access(s => {
+                var owner = s.Character(personaId);
+                var mood = CharacterAffect.At(owner, now);
+                if (!mood.Enabled) return mood;
+                string scope = Zhihu.ReadingScope;
+                for (int i = owner.Turns.Count - 1; i >= 1; i -= 2) {
+                    var answer = owner.Turns[i];
+                    var question = owner.Turns[i - 1];
+                    if (answer.Role != "assistant" || question.Role != "user" || !question.SentAtUtc.HasValue ||
+                        answer.ExcludeFromContext || question.ExcludeFromContext || answer.Silent ||
+                        question.SentAtUtc.Value <= owner.FeelingClearedUtc.GetValueOrDefault() ||
+                        !CanUseProfileEntry(answer,scope) || HiddenReadingEvidence(owner,answer)) continue;
+                    string reason;
+                    switch (answer.MoodReview) {
+                        case "recorded": reason = "已记下一次感受"; break;
+                        case "settled": reason = "这轮没有新的感受"; break;
+                        case "unconfirmed": reason = "未取得能核对的感受"; break;
+                        case "skipped": reason = "这轮只接话，未判读心情"; break;
+                        case "unchanged": reason = "已核对，本轮未新增记录"; break;
+                        default: continue;
+                    }
+                    mood.LastChatReview = "聊天判读  " + question.SentAtUtc.Value.ToLocalTime().ToString("MM-dd HH:mm") + " · " + reason;
+                    mood.CanClear = true;
+                    break;
+                }
+                return mood;
+            });
+        }
+    }
+
     internal sealed class MoodJournalCard : Border
     {
         private readonly CompanionService service;
@@ -78,7 +112,7 @@ namespace ZhihuPet
             // Recheck even while the visible card is still at its initial values.
             if (IsVisible && IsLoaded) clock.Start(); else clock.Stop();
             CharacterAffect state;
-            try { state = service.AffectFor(personaId, DateTime.UtcNow); }
+            try { state = service.MoodJournalFor(personaId, DateTime.UtcNow); }
             catch (Exception error) {
                 if (!(error is IOException || error is UnauthorizedAccessException)) throw;
                 feeling.Text = "暂时读不到心情记录";
@@ -107,6 +141,8 @@ namespace ZhihuPet
             if (state.LatestContributionUtc.HasValue)
                 evidence.Text += (evidence.Text.Length == 0 ? "" : "\n") + "最近一次变化  " +
                     state.LatestContributionUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+            if (state.LastChatReview != null)
+                evidence.Text += (evidence.Text.Length == 0 ? "" : "\n") + state.LastChatReview;
             evidence.Visibility = state.Enabled && evidence.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             clear.Visibility = state.Enabled && state.CanClear ? Visibility.Visible : Visibility.Collapsed;
         }

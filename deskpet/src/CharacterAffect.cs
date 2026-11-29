@@ -25,7 +25,7 @@ namespace ZhihuPet
         internal bool Enabled, CanClear, HasActiveContribution;
         internal DateTime? LatestContributionUtc;
         internal int Joy = RestJoy, Energy = RestEnergy, Curiosity = RestCuriosity, Boredom = RestBoredom, Concern = RestConcern;
-        internal string First, Second, Status = "";
+        internal string First, Second, Status = "", LastChatReview;
 
         internal const string FeelingNames = "放心、雀跃、挂心、好奇、不好意思、得意、惋惜、意外、佩服、期待、欣慰、失落、开心、心疼、紧张、无奈、感动、释然、惦念、惊喜、委屈、害羞、感激、烦躁、沮丧、满足、困倦、无聊、兴奋、安心、犹豫、气恼、怅然、被逗乐、哭笑不得";
         private static readonly TimeSpan Lifetime = TimeSpan.FromHours(4);

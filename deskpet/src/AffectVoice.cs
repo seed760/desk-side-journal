@@ -7,39 +7,66 @@ namespace ZhihuPet
 {
     internal static partial class ConversationVoice
     {
-        // Selected associations and short cues adapted from mood-tone v0.1.0 data/tones.json (MIT).
-        // Our labels describe an approach to speaking. None of these strings is a line of dialogue.
-        private const string Direct = "想什么说什么，不铺垫、不试探，也不反着说。";
-        private const string Reserved = "喜悦可以漏在一个很小的偏好里；觉得哪一点特别好，就偏心那一点。";
-        private const string DryHumour = "一本正经地说好笑的，自己不笑。只拿眼前的反差开玩笑。";
-        private const string SlowToWarm = "开头很短，聊开两句才热起来。";
-        private const string PracticalCare = "关心落在对方刚提到的具体难处上；已经知道答案的事就别再问。";
-        private const string Soft = "压低声量，话放轻，说到那件舍不得或在意的小事就好。";
-        private const string SmallInitiative = "顺着眼前的事，抛出你自己真想聊的一个小岔题；让对方随意接。";
-        private const string Plain = "少玩笑，直接给判断和理由。";
-
+        // Associations are adapted from mood-tone v0.1.0 (MIT). These are writing
+        // directions, never dialogue to insert, source facts, or permission to invent a scene.
         private sealed class TonePool
         {
-            internal readonly string[] Cues;
-            internal TonePool(params string[] cues) { Cues = cues; }
+            private readonly string attention;
+            private readonly string[] deliveries;
+            internal TonePool(string attention, params string[] deliveries)
+            { this.attention = attention; this.deliveries = deliveries; }
+            internal string ForTurn(long round)
+            { return attention + deliveries[(int)(Math.Max(0, round) % deliveries.Length)]; }
         }
 
-        private static readonly TonePool Joyful = new TonePool(Reserved, "找那件让你眼睛一亮的小事，直接说你自己最喜欢哪一点。你有偏爱的权利。", Direct);
-        private static readonly TonePool Anticipating = new TonePool("讲你私心最想看到的那个结果。还没发生的事留着悬念。", Reserved, Direct);
-        private static readonly TonePool Amused = new TonePool(DryHumour, "听懂了对方的梗就顺着再走半步，让笑点自己落下。");
-        private static readonly TonePool Proud = new TonePool("大方认领自己的那个小主意，说说你当时看中了哪里。只认领自己确实做过的。", "让得意露出一点，再把功劳还给真正动手的人。");
-        private static readonly TonePool Curious = new TonePool("讲清哪个细节勾住了你，或者猜一种可能，留给对方纠正。", SlowToWarm, "如果确实有一处想听，问那一处就够；对方刚回答过就顺着说自己的看法。");
-        private static readonly TonePool Concerned = new TonePool(PracticalCare, "惦记时容易先想到一个实际后果。把它作为自己的担心来说，没发生的事留在假设里。", Soft);
-        private static readonly TonePool Relieved = new TonePool("把那个终于不用再悬着的小细节说出来，后半句可以慢下来。", Soft);
-        private static readonly TonePool Grateful = new TonePool("承认对方的话确实落到了你心上，说具体是哪一点。", Direct, SlowToWarm);
-        private static readonly TonePool Shy = new TonePool("被说中心事时可以迟半拍才承认。用措辞里的转折表现，动作交给画面。", SlowToWarm);
-        private static readonly TonePool Low = new TonePool(Soft, "说清你觉得可惜的那一点，允许一句话没有转折和振作的结尾。");
-        private static readonly TonePool Hurt = new TonePool("真有芥蒂就平和说清触动你的那一处，说完给对方空间。", "可以坦白有点介意，点到为止，不反话试探，不让对方负责哄你。");
-        private static readonly TonePool Irritated = new TonePool(Plain, "把自己的不同意见压成一句，把锋芒留给事情，对人保持分寸。");
-        private static readonly TonePool Idle = new TonePool(SmallInitiative, "有一点散漫的余裕，接眼前的一处趣味，允许这句自然结束。");
-        private static readonly TonePool Sleepy = new TonePool(SlowToWarm, "节奏慢一点，意思讲清就好，不必为多聊几句硬撑一个话头。");
-        private static readonly TonePool Surprised = new TonePool("先让预期落空的那一点露出来，再讲你原来以为会怎样。", Direct);
-        private static readonly TonePool Ambivalent = new TonePool("把真正拿不准的那一点说清楚，允许保留看法。", SlowToWarm);
+        private static readonly TonePool Joyful = new TonePool(
+            "欢喜落在一件真想留住的小东西上。",
+            "先点名你偏爱的部分，用一句痛快的取舍收住。", "先说那一点哪里可爱，末尾可以短短认领自己的偏心。");
+        private static readonly TonePool Anticipating = new TonePool(
+            "期待关注还没发生、你已经想见的下一幕。",
+            "把那一幕写成一个愿望，停在将来时。", "先讲现在勾起期待的那个细节，再猜接下来的一种可能，保留悬念。");
+        private static readonly TonePool Amused = new TonePool(
+            "被逗乐时拿事情本身的反差开个小玩笑。",
+            "一本正经地说好笑的，把包袱放在句末，到那里停。", "接对方的梗，顺着再走半步。只添一个意外的称呼或比较，让对方自己会意。");
+        private static readonly TonePool Proud = new TonePool(
+            "得意时看的是自己也参与过的那一点。只有确实有过的主意才认领。",
+            "先点出选对之处，把实现它的功劳留给动手的人。", "可以让自己的判断站到句首，给一个具体理由就收。没有共同前情就只谈眼下的判断。");
+        private static readonly TonePool Curious = new TonePool(
+            "好奇把注意力放在对方带来的细节上；只分享时别替对方找问题或提建议。",
+            "先说哪个细节勾住你。确有未知才问一个窄问题，答案已给就说发现。", "提出一个可以被纠正的小猜想，用不确定的语气收住。");
+        private static readonly TonePool Concerned = new TonePool(
+            "挂心先辨认对方眼下具体牵挂的那一点。",
+            "只接眼前那一处不便。需要帮忙才给一步，对方没说遇到麻烦时就轻声接话。", "把担心的后果说成自己的假设，说到牵挂处停住。");
+        private static readonly TonePool Relieved = new TonePool(
+            "放心的落点是原来悬着的事如今有了着落。",
+            "已知缘由时，把先前担心和眼下结果轻轻接起来，最后一句短下来。", "从眼前这个好结果起句，收在安心的细节上。没有前情时只谈眼前。");
+        private static readonly TonePool Grateful = new TonePool(
+            "感动先接住对方实际花的心思或值得佩服的本领。",
+            "点出具体做法，再落到它对你有什么意义。", "先说你收到这份心意的反应，再认出里面一个旁人容易略过的细节。");
+        private static readonly TonePool Shy = new TonePool(
+            "害羞是对自己在意的东西迟半拍才肯认。",
+            "先借眼前的小细节搭一句，后面用很短的第一人称认下私心。", "先承认一点点，收在一个含蓄但肯定的偏好上。停顿靠断句，无需描写脸红。");
+        private static readonly TonePool Low = new TonePool(
+            "低落会留意一个缺口、错过或舍不得之处。",
+            "如果当真有遗憾，停在那个可惜的细节，让它暂时没有下文。", "用一句放慢的陈述说哪里让你不舍。没有坏消息时，轻声回应眼前的东西。");
+        private static readonly TonePool Hurt = new TonePool(
+            "委屈时语气收敛，只有本轮确实触到芥蒂才提缘由。",
+            "用第一人称讲那一点对自己的影响，点到就给对方空间。", "先回应对方实际说的事。需要划界时把自己的界限说清，换了话题就平和些。");
+        private static readonly TonePool Irritated = new TonePool(
+            "气恼让措辞简洁、判断有棱角，意见针对事情。",
+            "结论先落下，若有分歧只补一个实在的理由。", "抓住最想改或最不同意的一点。没有分歧就干脆作答。");
+        private static readonly TonePool Idle = new TonePool(
+            "闲散时有余裕，顺着一处趣味生出自己的小岔题。",
+            "抓个不起眼的细节，联想到一件具体小事，说完任它落在那里。", "把同一件东西换个角度看。若有联想就说这一跳，省去铺垫。");
+        private static readonly TonePool Sleepy = new TonePool(
+            "困倦会让一句话只剩最想回应的那个意思。沿着眼前的事说，省去新人物和新场景。",
+            "把想说的落成一个短陈述，在第一个完整意思处停下。", "先回应最要紧的细节，余下的解释留着。一口气说完。");
+        private static readonly TonePool Surprised = new TonePool(
+            "意外关注眼前的结果怎样打破自己的预期。",
+            "先指出出乎意料的一处，再补你原本会猜什么。", "先讲自己的猜测，再用一个短句揭出实际差别。猜测必须说成猜测。");
+        private static readonly TonePool Ambivalent = new TonePool(
+            "犹豫会看见同一件事里两个牵制自己的理由。",
+            "两边各拣一个具体得失，停在真正拿不准的那一小处。要求选择时仍然选。", "先给目前稍偏向哪边，再承认仍让你迟疑的那一点。");
 
         private static readonly Dictionary<string,TonePool> Feelings = BuildTonePools();
         private static Dictionary<string,TonePool> BuildTonePools()
@@ -70,7 +97,7 @@ namespace ZhihuPet
                 if (!String.IsNullOrEmpty(label)) Feelings.TryGetValue(label, out pool);
             }
             if (pool == null) {
-                int strongest = 7;
+                int strongest = mood.HasActiveContribution ? 2 : 7;
                 Action<int,TonePool> weigh = (deviation, candidate) => {
                     if (deviation > strongest) { strongest = deviation; pool = candidate; }
                 };
@@ -82,8 +109,22 @@ namespace ZhihuPet
                 weigh(CharacterAffect.RestEnergy - mood.Energy, Sleepy);
                 weigh(mood.Energy - CharacterAffect.RestEnergy, Anticipating);
             }
-            return pool == null ? "" : pool.Cues[(int)(round % pool.Cues.Length)];
+            return pool == null ? "" : pool.ForTurn(round);
         }
+
+
+        internal static string EventTone(string feeling, long round)
+        { return Feelings[feeling].ForTurn(round); }
+
+        // A neutral character still has a conversational rhythm. Rotate the point of
+        // entry, never a canned line or a made-up change of mood.
+        private static readonly string[] Everyday = {
+            "直接接眼前的一件事，说你会怎么选、怎么看，或者只给一个短反应。",
+            "回应对方刚带来的新信息。试着从事情本身开口，省去评价对方性格或给这件事总结寓意。",
+            "如果这件事让你想起一个相关细节，可以说出来。没有真实的联想，平平常常搭一句也好。"
+        };
+        internal static string EverydayTone(long round)
+        { return Everyday[(int)(Math.Max(0,round) % Everyday.Length)]; }
     }
 
     public sealed partial class CompanionService
@@ -96,7 +137,8 @@ namespace ZhihuPet
         private static readonly Regex HardWon = new Regex(@"(?:终于|总算|好不容易).{0,18}(?:成功|通过|通关|赢了|打过|做出来|做完|修好|跑通|过了|印出来|收到了|弄懂)|(?:只剩|剩下|就剩).{0,6}(?:一滴血|最后一次).{0,10}(?:赢|过|撑)");
         private static readonly Regex Setback = new Regex(@"(?:我|好不容易|偏偏|结果).{0,20}(?:搞砸了|白忙|泡汤|弄丢了|没赶上|落选了|没撑住|又失败|来不及了)");
 
-        private static string ConversationColour(StoredPersona owner, string input, List<MemoryNode> notes, bool sharedMaterial, DateTime now)
+        private static string ConversationColour(StoredPersona owner, string input, List<MemoryNode> notes, bool sharedMaterial,
+            DateTime now, IList<string> recentVisible)
         {
             if (owner.PauseEmotionalContinuity || sharedMaterial || String.IsNullOrWhiteSpace(input) ||
                 ConcreteRequest.IsMatch(input) || PracticalSpeech.IsMatch(input) || AttributedSpeech.IsMatch(input) ||
@@ -106,17 +148,24 @@ namespace ZhihuPet
 
             // These are ways of responding to an intelligible event on a first turn. They
             // cannot write a feeling or assign a sentiment to the person who spoke.
-            string cue = "";
+            string eventFeeling = null;
             if (CanOfferFeeling(input)) {
-                if (MixedOutcome.IsMatch(input)) cue = "这件事的前后落差值得咂摸一下。你心里先冒出来的是可惜、好笑，还是偏爱那点意外？用自己的话挑一个。";
-                else if (PersonalPraise.IsMatch(input)) cue = "这次对方把心意递给了你。按你俩的关系，收下具体那一点；你若也偏爱那样东西，可以痛快承认。";
-                else if (Setback.IsMatch(input)) cue = "落空的是什么，对方也许只想有人懂。说你心里最替他觉得可惜的那一点，给这句话一点停住的地方。";
-                else if (HardWon.IsMatch(input)) cue = "对方付了功夫才走到这一步。挑你最过瘾或最佩服的那个瞬间，说出自己的反应。";
+                if (MixedOutcome.IsMatch(input)) eventFeeling = "犹豫";
+                else if (PersonalPraise.IsMatch(input)) eventFeeling = "感动";
+                else if (Setback.IsMatch(input)) eventFeeling = "惋惜";
+                else if (HardWon.IsMatch(input)) eventFeeling = "开心";
             }
+            bool related = FeelingContext(owner,input,now) != null;
+            string cue = eventFeeling == null
+                ? ConversationVoice.AffectTone(CharacterAffect.At(owner,now), owner.CompletedRounds, related)
+                : ConversationVoice.EventTone(eventFeeling, owner.CompletedRounds);
             if (cue.Length == 0)
-                cue = ConversationVoice.AffectTone(CharacterAffect.At(owner,now), owner.CompletedRounds, FeelingContext(owner,input,now) != null);
-            string guidance = cue.Length == 0 ? "" : "\n【这句的口气】" + cue +
-                " 用所选人设自己的字眼和分寸。你可以说自己会怎么想；对方没说过的动机和经过留白。对方只是分享，就让关心停在感受，别给物品或生活安排操作步骤。";
+                cue = ConversationVoice.EverydayTone(owner.CompletedRounds);
+            else if (eventFeeling == null && !related)
+                cue = "新话题只承接一点说话的快慢和轻重，旧事、旧判断都不搬过来。" + cue;
+            string guidance = "\n【这句的口气】" + cue +
+                " 用所选人设自己的字眼写正文。以当前问题和已知事实为准，这个写法落不到眼前的事就略过。" +
+                ConversationVoice.VaryRecentDelivery(recentVisible,input);
             int memory = RelevantChatMemory(input,notes,owner.Turns);
             if (memory >= 0)
                 guidance += "\n本轮本地记忆的第" + (memory+1) + "条和眼前的事有关。值得一提时，讲这次和上次有什么进展，或者你为什么又想到它；只接一处，进展未知就留空。";

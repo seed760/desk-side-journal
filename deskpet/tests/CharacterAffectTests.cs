@@ -102,6 +102,19 @@ internal static class CharacterAffectTests
             !CompanionService.CanOfferFeeling("嗯。") && !CompanionService.CanOfferFeeling("你最近读了哪些帖子？") &&
             !CompanionService.CanOfferFeeling("这篇回答里的做法靠谱吗？") &&
             !CompanionService.CanOfferFeeling("我想看看你现在是什么心情？"),"everyday warmth can be evaluated without an ownership or emotion keyword; lookups and empty acknowledgments remain neutral");
+        foreach (string words in new[] {"把纸鲸鱼叫云朵怎么样？","半片月亮也能装进口袋。","你最舍不得哪只杯子？"})
+            Check(CompanionService.CanOfferFeeling(words) && CompanionService.CanAssessIsolatedFeeling(words),
+                "account-bound memories must not require an affectionate gesture, first person or emotional keyword");
+        Check(!CompanionService.CanAssessIsolatedFeeling("那段提到了什么？") &&
+            !CompanionService.CanAssessIsolatedFeeling("这几只纸鲸鱼各是什么颜色的？"),"source attribute questions need only the informed answer");
+        var remembered = Reaction("好奇",0);
+        remembered.Quote = "我今天把车票夹进了书页。";
+        var sameDay = new StoredPersona { Feeling=remembered };
+        Check(CompanionService.FeelingContext(sameDay,"我今天学会游泳了。",Start) == null &&
+            CompanionService.FeelingContext(sameDay,"真的，城里的花都开了。",Start) == null &&
+            CompanionService.FeelingContext(sameDay,"那张车票还在。",Start) != null &&
+            CompanionService.FeelingContext(sameDay,"然后呢？",Start) != null,
+            "only a concrete shared detail or a standalone continuation recalls the previous quote");
         Console.WriteLine("Character affect passed: all reactions, intensity, mixed independent axes, decay, restart, corrections, gift idempotence and bounds.");
     }
 
@@ -115,23 +128,26 @@ internal static class CharacterAffectTests
         var json = new JavaScriptSerializer();
         const string spoken = "书脊能摸到。\n[[next]]\n那一道该留着。\n[[pet:think]]";
         string body = json.Serialize(new { reply=spoken, feeling=new { first="欣慰",second="好奇",quote="我印完了第一本画册",strength="轻"} });
-        var validated = CompanionService.TakeStructuredFeeling(ref body,user);
+        var validated = CompanionService.TakeStructuredFeeling(ref body,user).Feeling;
         Check(body == spoken && validated != null && validated.First == "欣慰" && validated.Quote == "我印完了第一本画册" &&
             validated.Strength == "轻" && validated.TurnId == user.LearningId, "one envelope gives speech plus verified metadata");
         foreach (string detail in new[]{"抱抱","抱抱。" }) {
             string shortBody = json.Serialize(new {reply="嗯。",feeling=new {first="安心",quote=detail,strength="轻"}});
-            var small = CompanionService.TakeStructuredFeeling(ref shortBody,new ChatEntry { Content="抱抱。",SentAtUtc=Start });
+            var small = CompanionService.TakeStructuredFeeling(ref shortBody,new ChatEntry { Content="抱抱。",SentAtUtc=Start }).Feeling;
             Check(small != null && small.Quote == detail,"a short affectionate utterance may be cited in full");
             shortBody = json.Serialize(new {reply="嗯。",feeling=new {first="安心",quote="抱抱",strength="轻"}});
-            Check(CompanionService.TakeStructuredFeeling(ref shortBody,new ChatEntry {Content="抱抱只是个词语",SentAtUtc=Start}) == null,
+            Check(CompanionService.TakeStructuredFeeling(ref shortBody,new ChatEntry {Content="抱抱只是个词语",SentAtUtc=Start}).Feeling == null,
                 "a short substring cannot stand for a longer statement");
         }
         foreach (object idea in new object[]{null, new {first="开心",quote="我已经出了一本旅行杂志"},new{first="开心",quote="我印完了第一本画册",strength="超高"}, "开心"}) {
             body = json.Serialize(new {reply="嗯，听着呢。",feeling=idea});
-            Check(CompanionService.TakeStructuredFeeling(ref body,user) == null && body == "嗯，听着呢。","bad or empty metadata leaves ordinary speech");
+            var receipt = CompanionService.TakeStructuredFeeling(ref body,user);
+            Check(receipt.Feeling == null && body == "嗯，听着呢。" && receipt.StatusAfterCommit(new StoredPersona()) ==
+                (idea == null ? "settled" : "unconfirmed"),"explicit calm differs from unusable metadata, both preserve ordinary speech");
         }
         body = "我听着呢。";
-        Check(CompanionService.TakeStructuredFeeling(ref body,user) == null && body == "我听着呢。","plain answer retained when provider omits format");
+        Check(CompanionService.TakeStructuredFeeling(ref body,user).StatusAfterCommit(new StoredPersona()) == "unconfirmed" &&
+            body == "我听着呢。","plain answer retained when provider omits format");
         foreach (string invalid in new[]{"{\"feeling\":null}", "{\"reply\":", "{\"reply\":\"[[next]]\"}"}) {
             body = invalid;
             try { CompanionService.TakeStructuredFeeling(ref body,user); }
@@ -156,7 +172,7 @@ internal static class CharacterAffectTests
                 if (json && unusable == "") throw new CompanionService.MissingChatTextException();
                 return Task.FromResult(json ? unusable : "那我收好了。\n[[feeling:感动||留了半张车票|轻]]");
             },true,q,CancellationToken.None).GetAwaiter().GetResult();
-            Check(calls.SequenceEqual(new[]{true,false}) && speech.Text == "那我收好了。" && speech.Feeling.First == "感动",
+            Check(calls.SequenceEqual(new[]{true,false}) && speech.Text == "那我收好了。" && speech.Receipt.Feeling.First == "感动",
                 "a single fallback recovers missing speech and preserves one grounded feeling");
         }
         foreach (Exception failure in new Exception[]{new TimeoutException(),new InvalidOperationException("401"),new OperationCanceledException(),

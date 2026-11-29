@@ -146,22 +146,22 @@ namespace ZhihuPet
             @"第\s*[0-9零〇一二三四五六七八九十百两几]+\s*[条篇则].{0,18}(?:什么|啥|讲了|说了|提到|写了|怎么看|意思|内容[呢吗？?]|呢[？?]?\s*$)|" +
             @"(?:看看|读读|念念|讲讲|说说|解释|展开|总结)(?:一下)?\s*第\s*[0-9零〇一二三四五六七八九十百两几]+\s*[条篇则]");
         private static readonly Regex EmptyFollowup = new Regex(@"^\s*(?:那|嗯[，,\s]*)?(?:然后呢|后来呢|还有呢|还有吗|继续|接着(?:说|讲|聊)(?:吧|呢)?)[。！？!?.～~\s]*$");
-        // When an additional request would be needed, require a self-contained social gesture
-        // or personal disclosure. A factual question can still get the full, sourced answer.
-        private static readonly Regex PersonalBid = new Regex(
-            @"给你(?:留|带|捎|做|挑|画|写|买|折|织|寄)|(?:分|送|留|捎|递|寄|带)(?:一份)?给?你|想你|想见你|谢谢你|辛苦你|多亏你|幸好有你|" +
-            @"(?:抱抱|抱一下|陪陪我|陪我(?:坐|待|走)|你陪我|过来(?:坐|一起)|来这边坐)|(?:咱[们俩]?|我们|和你|跟你|想和你).{0,6}一起|" +
-            @"我(?:刚|今天|昨天|最近|这阵子|这几天|第一次|终于|总算|其实|有点|有些|好想|好累|害怕|难受|撑不住)|(?:终于|总算|好不容易).{1,12}(?:完|过|好|成|找到)");
-        private const string EverydayReaction = "一次小小的邀请、关照、重逢、玩笑或一句亲昵的招呼，也足以让这个角色有轻微反应。" +
-            "从这句原话判断她会有什么感觉，不需要对方说出情绪名称或讲一件大事。要靠猜其他事情才能成立时就留空。";
+        // These are requests for an attribute of the material or for a fact from earlier
+        // in the conversation. The sourced answer still runs. The isolated judge cannot
+        // see what was read. An invitation, a new idea or an opinion needs no password.
+        private static readonly Regex SourceDetailQuestion = new Regex(
+            @"(?:这|那|上)(?:一)?(?:段|几句|部分|句话).{0,20}(?:叙述|提到|写了|说了什么|内容|原话|是谁写|出自)|" +
+            @"(?:各|分别)?是什么(?:颜色|型号|尺寸|价格|年代|版本|编号)|(?:哪个|哪位)(?:作者|答主)写的|" +
+            @"你(?:以前|之前)?(?:看过|读过|听过).{1,30}(?:吗|没有)[？?。！!\s]*$");
+        private const string EverydayReaction = "平常聊天也可能碰到角色的兴趣：一句脑洞、一个新发现，或认真来听她自己的意见，都可以带来轻微好奇、被逗乐或别的感受。" +
+            "判读这句话带来的新变化：只报物品摆放、存放位置或操作已完成，没有说特别之处，维持平常。" +
+            "喜欢某种东西不等于每听见它的名字都会兴奋。不要补想礼物、告别或对方的用意。没有触动，或必须猜前文才说得通，就留空。";
         private const string QuoteRule = "quote 逐字抄本轮用户连续的一段具体细节（4到96字）；整句只有两三个字时可以完整照录这句。";
 
         // One optional machine-readable line rides on the normal chat response. The question,
         // display text and source of the feeling are kept separate in the local transaction.
-        private const string ReactionGuidance = "\n【此刻的反应】先想哪一点会让这张人设卡上的你多停半拍，再开口。" +
-            "喜悦可以表现为抢先说出最喜欢的细节；替人惋惜时可以说那个差一点的地方；被夸到时也可以直接认领自己的心意。" +
-            "对方若只是在分享一次得失，把回应留给分享本身。除非对方问原因或求办法，不诊断成因，不布置补救步骤。" +
-            EverydayReaction + "选眼前当真成立的一种，平常心照常聊。心情可藏在选词、快慢和话说到哪里；不必复述经过、分析对方心理或用旁白描写表情。";
+        private const string ReactionGuidance = "\n【此刻的反应】正文依照人设和本轮给出的口气。回执记你听到这句话时自己的反应，不需要在正文报出标签。" +
+            "对方只在分享时不诊断成因、不布置补救步骤。" + EverydayReaction;
         internal const string InTurnFeeling = ReactionGuidance +
             "\n【程序回执，不显示在气泡】上面的人设管你说出口的正文。正文写完后，最后一行必须另给程序一种回执：" +
             "有可延续的真实反应，写 [[feeling:主要感受|次要感受|用户原话|程度]]；平常应答、转述、依据薄或根本没有特别感受，写 [[feeling:none]]。" +
@@ -184,10 +184,27 @@ namespace ZhihuPet
                 model.IndexOf("reasoner",StringComparison.OrdinalIgnoreCase) < 0;
         }
 
+        internal sealed class FeelingReceipt
+        {
+            internal static readonly FeelingReceipt Unconfirmed = new FeelingReceipt(null);
+            internal static readonly FeelingReceipt Settled = new FeelingReceipt(null, true);
+            internal readonly CharacterFeeling Feeling;
+            private readonly bool explicitlySettled;
+
+            internal FeelingReceipt(CharacterFeeling feeling, bool settled = false)
+            { Feeling = feeling; explicitlySettled = settled; }
+
+            internal string StatusAfterCommit(StoredPersona owner)
+            {
+                if (Feeling == null) return explicitlySettled ? "settled" : "unconfirmed";
+                return Object.ReferenceEquals(owner.Feeling,Feeling) ? "recorded" : "unchanged";
+            }
+        }
+
         internal sealed class SpokenReaction
         {
             internal string Text;
-            internal CharacterFeeling Feeling;
+            internal FeelingReceipt Receipt;
         }
 
         // Only the successful structured response can fall back, and only when it has no
@@ -201,8 +218,8 @@ namespace ZhihuPet
                 catch (MissingChatTextException) { raw = null; }
                 if (!String.IsNullOrWhiteSpace(raw)) {
                     try {
-                        var feeling = TakeStructuredFeeling(ref raw,question);
-                        return new SpokenReaction { Text = raw, Feeling = feeling };
+                        var receipt = TakeStructuredFeeling(ref raw,question);
+                        return new SpokenReaction { Text = raw, Receipt = receipt };
                     }
                     catch (System.IO.InvalidDataException) {
                         // A syntactically incomplete envelope or a receipt made only of tags.
@@ -212,10 +229,10 @@ namespace ZhihuPet
             cancellation.ThrowIfCancellationRequested();
             string text = await request(false).ConfigureAwait(false);
             var note = TakeReplyFeeling(ref text,question);
-            return new SpokenReaction { Text = text, Feeling = note };
+            return new SpokenReaction { Text = text, Receipt = note };
         }
 
-        internal static CharacterFeeling TakeStructuredFeeling(ref string reply, ChatEntry question)
+        internal static FeelingReceipt TakeStructuredFeeling(ref string reply, ChatEntry question)
         {
             string raw = reply.Trim();
             if (raw.StartsWith("[[",StringComparison.Ordinal)) {
@@ -244,12 +261,13 @@ namespace ZhihuPet
             return envelope.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : legacy;
         }
 
-        private static CharacterFeeling ReadFeelingNote(ChatEntry question, object field)
+        private static FeelingReceipt ReadFeelingNote(ChatEntry question, object field)
         {
+            if (field == null) return FeelingReceipt.Settled;
             var note = field as Dictionary<string,object>;
-            if (note == null) return null;
+            if (note == null) return FeelingReceipt.Unconfirmed;
             Func<string,string> get = key => { object value; return note.TryGetValue(key,out value) && value is string ? ((string)value).Trim() : null; };
-            return GroundFeeling(question,get("first"),get("second"),get("quote"),get("strength"));
+            return new FeelingReceipt(GroundFeeling(question,get("first"),get("second"),get("quote"),get("strength")));
         }
 
         internal static bool CanOfferFeeling(string input)
@@ -263,16 +281,16 @@ namespace ZhihuPet
         }
 
         internal static bool CanAssessIsolatedFeeling(string input)
-        { return PersonalBid.IsMatch(input) || DirectDistress.IsMatch(input) || HardWon.IsMatch(input) || Setback.IsMatch(input); }
+        { return !SourceDetailQuestion.IsMatch(input); }
 
         // A scoped chat may need private reading context for its spoken answer. Its model output
         // cannot create an unscoped feeling. This independent request sees exactly two messages.
-        private static async Task<CharacterFeeling> AssessCurrentWordsAsync(Uri endpoint, string model, string key,
+        private static async Task<FeelingReceipt> AssessCurrentWordsAsync(Uri endpoint, string model, string key,
             string persona, ChatEntry question, CancellationToken cancellation)
         {
             const string instruction = "\n【本轮原话的心情判读】返回 JSON，不写聊天正文。只依据以下人设和用户当下说的一句话判断角色本人的反应。" +
                 EverydayReaction + "有触动时返回 {\"feeling\":{\"first\":\"主要感受\",\"second\":\"次要感受或空字符串\",\"quote\":\"用户原话\",\"strength\":\"轻、明显、强三选一\"}}。" +
-                "感受从" + FeelingNames + "中选。" + QuoteRule + "没有可核对的变化、依赖未提供的上下文时返回 {\"feeling\":null}。";
+                "感受从" + FeelingNames + "中选。" + QuoteRule + "仅报告事物位置时直接返回 {\"feeling\":null}；意外的变化、亲手做的尝试、有意思的想象都可以按人设反应。";
             using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
                 budget.CancelAfter(TimeSpan.FromSeconds(12));
                 try {
@@ -281,30 +299,31 @@ namespace ZhihuPet
                         jsonReply:SupportsStructuredFeeling(endpoint,model)).ConfigureAwait(false);
                     var obj = Serializer().DeserializeObject(raw) as Dictionary<string,object>;
                     object field;
-                    return obj != null && obj.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : null;
+                    return obj != null && obj.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : FeelingReceipt.Unconfirmed;
                 }
                 catch (Exception e) {
                     if (!(e is OperationCanceledException || e is TimeoutException || e is InvalidOperationException ||
                         e is System.IO.InvalidDataException || e is ArgumentException || e is System.IO.IOException)) throw;
-                    return null;
+                    return FeelingReceipt.Unconfirmed;
                 }
             }
         }
 
         private static readonly Regex FeelingLine = new Regex(@"[ \t]*\[\[feeling[:：](?<value>[^\r\n]*)\r?$",RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
-        private static CharacterFeeling TakeReplyFeeling(ref string reply, ChatEntry question)
+        private static FeelingReceipt TakeReplyFeeling(ref string reply, ChatEntry question)
         {
             var lines = FeelingLine.Matches(reply);
             if (lines.Count != 0) reply = FeelingLine.Replace(reply,"").TrimEnd();
             if (Regex.IsMatch(reply,@"\A(?:\s|\[\[(?:next|pet:[\w-]+)\]\])*\z"))
                 throw new System.IO.InvalidDataException("这次只收到标记，没有收到正文，可以重新发送。");
-            if (lines.Count != 1) return null;
+            if (lines.Count != 1) return FeelingReceipt.Unconfirmed;
             string value = lines[0].Groups["value"].Value.TrimEnd();
-            if (!value.EndsWith("]]",StringComparison.Ordinal)) return null;
+            if (String.Equals(value.Trim(),"none]]",StringComparison.OrdinalIgnoreCase)) return FeelingReceipt.Settled;
+            if (!value.EndsWith("]]",StringComparison.Ordinal)) return FeelingReceipt.Unconfirmed;
             var fields = value.Substring(0,value.Length-2).Split('|');
-            if (fields.Length != 3 && fields.Length != 4) return null;
-            return GroundFeeling(question,fields[0].Trim(),fields[1].Trim(),fields[2].Trim(),fields.Length == 4 ? fields[3].Trim() : null);
+            if (fields.Length != 3 && fields.Length != 4) return FeelingReceipt.Unconfirmed;
+            return new FeelingReceipt(GroundFeeling(question,fields[0].Trim(),fields[1].Trim(),fields[2].Trim(),fields.Length == 4 ? fields[3].Trim() : null));
         }
 
         private static CharacterFeeling GroundFeeling(ChatEntry question, string first, string second, string quote, string strength)
@@ -393,18 +412,33 @@ namespace ZhihuPet
                 batch.Prior.Any(n => n.Binding != null || n.ReadAccess != null) || !turn.user.Contains(quote)) return;
             var row = live[turn.Id];
             if (row.PictureId != null || row.DiscussionExcerpt != null || !CanOfferFeeling(row.Content)) return;
-            if (owner.Turns.Skip(owner.Turns.IndexOf(row)+1).Any(t => t.Role == "user" && CorrectFeeling.IsMatch(t.Content))) return;
-            KeepFeeling(owner,GroundFeeling(row,idea.first,idea.second,quote,idea.strength),now);
+            int rowIndex = owner.Turns.IndexOf(row);
+            var answer = owner.Turns[rowIndex+1];
+            // An explicit quiet reaction is a decision. The later memory job may recover
+            // only a missing judgment (including older versions without a receipt).
+            if (answer.MoodReview != null && answer.MoodReview != "unconfirmed" ||
+                owner.Turns.Skip(rowIndex+2).Any(t => t.Role == "user" && CorrectFeeling.IsMatch(t.Content))) return;
+            var feeling = GroundFeeling(row,idea.first,idea.second,quote,idea.strength);
+            KeepFeeling(owner,feeling,now);
+            if (feeling != null && Object.ReferenceEquals(owner.Feeling,feeling)) answer.MoodReview = "recorded";
         }
+
+        // A bigram is enough for a concrete noun such as 排版. Strip conversational glue
+        // before finding bigrams, so 我今天… and 我今天… do not revive an unrelated quote.
+        private static readonly Regex FeelingGlue = new Regex(
+            @"(?:我|你|我们|咱们)?(?:今天|昨天|明天|刚才|刚刚|最近|这次|其实|终于|觉得|以为|真的|还是|然后|后来|现在|有点|有些)|" +
+            @"(?:我|你)(?:把|的|也|又|想|还|说|问|会|能|要)|那个|这个|一下|一点|什么|怎么|起来|好了|过了|了吗|是不是|可以|一起|时候|好像");
+        private static readonly Regex BareContinuation = new Regex(@"^\s*(?:然后|后来|当时|那一下|真的|对|是)(?:呢|呀|啊|嘛|吗)?[？?！!。…～~\s]*$");
 
         internal static string FeelingContext(StoredPersona owner, string input, DateTime now, bool forLetter = false)
         {
             var f = owner.Feeling;
             if (owner.PauseEmotionalContinuity || f == null || !Feelings.Contains(f.First) || String.IsNullOrWhiteSpace(f.Quote) ||
                 !Fresh(f.AtUtc,now,TimeSpan.FromHours(2)) || CorrectFeeling.IsMatch(input) || ConcreteRequest.IsMatch(input)) return null;
-            bool related = Terms(input).Overlaps(Terms(f.Quote)) || (!forLetter && MoodQuestion.IsMatch(input));
+            bool related = Terms(FeelingGlue.Replace(input," ")).Overlaps(Terms(FeelingGlue.Replace(f.Quote," "))) ||
+                (!forLetter && MoodQuestion.IsMatch(input));
             bool recent = Fresh(f.AtUtc,now,TimeSpan.FromMinutes(25));
-            if (!related && (!recent || !forLetter && !Regex.IsMatch(input,@"然后|当时|后来|其实|对呀|真的|那一下|是啊|对啊"))) return null;
+            if (!related && (!recent || !forLetter && !BareContinuation.IsMatch(input))) return null;
             return Serializer().Serialize(new { 主人的原话 = f.Quote, 知乎娘当时的感受 = String.Join("、",
                 new[] { f.First, f.Second }.Where(Feelings.Contains)), 此刻 = recent ? "还有些余味" : "已慢慢平复" });
         }

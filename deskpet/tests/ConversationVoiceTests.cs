@@ -39,13 +39,17 @@ namespace ZhihuPet
             Func<string,string> system = text => Request(service, owner, text, notes)[0]["content"];
             const string turn = "再聊两句吧。";
             const string label = "【这句的口气】";
-            Check(!system(turn).Contains(label), "An uneventful exchange at baseline stays with the authored card.");
+            string calm = system(turn);
+            Check(calm.Contains(ConversationVoice.EverydayTone(0)) && calm.StartsWith(owner.Prompt), "Even a neutral turn gets a conversational entry point within the selected card.");
+            owner.CompletedRounds = 1;
+            Check(system(turn).Contains(ConversationVoice.EverydayTone(1)) && system(turn) != calm, "Neutral delivery changes at the next completed turn.");
+            owner.CompletedRounds = 0;
             string good = system("我试了十回，终于把指针修好了！");
             string bad = system("我把表针弄丢了。");
-            Check(good.Contains("最过瘾") && bad.Contains("落空") && good.StartsWith(owner.Prompt),
+            Check(good.Contains(ConversationVoice.EventTone("开心",0)) && bad.Contains(ConversationVoice.EventTone("惋惜",0)) && good.StartsWith(owner.Prompt),
                 "A first turn offers distinct directions for earned joy and a setback without overriding the persona.");
-            Check(system("我终于把表针装上了，偏偏最后装反了。").Contains("前后落差") &&
-                system("你挑的那个红色表盘我喜欢。").Contains("心意递给了你"),
+            Check(system("我终于把表针装上了，偏偏最后装反了。").Contains(ConversationVoice.EventTone("犹豫",0)) &&
+                system("你挑的那个红色表盘我喜欢。").Contains(ConversationVoice.EventTone("感动",0)),
                 "A mixed result and a compliment to this companion have their own cadence.");
             owner.Feeling = new CharacterFeeling { First = "被逗乐", Second = "好奇", Quote = "钟摆撞上了铃铛", TurnId = "clock", AtUtc = DateTime.UtcNow.AddMinutes(-1) };
             string amused = system("后来那个铃铛也响了。");
@@ -56,7 +60,7 @@ namespace ZhihuPet
             Check(next.Contains("顺着再走半步") && next == system("后来那个铃铛也响了。"),
                 "Delivered turns rotate within a feeling while previews and retries are repeatable.");
             owner.CompletedRounds++;
-            Check(system("后来那个铃铛也响了。").Contains("确实有一处想听"), "A secondary feeling can colour the same topic.");
+            Check(system("后来那个铃铛也响了。").Contains(ConversationVoice.EventTone("好奇",2)), "A secondary feeling can colour the same topic.");
             foreach (string value in new[] { "请帮我算下午三点提前二十分钟是几点", "完整翻译这句话", "我想静静。", "作者说“我把表针弄丢了”。", "你理解错了。", "这句原样发给我" })
                 Check(!system(value).Contains(label), "Protect the current intent: " + value);
             Check(system("我家里有人住院了，我好害怕。").Contains("把自己的兴致先搁下") &&
@@ -94,6 +98,72 @@ namespace ZhihuPet
             snapshot.First = null;
             snapshot.Boredom += 11;
             Check(ConversationVoice.AffectTone(snapshot,0,false).Contains("小岔题"), "Boredom shifts ordinary chat without asking the user to look after the companion.");
+            snapshot.Boredom = CharacterAffect.RestBoredom;
+            snapshot.Curiosity += 4; snapshot.HasActiveContribution = true;
+            Check(ConversationVoice.AffectTone(snapshot,0,false).Contains(ConversationVoice.EventTone("好奇",0)), "Even a light, still-active contribution can colour the next topic.");
+            snapshot.HasActiveContribution = false;
+            Check(ConversationVoice.AffectTone(snapshot,0,false) == "", "No phantom label is produced for a resting character.");
+        }
+
+        private static void SameSituation(CompanionService service)
+        {
+            var owner = new StoredPersona { Id = "own", Prompt = "你说话温和，习惯用自己的话。", Turns = new List<ChatEntry>() };
+            const string input = "我把两张书签放在一起了。你看。";
+            var directions = new HashSet<string>();
+            var notes = new List<MemoryNode>();
+            foreach (string feeling in "雀跃、期待、被逗乐、得意、好奇、挂心、放心、感激、害羞、失落、委屈、气恼、无聊、困倦、意外、犹豫".Split('、'))
+            {
+                owner.Feeling = new CharacterFeeling { First = feeling, Quote = "折角的书签夹在书里", AtUtc = DateTime.UtcNow.AddMinutes(-1) };
+                for (int round = 0; round < 2; round++)
+                {
+                    owner.CompletedRounds = round;
+                    string system = Request(service,owner,input,notes)[0]["content"];
+                    string plan = ConversationVoice.EventTone(feeling,round);
+                    Check(system.Contains(plan) && directions.Add(plan) && !system.Contains(owner.Feeling.Quote),
+                        "The same outgoing prompt uses each feeling's own attention and own sentence delivery: " + feeling);
+                }
+            }
+            owner.Feeling = new CharacterFeeling { First = "挂心", Quote = "小猫今天还没有回家", AtUtc = DateTime.UtcNow.AddMinutes(-1) };
+            Check(Request(service,owner,input,notes)[0]["content"].Contains("新话题只承接"), "A new topic may take the pace of an active feeling without reviving its source.");
+        }
+
+        private static void RepeatedDelivery(CompanionService service)
+        {
+            var owner = new StoredPersona { Id = "own", Prompt = "照自己的习惯说话。", Turns = new List<ChatEntry>() };
+            var notes = new List<MemoryNode>();
+            const string label = "【刚才的说话节奏】", input = "我给你送来一枝花。";
+            const string first = "不过照这样理解，小岛会安静许多。\n起风时还有海鸟。";
+            const string second = "其实这场雨来得正巧。\n再迟，云就散了。";
+            Pair(owner,"前页甲",first,scope:"my-shelf");
+            Pair(owner,"前页乙",second,scope:"my-shelf");
+            var messages = Request(service,owner,input,notes);
+            string system = messages[0]["content"];
+            Check(system.Contains("反复用了先立一层") && system.Contains("最想说的一句话") && messages.Count == 2 &&
+                !messages.Any(m => m["content"].Contains("海鸟") || m["content"].Contains("云就散了")),
+                "A topic switch can vary visible cadence without replaying account data in any message.");
+            Check(!Request(service,owner,"我送了你一枝花，多聊一点吧。",notes)[0]["content"].Contains("最想说的一句话") &&
+                !Request(service,owner,"这回分两条说。",notes)[0]["content"].Contains("最想说的一句话"),"Explicit length and bubble requests take priority.");
+            Check(!Request(service,owner,"帮我计算三点减去十分钟。",notes)[0]["content"].Contains(label), "A task or precise format stays outside style variation.");
+
+            owner.Turns[2].PreviousVisibleLengths = new[]{0};
+            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"A reply that was never seen cannot count as a repeated delivery.");
+            owner.Turns[2].PreviousVisibleLengths = null;
+            owner.Turns[1].ReadingScope = "unavailable";
+            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"Reading revocation also excludes style evidence.");
+            owner.Turns[1].ReadingScope = "my-shelf"; owner.Turns[0].ExcludeFromContext = true;
+            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"An excluded pair is absent from style evidence.");
+            owner.Turns.Clear();
+            Pair(owner,"甲","原来是这样。你猜呢？");
+            Pair(owner,"乙","原来是你。要等吗？");
+            system = Request(service,owner,input,notes)[0]["content"];
+            Check(system.Contains("同一开头") && system.Contains("提问收尾"),"An actual repeated opening and question ending receive specific alternatives.");
+            Pair(owner,"丙","我想留住蓝色。");
+            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"Once the latest visible delivery changes, the warning drops immediately.");
+            Check(ConversationVoice.VaryRecentDelivery(new[] {"不妨从书架挑。","你可以看看窗外。"},input).Contains("都出了主意"),
+                "Repeated unsolicited advice is distinguishable from repeated cadence.");
+            owner.PauseEmotionalContinuity = true;
+            Pair(owner,"丁","原来是红的？"); Pair(owner,"戊","原来是黄的？");
+            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"Paused continuity suppresses adaptive phrasing.");
         }
 
         internal static void Main()
@@ -112,6 +182,8 @@ namespace ZhihuPet
                 Pair(owner, "等了五天，第一张终于印出来了！", "你先印的哪一张？");
                 Check(Request(service, owner, "总算贴上去了。", notes)[0]["content"].Contains(ConversationVoice.LastQuestionHint),
                     "After a single follow-up the companion can give the next speaker room.");
+                Check(!Request(service, owner, "总算贴上去了。", notes)[0]["content"].Contains("虚构的节奏示例"),
+                    "The fixed first-chat example no longer anchors every subsequent answer to one phrasing.");
                 Pair(owner, "先印的封面，可边上多了条白线。", "白线在预览里也有吗?");
                 Pair(owner, "旧账号里的猜测", "旧账号里的答复。", scope: "other-shelf");
                 Pair(owner, "已遗忘的问题", "已遗忘的答复。", excluded: true);
@@ -141,6 +213,8 @@ namespace ZhihuPet
                 Check(!Request(service, owner, "在吗", notes)[0]["content"].Contains("虚构的节奏示例"),
                     "An independently created profile owns its voice.");
                 AffectAndMemory(service);
+                SameSituation(service);
+                RepeatedDelivery(service);
                 Console.WriteLine("Conversation voice passed: scene and affect cues, cadence rotation, bounded memory callbacks, serious situations and persona isolation.");
             }
             finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }

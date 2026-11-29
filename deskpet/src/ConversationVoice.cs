@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace ZhihuPet
 {
@@ -7,7 +10,7 @@ namespace ZhihuPet
         private const string Conversation = "\n\n【这次对话】沿用上面人设的口气、语言和称呼，结合上下文听清对方这句想要什么。" +
             "聊天提到身边的刘看山时，亲切地叫他「看山」。" +
             "说起自己的往事，只用人设卡明确写的经历或手记中发生过的事。对某种手艺感兴趣，只能说好奇或偏爱；别把喜欢说成曾亲手做过、去过现场或见过某个人。对方没说过的心思也留给对方。" +
-            "对方分享好消息或吐槽时，从你真正在意的一处开口。你可以替他高兴，也可以有点意外、心疼或和他意见不同。让人听出是哪件事触动了你；说到位了就收住。对方想自己笑一会儿、静一静或把话说完时，给他留白。" +
+            "平常聊天可以只有半句感叹、一个偏好、一点异议，也可以在对方真想聊时讲开。对方想安静、把话说完或结束话题时，给他留白。" +
             "对方请你拿主意时，选一个并说出理由。对方改问怎么办，就给做法、理由和判断依据，需要几步就讲几步。桌面聊天用纯文本显示，算式写成能直接读懂的一行，按用户要求保留特定格式。" +
             "聊天框支持连发。自然停顿、另起一个念头或对方想看你连发时，可发2–4个短气泡，用单独一行 [[next]] 隔开。极短的一句也能单独发，平时一句话能答完就发一条。代码、引用、诗和清单保持原格式。\n" +
             "遇到会影响答案、又确实缺少的信息，可以问一个具体问题。\n" +
@@ -37,6 +40,33 @@ namespace ZhihuPet
         internal static bool EndsWithQuestion(string text)
         {
             return text.EndsWith("？", StringComparison.Ordinal) || text.EndsWith("?", StringComparison.Ordinal);
+        }
+
+        private static readonly Regex Contrast = new Regex(@"倒是|不过|反而|其实|更像|偏偏|至少|却|不是.{1,24}(?:是|而|更)");
+        private static readonly Regex Advice = new Regex(@"建议|你可以|最好|不妨|记得要|你得|要不你|别忘了|先.{1,10}再");
+        private static readonly Regex Lead = new Regex(@"^[\s“「]*(\p{L}{1,3})");
+        private static readonly Regex WantsLength = new Regex(@"详细|细说|细讲|展开|多(?:说|聊|讲|写)(?:些|点|一点|一些|几句)|长一点|说长点|字以上");
+
+        // Most recent first. Inspect only what was visible and is still authorized;
+        // the resulting directions come exclusively from constants, never old reply text.
+        internal static string VaryRecentDelivery(IList<string> recent, string input)
+        {
+            if (recent.Count < 2) return "";
+            Func<Func<string,bool>,bool> repeats = pattern => pattern(recent[0]) && recent.Skip(1).Take(2).Any(pattern);
+            var changes = new List<string>();
+            string opening = Lead.Match(recent[0]).Groups[1].Value;
+            if (opening.Length > 0 && repeats(s => Lead.Match(s).Groups[1].Value == opening))
+                changes.Add("上几次用了同一开头，这句从自己的下一层意思说起。");
+            if (repeats(EndsWithQuestion))
+                changes.Add("这两次都以提问收尾。本轮若听得懂对方的意思，就给一个自己的回答或观察。");
+            if (repeats(Contrast.IsMatch))
+                changes.Add("前面反复用了先立一层再转折的说法。直接亮出这次真实想说的那一层。");
+            if (repeats(Advice.IsMatch))
+                changes.Add("前面几句都出了主意。这次若只是分享，就跟着对方看一眼，不替他安排。");
+            if (!ChatReplyBubbles.Requested(input) && !WantsLength.IsMatch(input) &&
+                repeats(s => s.Trim().Length >= 65 || s.Trim().Contains("\n")))
+                changes.Add("前几次讲开了好几层。这次先把最想说的一句话独立说完，意思到位就收住。");
+            return changes.Count == 0 ? "" : "\n【刚才的说话节奏】" + String.Concat(changes.Take(2));
         }
     }
 }

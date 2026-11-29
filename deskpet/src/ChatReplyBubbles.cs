@@ -18,7 +18,7 @@ namespace ZhihuPet
         private static readonly Regex DeniesAbility = new Regex(@"(?:一次|每次|一回).{0,6}(?:只|仅).{0,5}一条|(?:不能|没法|无法|做不到|不支持|不会).{0,9}(?:连|分开|分条|多条|好几条)");
         private static readonly Regex ExactFormat = new Regex(@"原样|原封不动|逐字|逐行|照抄|照录|原格式|诗|代码|表格|逐句翻译|一字不改|JSON|Markdown", RegexOptions.IgnoreCase);
         private static readonly Regex Structured = new Regex(@"(?m)^(?:[ \t]*(?:`{3,}|~{3,}|[>#|]|[-*+]\s|\d+[.、)]\s*)| {4}|\t)|^\s*[{\[]|https?://|[`「」『』“”""]", RegexOptions.IgnoreCase);
-        private static readonly Regex FenceOrMarker = new Regex(@"(?m)^ {0,3}(?:(?<fence>`{3,}|~{3,})[^\r\n]*|(?<marker>\[\[next\]\])[ \t]*)\r?$");
+        private static readonly Regex FenceOrMarker = new Regex(@"(?m)^ {0,3}(?:(?<fence>`{3,}|~{3,})[^\r\n]*\r?$|(?<marker>\[\[next\]\])[ \t]*)");
         private static readonly Regex BlankLine = new Regex(@"(?:\r\n|\n|\r(?!\n))(?:[^\S\r\n]*(?:\r\n|\n|\r(?!\n)))+");
         private static readonly Regex InlineQuote = new Regex(@"“[^“”\r\n]*”|「[^「」\r\n]*」|『[^『』\r\n]*』|""[^""\r\n]*""");
 
@@ -51,7 +51,7 @@ namespace ZhihuPet
 
         internal static string[] Parse(string reply, string user)
         {
-            // The delimiter only has a special meaning on a line of its own in casual chat.
+            // Providers sometimes attach the next sentence directly to the leading marker.
             if (ExactFormat.IsMatch(user) || user.Contains(Marker)) return new[] { reply };
             var parts = reply.Contains(Marker) ? MarkedParts(reply) : new List<string> { reply };
             if (parts.Count == 0) throw new System.IO.InvalidDataException("模型只返回了分隔符，请再发一次。");

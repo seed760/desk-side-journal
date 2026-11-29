@@ -30,6 +30,12 @@ namespace ZhihuPet
             Check(parse("在。","在吗").Single() == "在。", "Short ordinary replies stay single");
             Check(parse("嗯。那我再等等。","我不急").Length == 1, "Unmarked ordinary punctuation is not a split request");
             Check(parse("嗯\r\n[[next]]\r\n到了。","到哪了").SequenceEqual(new[] { "嗯","到了。" }), "Model can choose brief bubbles");
+            Check(parse("我看见了。\n[[next]]右边那个折角。","你看").SequenceEqual(new[] { "我看见了。","右边那个折角。" }),
+                "A marker attached to the next sentence is a bubble break in ordinary speech");
+            const string quoteWithMarker = "```text\n[[next]]藏在引文里。\n```";
+            Check(parse(quoteWithMarker,"翻一翻").Single() == quoteWithMarker &&
+                parse("把 [[next]] 放在这里。","聊聊").Single() == "把 [[next]] 放在这里。",
+                "Literal markers inside code or in the middle of prose are preserved");
             string[] screenshot = { "还是一样，我能翻到的只有这些。", "主页那边的赞同、动态，一条都没有。" };
             string raw = String.Join("\r\n　\r\n\r\n",screenshot);
             Check(parse(raw,"现在呢现在呢").SequenceEqual(screenshot), "Plain paragraphs in the screenshot become two nonempty messages");

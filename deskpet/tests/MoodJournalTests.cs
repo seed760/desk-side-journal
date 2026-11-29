@@ -40,7 +40,7 @@ internal static class MoodJournalTests
     }
 
     private static string ReplyWhenCardIsVisible(TcpListener listener, ManualResetEventSlim ready,
-        string words, string receipt, string spoken)
+        CountdownEvent arrived, Func<string,string> respond)
     {
         using (var peer = listener.AcceptTcpClient())
         using (var stream = peer.GetStream()) {
@@ -62,9 +62,9 @@ internal static class MoodJournalTests
                 int count = stream.Read(body,at,body.Length-at); if (count == 0) throw new EndOfStreamException(); at += count;
             }
             string wire = Encoding.UTF8.GetString(body);
+            arrived.Signal();
             if (!ready.Wait(TimeSpan.FromSeconds(8))) throw new TimeoutException("The mood page never opened.");
-            // This model only returns an attributed feeling if the application actually asked for one.
-            string answer = wire.Contains("【此刻的反应】") && wire.Contains(words) ? spoken + "\n" + receipt : spoken;
+            string answer = respond(wire);
             var payload = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new { choices = new[] { new { message = new { content = answer } } } }));
             var response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + payload.Length + "\r\n\r\n");
             stream.Write(response,0,response.Length); stream.Write(payload,0,payload.Length);
@@ -72,10 +72,14 @@ internal static class MoodJournalTests
         }
     }
 
-    private static void ChatButtonChangesMood(string directory)
+    private static void ChatButtonChangesMood(string directory, bool recallPublicNote)
     {
-        const string words = "半边窗台分给你，过来一起听雨吧。", detail = "过来一起听雨吧", spoken = "那我挪过来一点。";
+        string words = recallPublicNote ? "纸灯的影子刚好停在空椅子上，像是有人留了座。" : "半边窗台分给你，过来一起听雨吧。";
+        string detail = recallPublicNote ? "影子刚好停在空椅子上" : "过来一起听雨吧";
+        string spoken = recallPublicNote ? "是谁先有了座位，灯还是影子？" : "那我挪过来一点。";
+        string label = recallPublicNote ? "好奇 · 意外" : "安心";
         const string oldAnswer = "合成阅读摘录里有一枚青铜纽扣。";
+        const string publicNote = "纸灯上有五瓣花纹。", isolated = "【本轮原话的心情判读】";
         var account = new ZhihuAccountService(directory, new ZhihuOfficialClient((u,k,t) =>
             Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
         account.ConnectAsync("local-test-account",CancellationToken.None).GetAwaiter().GetResult();
@@ -93,42 +97,107 @@ internal static class MoodJournalTests
             var turns = state.Character(state.PersonaId).Turns;
             turns.Add(new ChatEntry { Role="user",Content="读过的文章里写了什么？" });
             turns.Add(new ChatEntry { Role="assistant",Content=oldAnswer,ReadingScope=account.ReadingScope });
+            if (recallPublicNote)
+                state.Character(state.PersonaId).Memories.Add(new MemoryNode { Id="paper-lamp", Kind=MemoryKind.Reading,
+                    Text=publicNote, Source="合成公开阅读", Url="https://zhuanlan.zhihu.com/p/100001",
+                    Binding=account.ReadingScope, ReadAccess=new ReadingAccess {PublicReading=true, Sources=new string[0]},
+                    UpdatedUtc=DateTime.UtcNow });
             File.WriteAllText(path,new JavaScriptSerializer().Serialize(state),Encoding.UTF8);
             journal = new DeskPanel(service) { ShowActivated=false, ShowInTaskbar=false, Opacity=0 };
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(journal.Dispatcher));
             journal.Navigate("chat"); journal.Show(); journal.UpdateLayout();
-            using (var ready = new ManualResetEventSlim()) {
-                var request = Task.Run(() => ReplyWhenCardIsVisible(server,ready,words,"[[feeling:安心||"+detail+"|轻]]",spoken));
+            using (var ready = new ManualResetEventSlim())
+            using (var arrived = new CountdownEvent(recallPublicNote ? 2 : 1)) {
+                Func<string,string> reply = wire => {
+                    if (recallPublicNote) return wire.Contains(isolated) ?
+                        new JavaScriptSerializer().Serialize(new {feeling = new {first="好奇",second="意外",quote=detail,strength="明显"}}) : spoken;
+                    return wire.Contains("【此刻的反应】") && wire.Contains(words) ? spoken+"\n[[feeling:安心||"+detail+"|轻]]" : spoken;
+                };
+                var pending = Enumerable.Range(0,arrived.InitialCount).Select(i =>
+                    Task.Run(() => ReplyWhenCardIsVisible(server,ready,arrived,reply))).ToArray();
                 Find<TextBox>(journal).Single(b => Equals(b.Tag,state.PersonaId)).Text = words;
                 Find<Button>(journal).Single(b => Equals(b.Content,"发送")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(journal.WaitingForReply,"The ordinary Send button starts the conversation.");
                 journal.OpenSettingsPart("memory"); journal.UpdateLayout();
                 var card = Find<MoodJournalCard>(journal).Single();
                 WaitFor(() => Find<TextBlock>(card).Any(b => b.Text == "平常 · 暂无已记录的心情"),"The settings page opens at baseline before the reply.");
+                WaitFor(() => arrived.IsSet,"All expected surface and isolated model requests are in flight together before either reply.");
                 ready.Set();
                 WaitFor(() => {
                     journal.UpdateLayout();
-                    return !journal.WaitingForReply && Find<TextBlock>(card).Any(b => b.Text == "安心");
+                    return !journal.WaitingForReply && Find<TextBlock>(card).Any(b => b.Text == label);
                 }, "A reply to an ordinary invitation updates the already open mood page.");
                 var latest = service.AffectFor(state.PersonaId,DateTime.UtcNow);
-                Check(!request.GetAwaiter().GetResult().Contains(oldAnswer) && service.Transcript.Last().Content == spoken &&
-                    latest.Joy > CharacterAffect.RestJoy && latest.Concern < CharacterAffect.RestConcern &&
+                var wires = Task.WhenAll(pending).GetAwaiter().GetResult();
+                Check(wires.All(w => !w.Contains(oldAnswer)) && service.Transcript.Last().Content == spoken &&
+                    latest.Joy > CharacterAffect.RestJoy && (recallPublicNote || latest.Concern < CharacterAffect.RestConcern) &&
                     Find<TextBlock>(card).Any(b => AutomationProperties.GetName(b) == "愉快 "+latest.Joy+" / 100") &&
-                    Find<TextBlock>(card).Any(b => b.Text.Contains(detail)) &&
+                    Find<TextBlock>(card).Any(b => b.Text.Contains(detail) && b.Text.Contains("已记下一次感受")) &&
                     CompanionService.ReadState(path).LearningAttempts == 6, "A live Send shows the grounded numerical change without borrowing old reading or consuming a learning call.");
+                if (recallPublicNote) {
+                    string probe = wires.Single(w => w.Contains(isolated));
+                    var envelope = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(probe);
+                    var messages = ((System.Collections.IList)envelope["messages"]).Cast<Dictionary<string,object>>().ToArray();
+                    var owner = CompanionService.ReadState(path).Character(state.PersonaId);
+                    var entry = owner.Turns.Last();
+                    Check(wires.Single(w => !w.Contains(isolated)).Contains(publicNote) && !probe.Contains(publicNote) &&
+                        messages.Length == 2 && (string)messages[1]["content"] == words && entry.ReadingScope == account.ReadingScope &&
+                        entry.MemoryIds.Contains("paper-lamp") && entry.MoodReview == "recorded" && owner.AffectEvents.Count == 1 &&
+                        owner.Feeling.Quote == detail,
+                        "Only the displayed reply sees the recalled public reading star; one isolated decision is committed with the successful scoped chat.");
+                    CheckAllMeters(card,latest);
+                }
             }
             journal.ShutdownPanel(); journal = null;
             var reopened = new CompanionService("说话很轻的同桌。",directory,account);
             journal = new DeskPanel(reopened) { ShowActivated=false, ShowInTaskbar=false, Opacity=0 };
             journal.OpenSettingsPart("memory"); journal.Show(); journal.UpdateLayout();
             var restored = Find<MoodJournalCard>(journal).Single();
-            Check(Find<TextBlock>(restored).Any(b => b.Text == "安心") &&
-                Find<TextBlock>(restored).Any(b => b.Text.Contains(detail)), "Reopening the same store restores the displayed mood and its evidence.");
+            Check(Find<TextBlock>(restored).Any(b => b.Text == label) &&
+                Find<TextBlock>(restored).Any(b => b.Text.Contains(detail) && b.Text.Contains("聊天判读")), "Reopening the same store restores the displayed mood and its evidence.");
+            if (recallPublicNote) {
+                CheckAllMeters(restored,reopened.AffectFor(state.PersonaId,DateTime.UtcNow));
+                Check(Find<TextBlock>(restored).Any(t => t.Text.Contains("已记下一次感受")), "The scoped chat review survives a fresh view and service.");
+                return;
+            }
+            // Use the same store and window to exercise each persisted disposition, including a
+            // latest row that is no longer visible to the account. Older versions lack this field.
+            var cases = new Dictionary<string,string> {
+                {"settled","这轮没有新的感受"}, {"unconfirmed","未取得能核对的感受"},
+                {"unchanged","已核对，本轮未新增记录"}, {"skipped","这轮只接话，未判读心情"}
+            };
+            var updated = CompanionService.ReadState(path);
+            var last = updated.Character(updated.PersonaId).Turns.Last();
+            foreach (var pair in cases) {
+                last.MoodReview = pair.Key;
+                File.WriteAllText(path,new JavaScriptSerializer().Serialize(updated),Encoding.UTF8);
+                restored.Refresh();
+                Check(Find<TextBlock>(restored).Any(t => t.Text.Contains(pair.Value)), "The journal displays the saved decision: " + pair.Key);
+            }
+            last.ReadingScope = "unrelated-account";
+            File.WriteAllText(path,new JavaScriptSerializer().Serialize(updated),Encoding.UTF8);
+            restored.Refresh();
+            Check(!Find<TextBlock>(restored).Any(t => t.Text.Contains("聊天判读")), "A hidden account's turn cannot supply a visible review.");
+            last.ReadingScope = null;
+            File.WriteAllText(path,new JavaScriptSerializer().Serialize(updated),Encoding.UTF8);
+            reopened.ClearExperience(state.PersonaId); restored.Refresh();
+            Check(!Find<TextBlock>(restored).Any(t => t.Text.Contains("聊天判读")), "Clearing also retires older chat decisions.");
         } finally {
             if (journal != null) journal.ShutdownPanel();
             server.Stop();
             SynchronizationContext.SetSynchronizationContext(prior);
         }
+    }
+
+    private static void CheckAllMeters(MoodJournalCard card, CharacterAffect affect)
+    {
+        var fields = Find<TextBlock>(card).Select(AutomationProperties.GetName).ToArray();
+        var values = new Dictionary<string,int> {{"愉快",affect.Joy},{"精力",affect.Energy},{"好奇",affect.Curiosity},
+            {"无聊",affect.Boredom},{"挂心",affect.Concern}};
+        Check(affect.Joy > CharacterAffect.RestJoy && affect.Energy > CharacterAffect.RestEnergy &&
+            affect.Curiosity > CharacterAffect.RestCuriosity && affect.Boredom < CharacterAffect.RestBoredom &&
+            affect.Concern > CharacterAffect.RestConcern && values.All(v => fields.Contains(v.Key+" "+v.Value+" / 100")),
+            "All five meters visibly move from their baseline to the attributed reaction.");
     }
 
     [STAThread]
@@ -209,8 +278,9 @@ internal static class MoodJournalTests
                 Check(service.ActivePersona.Id == id && service.ActivePersona.Prompt.Replace("\r\n", "\n") == rewritten,
                     "Save updates the same persona and keeps its settings.");
             } finally { journal.ShutdownPanel(); }
-            ChatButtonChangesMood(Path.Combine(path,"chat"));
-            Console.WriteLine("Mood journal passed: real Send button with scoped history and exhausted learning, live refresh and restart, five values, fading, reset and persona card drafts.");
+            ChatButtonChangesMood(Path.Combine(path,"chat"),false);
+            ChatButtonChangesMood(Path.Combine(path,"recalled-star"),true);
+            Console.WriteLine("Mood journal passed: real Send with scoped history and a recalled public star, simultaneous isolated judgment, five live and restored values, review status, fading, reset and persona drafts.");
         } finally { app.Shutdown(); Directory.Delete(path, true); }
     }
 }

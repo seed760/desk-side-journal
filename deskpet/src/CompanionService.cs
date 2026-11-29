@@ -47,6 +47,7 @@ namespace ZhihuPet
         public string[] ProfilePermissions { get; set; }
         public string ProfileWebOwner { get; set; }
         public string LearningId { get; set; }
+        public string MoodReview { get; set; }
         public bool LearningReviewed { get; set; }
         public bool Silent { get; set; }
         public int[] PreviousVisibleLengths { get; set; }
@@ -367,7 +368,7 @@ namespace ZhihuPet
                 string scope = Zhihu.ReadingScope;
                 var lookup = image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
                 var recalled = new List<MemoryNode>();
-                CharacterFeeling replyFeeling = null;
+                FeelingReceipt moodReceipt = null;
                 ChatEntry answer;
                 if (lookup != null)
                 {
@@ -423,7 +424,7 @@ namespace ZhihuPet
                             return RequestReply(endpoint,api.Model,key,context,cancellation,jsonReply:json);
                         },SupportsStructuredFeeling(endpoint,api.Model),question,cancellation).ConfigureAwait(false);
                         reply = spoken.Text;
-                        replyFeeling = spoken.Feeling;
+                        moodReceipt = spoken.Receipt;
                     }
                     else {
                         using (var auxiliary = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
@@ -432,7 +433,7 @@ namespace ZhihuPet
                                 var isolated = offerFeeling
                                     ? AssessCurrentWordsAsync(endpoint,api.Model,key,persona.Prompt,question,auxiliary.Token) : null;
                                 reply = await spoken.ConfigureAwait(false);
-                                if (isolated != null) replyFeeling = await isolated.ConfigureAwait(false);
+                                if (isolated != null) moodReceipt = await isolated.ConfigureAwait(false);
                             }
                             finally { auxiliary.Cancel(); }
                         }
@@ -475,7 +476,10 @@ namespace ZhihuPet
                     else question.LearningReviewed = true;
                     if (lookup == null && image == null && discussion == null)
                         OnUserExperience(owner,userText,question.SentAtUtc.Value,answer.ReadingScope != null || answer.ProfilePermissions != null);
-                    KeepFeeling(owner,replyFeeling,DateTime.UtcNow);
+                    if (!owner.PauseEmotionalContinuity) {
+                        if (moodReceipt != null) KeepFeeling(owner,moodReceipt.Feeling,DateTime.UtcNow);
+                        answer.MoodReview = moodReceipt == null ? "skipped" : moodReceipt.StatusAfterCommit(owner);
+                    }
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
                     return question;
@@ -528,6 +532,7 @@ namespace ZhihuPet
             var messages = new List<Dictionary<string, string>>();
             List<ChatEntry> history = persona.Turns;
             var pairs = new Stack<KeyValuePair<string,string>>();
+            var recentVisible = new List<string>(3);
             var inputTerms = Terms(input);
             int remaining = MaxContextCharacters;
             bool lastReplyWasQuestion = false;
@@ -538,12 +543,18 @@ namespace ZhihuPet
                 // Earlier versions let the model guess at account access. Keep the journal as
                 // written, but do not use an unverified access answer as evidence in later chat.
                 if (ZhihuChatRequest.IsUnverifiedProfileAnswer(history[i], history[i+1])) continue;
+                string reply = null;
+                if (recentVisible.Count < 3 && !persona.PauseEmotionalContinuity)
+                {
+                    reply = ReplyExposure.BeforeNextInput(history, i, previousVisibleLengths);
+                    if (!String.IsNullOrWhiteSpace(reply)) recentVisible.Add(reply);
+                }
                 if ((history[i+1].ReadingScope != null || history[i+1].ProfilePermissions != null) &&
                     !ContinuesProfileDiscussion(input, inputTerms, history[i+1], i >= history.Count - 4)) continue;
                 string question = history[i].Content;
                 if (!String.IsNullOrEmpty(history[i].DiscussionExcerpt))
                     question += "\n【一起读过的帖子 · 作者原文摘录】" + Clip(history[i].DiscussionExcerpt, 1800);
-                string reply = ReplyExposure.BeforeNextInput(history, i, previousVisibleLengths);
+                if (reply == null) reply = ReplyExposure.BeforeNextInput(history, i, previousVisibleLengths);
                 if (pairs.Count == 0) lastReplyWasQuestion = ConversationVoice.EndsWithQuestion(reply);
                 if (question.Length + reply.Length > remaining)
                 {
@@ -564,12 +575,13 @@ namespace ZhihuPet
                 if (history[i+1].ReadingScope != null) usesScopedHistory = true;
                 remaining -= question.Length + reply.Length;
             }
-            bool useDefaultExamples = persona.Id == "default" && persona.Prompt == defaultPersona;
+            bool useDefaultExamples = persona.Id == "default" && persona.Prompt == defaultPersona &&
+                persona.CompletedRounds == 0 && history.Count == 0;
             messages.Add(Message("system", ConversationVoice.SystemPrompt(persona.Prompt, useDefaultExamples,
                 lastReplyWasQuestion, zhihuConnected) + (ChatReplyBubbles.Requested(input)
                     ? "\n对方这次明确提到分条，直接用独占一行的 [[next]] 实际发几条给对方。"
                     : "")));
-            messages[0]["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached, DateTime.UtcNow);
+            messages[0]["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached, DateTime.UtcNow, recentVisible);
             messages[0]["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost);
             foreach (var pair in pairs)
             {
