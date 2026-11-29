@@ -96,8 +96,13 @@ namespace ZhihuPet
 
         internal void SetDraftImage(ChatImageAttachment image)
         {
-            if (composer == null || sending != null) return;
+            if (composer == null) return;
             var id = (string)composer.Tag;
+            if (image != null && postDrafts.ContainsKey(id))
+            {
+                if (!ConfirmDraftSwap("用图片替换草稿里引用的帖子吗？")) return;
+                postDrafts.Remove(id);
+            }
             if (image == null) draftImages.Remove(id); else draftImages[id] = image;
             RememberDraft(); chatError = ""; RefreshStage();
             if (composer != null) composer.Focus();
@@ -105,7 +110,7 @@ namespace ZhihuPet
 
         private void ChooseChatImage()
         {
-            if (composer == null || sending != null) return;
+            if (composer == null) return;
             EndListening();
             var picker = new OpenFileDialog { Title = "添加聊天图片", Filter = "PNG 或 JPEG 图片|*.png;*.jpg;*.jpeg", CheckFileExists = true };
             if (picker.ShowDialog(miniMode ? miniWindow : this) != true) return;
@@ -121,6 +126,7 @@ namespace ZhihuPet
 
         private void AddDraftPreview(Panel host)
         {
+            AddRetryButtons(host);
             var image = DraftImage();
             if (image == null) return;
             var row = new DockPanel { LastChildFill = true };

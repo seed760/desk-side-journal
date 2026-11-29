@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows.Threading;
 
 namespace ZhihuPet
@@ -11,11 +12,33 @@ namespace ZhihuPet
         private string replyOwner, replyContent;
         private DateTime? replyStamp;
         private int revealedParts;
+        private int[] desktopVisibleLengths;
+
+        // The compact bubble can show only a prefix and can be suppressed by a reminder.
+        internal void ReportDesktopReply(int length)
+        {
+            if (desktopVisibleLengths != null && revealedParts > 0)
+                desktopVisibleLengths[revealedParts - 1] = length;
+        }
+
+        private ReplyExposure InterruptReplyPresentation()
+        {
+            ReplyExposure view = null;
+            if (replyParts != null && replyStamp.HasValue)
+            {
+                int[] lengths = miniMode ? desktopVisibleLengths : replyParts.Select((p, i) => i < revealedParts ? -1 : 0).ToArray();
+                if (lengths.Any(n => n != -1))
+                    view = new ReplyExposure { Owner = replyOwner, SentAt = replyStamp.Value, FullText = replyContent, Lengths = lengths };
+            }
+            StopReplyTimer();
+            return view;
+        }
 
         private void PresentReply(ChatEntry answer, string persona)
         {
             StopReplyPresentation();
             replyParts = ChatReplyBubbles.Read(answer);
+            desktopVisibleLengths = new int[replyParts.Length];
             replyOwner = persona; replyStamp = answer.SentAtUtc; replyContent = answer.Content;
             if (replyParts.Length > 1)
             {
@@ -27,11 +50,11 @@ namespace ZhihuPet
 
         private void RevealNextReply(object sender, EventArgs args)
         {
-            if (replyParts == null || quitting || (revealedParts > 0 && !service.IsLatestReply(replyOwner,replyStamp,replyContent)))
+            if (replyParts == null || revealedParts >= replyParts.Length || quitting || (revealedParts > 0 && !service.IsLatestReply(replyOwner,replyStamp,replyContent)))
             { StopReplyPresentation(); return; }
             string part = replyParts[revealedParts++];
             var callback = ReplyBubbleReceived;
-            if (revealedParts == replyParts.Length) StopReplyPresentation();
+            if (revealedParts == replyParts.Length) StopReplyTimer();
             else
             {
                 replyCadence.Interval = TimeSpan.FromMilliseconds(Math.Min(4500, 1100 + part.Length * 75));
@@ -41,13 +64,19 @@ namespace ZhihuPet
             if (currentPage == "chat" && !miniMode && conversationList != null) FillConversation();
         }
 
-        private void StopReplyPresentation()
+        private void StopReplyTimer()
         {
             if (replyCadence != null)
             {
                 replyCadence.Stop(); replyCadence.Tick -= RevealNextReply; replyCadence = null;
             }
+        }
+
+        private void StopReplyPresentation()
+        {
+            StopReplyTimer();
             replyParts = null; replyOwner = replyContent = null; replyStamp = null; revealedParts = 0;
+            desktopVisibleLengths = null;
         }
 
         private void ApplyReplyPresentation(List<ChatEntry> history, string persona)

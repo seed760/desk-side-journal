@@ -189,7 +189,7 @@ namespace ZhihuPet
             }
         }
 
-        private static Task<string> WireAnswer(TcpListener listener, string answer)
+        private static Task<string> WireAnswer(TcpListener listener, string answer, Action beforeAnswer = null)
         {
             return Task.Run(() => {
                 using (var client = listener.AcceptTcpClient())
@@ -219,6 +219,7 @@ namespace ZhihuPet
                         if (n == 0) throw new EndOfStreamException();
                         read += n;
                     }
+                    if (beforeAnswer != null) beforeAnswer();
                     var body = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new {
                         choices = new[] { new { message = new { content = answer } } }
                     }));
@@ -607,6 +608,193 @@ namespace ZhihuPet
             }
         }
 
+        private static async Task<string> ExperiencePayload(CompanionService pet, TcpListener server, string question,
+            ZhihuPost discussion = null)
+        {
+            var intercepted = WireAnswer(server, "这是测试模型的独立回复。");
+            try { await pet.SendTurnAsync(question, CancellationToken.None, DateTime.UtcNow, null, discussion); }
+            catch (Exception ex) { throw new Exception("Reading experience chat failed for " + question + " / " + ex.Message, ex); }
+            var request = new JavaScriptSerializer().Deserialize<WireRequest>(await intercepted);
+            Check(request.messages.Last().Role == "user", "Expected a real user question");
+            return request.messages.Last().Content;
+        }
+
+        private static async Task ReadingExperienceInConversation(string dir)
+        {
+            var f = new Fixture(dir,false);
+            var server = new TcpListener(IPAddress.Loopback,0);
+            var token = CancellationToken.None;
+            const string title = "游戏里的石壁，同题的第一篇回答", original = "游戏里雨后的石壁只留下白色的晶体。", thought = "我在意的是雨停的那一刻。";
+            const string siblingText = "同题第二篇说的是水磨机。", unrelated = "你看过《森林邮局》这部电影吗？";
+            const string report = "你最近读了什么？", afterExit = "我昨晚退出桌宠软件后，你看了什么？";
+            const string marker = "【知乎娘自己的阅读手帐】";
+            var first = new ZhihuPost { Url = "https://www.zhihu.com/question/555/answer/701?utm_source=fixture",
+                Title = title, Summary = original, ActivitySource = "answer" };
+            var active = new ZhihuPost { Url = "https://www.zhihu.com/answer/701", Title = title, Summary = "眼前页面的补充片段。" };
+            var sibling = new ZhihuPost { Url = "https://www.zhihu.com/question/555/answer/702", Title = "同题的第二篇回答", Summary = siblingText };
+            f.Now = DateTime.UtcNow;
+            f.Model = input => Task.FromResult(new JavaScriptSerializer().Serialize(new { reflection = thought, share = true,
+                letter = "看到石壁上那道白痕了。" }));
+            f.Search = q => Task.FromResult(Rows(q, 9011));
+            server.Start();
+            try
+            {
+                f.Companion.SaveProfile(null,"本机回环接口","http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port,
+                    "desk-model",null,true);
+                await f.Account.ConnectAsync("account-for-first-reading", token);
+                f.Account.SetProfileAccess("activities",true); f.Account.SetProfileAccess("answer",true);
+                string webIdentity = "https://www.zhihu.com/people/fixture";
+                f.Account.ProfileWebRead = (path,kind,cursor,allowed,owner,sample,ct) =>
+                    Task.FromResult(new ProfileWebPage { Owner = webIdentity,
+                        Items = new List<ZhihuPost> { first } });
+                string who = f.Companion.ActivePersona.Id;
+                using (var reader = f.Reader())
+                {
+                    Check(!(await ExperiencePayload(f.Companion,server,report)).Contains(marker), "Empty journal invented a read");
+                    reader.SetEnabled(true);
+                    var read = await reader.ReadAsync(token);
+                    Check(read.Entry != null && read.Entry.Url == first.Url && read.Entry.Reflection == thought, "Real profile reading and reflection required");
+                    var send = reader.PrepareShare(true);
+                    Check(read.Entry.Remembered && send != null && reader.MarkShown(send) &&
+                        f.Companion.GetMemoryNodes(who).Count(n => n.Url == first.Url) == 2 && f.Companion.CountUnreadLetters(false) == 1,
+                        "Both derived stars and the incoming letter should be visible before revocation");
+                    string payload = await ExperiencePayload(f.Companion,server,report);
+                    int start = payload.IndexOf(marker,StringComparison.Ordinal) + marker.Length;
+                    Check(start >= marker.Length,"A successful reading should reach ordinary chat");
+                    string item = payload.Substring(start).Split('\n')[0];
+                    var material = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(item);
+                    Check(Object.Equals(material["帖子"],title) && Object.Equals(material["确实读过的摘录"],original) &&
+                        Object.Equals(material["当时的个人看法"],thought) && Object.Equals(material["阅读本地时间"],read.Entry.ReadUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm")) &&
+                        f.Companion.History.Last().ProfilePermissions.OrderBy(k => k).SequenceEqual(new[]{"activities","answer"}),
+                        "Separate original text and her reflection, and bind the response to both activity permissions");
+                    int rounds = f.Companion.History.Count;
+                    var revoke = WireAnswer(server,"过时的网页阅读感想",() => f.Account.SetProfileAccess("answer",false));
+                    try { await f.Companion.SendAsync(report,token); throw new Exception("Revoked evidence was retained"); }
+                    catch (OperationCanceledException) { }
+                    await revoke;
+                    Check(f.Companion.History.Count == rounds && !f.Companion.Transcript.Any(e => e.Content == "过时的网页阅读感想"),
+                        "In-flight revocation must discard the answer before chat and memory commit");
+                    Check(!(await ExperiencePayload(f.Companion,server,report)).Contains(original) &&
+                        !f.Companion.GetMemoryNodes(who).Any(n => n.Url == first.Url) && f.Companion.CountUnreadLetters(false) == 0 &&
+                        !f.Companion.Transcript.Any(e => e.Role == "letter"), "Revoking the child permission still exposed the reading, stars or unread letter");
+                    f.Account.SetProfileAccess("answer",true); f.Account.SetProfileAccess("activities",false);
+                    Check(!(await ExperiencePayload(f.Companion,server,report)).Contains(original), "Revoking the parent permission still exposed the reading");
+                    f.Account.SetProfileAccess("activities",true);
+                    Check(!(await ExperiencePayload(f.Companion,server,report)).Contains(marker), "Enabling the web source must verify the browser identity again");
+                    await f.Account.ReadProfileSourceAsync("activities",token);
+                    var personal = f.Companion.GetMemoryNodes(who).Single(n => n.Kind == MemoryKind.Reading && n.Url == first.Url);
+                    Check(ReadingAccess.CanCarry(read.Entry,personal.ReadAccess) &&
+                        !ReadingAccess.CanCarry(new ReadingEntry { Title="独立的公开文章" },personal.ReadAccess),
+                        "A private reading can only inform a reflection carrying all the same source requirements");
+                    string other = f.Companion.SavePersona(null,"另一个人","你喜欢绘画。"); f.Companion.SelectPersona(other);
+                    Check(!(await ExperiencePayload(f.Companion,server,report)).Contains(marker), "One persona saw another persona's reading");
+                    f.Companion.SelectPersona(who);
+                    Check(!(await ExperiencePayload(f.Companion,server,unrelated)).Contains(marker), "Unrelated title received the latest Zhihu entry");
+                    payload = await ExperiencePayload(f.Companion,server,"这就是你读过的那篇吗？",sibling);
+                    Check(!payload.Contains(marker) && payload.Contains(siblingText) && !payload.Contains(thought),
+                        "A different answer ID in the same question inherited the first answer's reflection");
+                    payload = await ExperiencePayload(f.Companion,server,"你自己读到的部分是什么？",active);
+                    Check(payload.Contains(marker) && payload.Contains(original) && payload.Contains(thought) && payload.Contains(active.Summary),
+                        "An answer alias must retrieve exactly its own reading and keep the visible page excerpt");
+                }
+                Check(f.Companion.ReadingForChat == null, "Closed reader retained an active chat callback");
+                var reopened = new CompanionService("旧人设",dir,f.Account);
+                using (var reader = new ZhihuReadingService(reopened,() => DateTime.UtcNow))
+                {
+                    int actualReads = reader.Recent().Count;
+                    string payload = await ExperiencePayload(reopened,server,afterExit);
+                    Check(actualReads == 1 && reader.Recent().Count == actualReads && !payload.Contains(marker),
+                        "Historical journal was supplied as evidence of reading while the app was closed");
+                    Check((await ExperiencePayload(reopened,server,report)).Contains(marker), "An authentic reading did not survive restart");
+                    Check(reopened.GetMemoryNodes(who).Count(n => n.Url == first.Url) == 2 && reopened.CountUnreadLetters(false) == 1,
+                        "Permitted private stars and unread letter survive restart");
+                    f.Account.SetProfileAccess("activities",false); f.Account.SetProfileAccess("activities",true);
+                    webIdentity = "https://www.zhihu.com/people/different-person";
+                    await f.Account.ReadProfileSourceAsync("activities",token);
+                    Check(!(await ExperiencePayload(reopened,server,report)).Contains(marker) && reader.Recent().Count == 0 &&
+                        !reopened.GetMemoryNodes(who).Any(n => n.Url == first.Url) && reopened.CountUnreadLetters(false) == 0,
+                        "The same official account now paired with a different website account inherited its earlier private reading");
+                    const string publicUrl = "https://zhuanlan.zhihu.com/p/3017";
+                    reopened.RecordPostMemory(who,MemoryKind.Reading,new ZhihuPost { Title = "公开文章", Url = publicUrl },"公开摘录");
+                    var saved = CompanionService.ReadState(Path.Combine(dir,"companion.json"));
+                    foreach (var star in saved.Character(who).Memories.Where(n => n.Url == first.Url)) star.ReadAccess = null;
+                    saved.Character(who).Letters.Single().ReadAccess = null;
+                    var serializer = new JavaScriptSerializer();
+                    File.WriteAllText(Path.Combine(dir,"companion.json"),serializer.Serialize(saved));
+                    string journal = Path.Combine(dir,"zhihu-reading.json");
+                    var legacy = serializer.Deserialize<InterruptedLedger>(File.ReadAllText(journal));
+                    legacy.Entries.Single().ProfileWebOwner = null; File.WriteAllText(journal,serializer.Serialize(legacy));
+                    using (var imported = new ZhihuReadingService(reopened,() => DateTime.UtcNow))
+                        Check(!reopened.GetMemoryNodes(who).Any(n => n.Url == first.Url) &&
+                            reopened.GetMemoryNodes(who).Any(n => n.Url == publicUrl) && reopened.CountUnreadLetters(false) == 0,
+                            "Legacy association should protect only stars or letters derived from the restricted page");
+                    await f.Account.ConnectAsync("different-account-for-reading",token);
+                    Check(!(await ExperiencePayload(reopened,server,report)).Contains(marker) && reader.Recent().Count == 0,
+                        "Switched account still supplied the previous owner's journal");
+                }
+            }
+            finally { server.Stop(); }
+        }
+
+        private static async Task UnreadableReadingJournal(string dir)
+        {
+            var f = new Fixture(dir,false);
+            f.Now = DateTime.UtcNow.AddMinutes(1);
+            var server = new TcpListener(IPAddress.Loopback,0); server.Start();
+            try
+            {
+                var pet = f.Companion;
+                var token = CancellationToken.None;
+                await f.Account.ConnectAsync("ledger-lock-fixture",token);
+                pet.SaveProfile(null,"本机回环","http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port, "desk-model",null,true);
+                var persona = pet.GetReadingPersona();
+                var post = new ZhihuPost { Title = "旧私栏的原帖",Url = "https://zhuanlan.zhihu.com/p/881" };
+                var open = new ZhihuPost { Title = "普通科技文章",Url = "https://zhuanlan.zhihu.com/p/990" };
+                pet.RecordPostMemory(persona,MemoryKind.Reading,post,"旧私栏记下的感想。",f.Account.ReadingScope);
+                pet.RecordPostMemory(persona,MemoryKind.Reading,open,"普通搜索来的文章。",f.Account.ReadingScope);
+                pet.DeliverLetter(persona,f.Account.ReadingScope,post,"旧私栏里的一句话。",ZhihuOfficialClient.PostKey(post.Url),DateTime.UtcNow);
+                await pet.SendAsync("记住我喜欢园艺",token);
+                string scope = f.Account.ReadingScope + "." + persona.Persona.Id;
+                var stored = new[] {
+                    new ReadingEntry { Scope=scope, Title=post.Title, Url=post.Url, ProfileSource="activities",ActivitySource="answer",
+                        Summary="旧私栏里的原文。",Reason="动态",Topic="个人动态",ReadUtc =DateTime.UtcNow },
+                    new ReadingEntry { Scope=scope, Title=open.Title, Url=open.Url, Summary="普通来源的公开摘录。",Reason="主题",Topic="学习",ReadUtc=DateTime.UtcNow }
+                };
+                string journal = Path.Combine(dir,"zhihu-reading.json");
+                var json = new JavaScriptSerializer();
+                string working = json.Serialize(new { Entries=stored });
+                File.WriteAllText(journal,working);
+                ZhihuReadingService reader = null;
+                try
+                {
+                    using (var locked = File.Open(journal,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+                    {
+                        reader = f.Reader();
+                        Check((await ExperiencePayload(pet,server,"你最近读了什么？")).Contains("无法核对") &&
+                            !(await ExperiencePayload(pet,server,"还记得那句感想吗？")).Contains("旧私栏") &&
+                            !pet.GetMemoryNodes(persona.Persona.Id).Any(n => n.Url == post.Url) && pet.CountUnreadLetters(false) == 0 &&
+                            pet.GetMemoryNodes(persona.Persona.Id).Any(n => n.Text.Contains("园艺")),
+                            "Locked reading storage must leave ordinary chat available and hide unclassified private reading, retaining personal memories");
+                    }
+                    string recovered = await ExperiencePayload(pet,server,"你最近读了什么？");
+                    var stars = pet.GetMemoryNodes(persona.Persona.Id);
+                    Check(recovered.Contains(open.Title) && !stars.Any(n => n.Url == post.Url) && stars.Any(n => n.Url == open.Url),
+                        "Unlock should repair origins and resume real readings. Payload=" + recovered + " Visible=" + String.Join("|",stars.Select(n => n.Text)));
+                }
+                finally { if (reader != null) reader.Dispose(); }
+                File.WriteAllText(journal,"{");
+                using (var broken = f.Reader())
+                {
+                    string ordinary = await ExperiencePayload(pet,server,"今天一起学个新东西吧");
+                    string reading = await ExperiencePayload(pet,server,"你最近读了什么？");
+                    Check(!ordinary.Contains("无法核对") && reading.Contains("阅读手帐暂时无法核对") && !reading.Contains("旧私栏") &&
+                        !pet.Transcript.Any(e => e.Role == "letter") && pet.GetMemoryNodes(persona.Persona.Id).Any(n => n.Url == open.Url),
+                        "Broken optional journal must not prevent startup, invent reading, leak earlier private letters or suppress known public memories");
+                }
+            }
+            finally { server.Stop(); }
+        }
+
         public static void Main()
         {
             string root = Path.Combine(Path.GetTempPath(), "Zhihu-reading-" + Guid.NewGuid().ToString("N"));
@@ -614,6 +802,8 @@ namespace ZhihuPet
             {
                 TopicsReadingAndLetters(Path.Combine(root, "topics")).GetAwaiter().GetResult();
                 MixedActivityAccess(Path.Combine(root,"mixed-access")).GetAwaiter().GetResult();
+                ReadingExperienceInConversation(Path.Combine(root,"chat-experience")).GetAwaiter().GetResult();
+                UnreadableReadingJournal(Path.Combine(root,"unreadable-journal")).GetAwaiter().GetResult();
                 LimitsAndFailures(Path.Combine(root, "quota")).GetAwaiter().GetResult();
                 StaleReads(Path.Combine(root, "stale")).GetAwaiter().GetResult();
                 RotateOnEmpty(Path.Combine(root, "rotate")).GetAwaiter().GetResult();

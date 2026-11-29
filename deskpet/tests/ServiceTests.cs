@@ -499,6 +499,70 @@ internal static class ServiceTests
         File.WriteAllText(path, new JavaScriptSerializer().Serialize(state), Encoding.UTF8);
     }
 
+    private static void Experiences(string dir)
+    {
+        var pet = new CompanionService("桌边的伙伴", dir);
+        var id = pet.ActivePersona.Id;
+        string path = Path.Combine(dir, "companion.json");
+        Func<StoredPersona> read = () => CompanionService.ReadState(path).Character(id);
+        const string quote = "我终于把排版修好了，测试还得慢慢改。";
+        const string reply = "{\"choices\":[{\"message\":{\"content\":\"我听着。\"}}]}";
+        using (var api = new LocalApi()) {
+            pet.SaveProfile(null, "情境回环", api.Url, "trial", "", true);
+            string before = pet.ExperienceStatus(id, DateTime.UtcNow);
+            api.Body = reply;
+            Send(api, pet, quote);
+            api.Body = WrapModel(new { notes = new object[0], feeling = new { turn=1, quote=quote, first="欣慰", second="挂心" } });
+            var completed = api.AcceptOne();
+            Check(pet.LearnPendingMemoriesAsync(CancellationToken.None).Result == 0 && completed.Wait(5000), "feeling extraction shares a memory request");
+            var p = read();
+            Check(before == "" && p.Feeling != null && p.Feeling.Quote == quote && p.Feeling.Second == "挂心" &&
+                !p.Memories.Any(n => n.Text.Contains("欣慰")), "mixed character feelings grounded in a real user turn stay outside the atlas");
+            pet = new CompanionService("default", dir);
+            api.Body = reply;
+            Send(api, pet, "后来排版又试了一遍。");
+            Check(api.LastRequest.Contains("【短时心情】") && api.LastRequest.Contains("欣慰、挂心"), "a relevant later turn sees both persisted feelings");
+            Send(api, pet, "帮我算下九点到十点有多久。");
+            Check(!api.LastRequest.Contains("【短时心情】") && CompanionService.FeelingContext(p,"后来排版又试了一遍",p.Feeling.AtUtc.AddHours(2)) == null,
+                "a practical request or expired feeling leaves the new prompt free of mood");
+            Send(api, pet, "刚才是在引用别人。");
+            Check(read().Feeling == null, "correction retires previous character reaction");
+            Send(api, pet, "明天下午答辩完再来跟你聊评委的问题。");
+            var topic = read().OpenTopic;
+            Check(topic != null && topic.FromUtc > DateTime.UtcNow && !topic.Asked, "future invitation has an earliest time");
+            Send(api, pet, "答辩改到后天下午了。");
+            var later = read().OpenTopic;
+            Check(later != null && later.Id == topic.Id && later.FromUtc > topic.FromUtc && !later.Asked &&
+                later.Quote == topic.Quote && later.NewPlan.Contains("后天"), "reschedule preserves the invitation and moves its earliest time");
+            var early = pet.ReserveQuietLetter(topic.FromUtc);
+            Check(early != null && early.TopicId == null, "old date cannot prompt an early follow-up");
+            DateTime due = later.FromUtc.AddMinutes(1);
+            var missed = pet.ReserveQuietLetter(due);
+            var delivered = pet.ReserveQuietLetter(due.AddMinutes(12));
+            Check(missed.TopicId == topic.Id && !read().OpenTopic.Asked && delivered.TopicId == topic.Id && !pet.IsQuietLetterCurrent(missed),
+                "silent and superseded attempts do not consume a topic");
+            const string note = "答辩那段，想说的时候我在。";
+            Check(pet.DeliverLetter(delivered.Persona,null,null,note,delivered.Receipt(note),due.AddMinutes(12),delivered) == LetterDelivery.Added &&
+                read().OpenTopic.Asked && pet.ReserveQuietLetter(due.AddMinutes(24)).TopicId == null, "only an actual delivery consumes the one follow-up");
+            Send(api,pet,"电脑弄好了。");
+            Check(read().OpenTopic != null, "finishing an unrelated task cannot close the agreed topic");
+            Send(api,pet,"答辩过了。");
+            Check(read().OpenTopic == null, "volunteered result closes the agreed topic");
+            Send(api,pet,"明天三点提醒我去取书。");
+            Check(read().OpenTopic == null, "a timed reminder does not create an emotional follow-up");
+            pet.RecordChessResult(id,new[] {1,1,1,0,-1,0,0,-1,0},2,new[] {0,1,2},DateTime.UtcNow);
+            Send(api,pet,"刚才那局棋最后一手落在哪里？");
+            Check(api.LastRequest.Contains("最近结束的三子棋") && api.LastRequest.Contains("用户落在右上") && api.LastRequest.Contains("左上、正上、右上"), "chat uses recorded board, last square and winner");
+            pet.SetEmotionalContinuity(id,false);
+            Send(api,pet,"明天答辩完再来跟你聊。");
+            Check(!new CompanionService("default",dir).EmotionalContinuity(id) && read().OpenTopic == null, "per-persona opt-out survives restart and skips new commitments");
+            pet.SetEmotionalContinuity(id,true);
+            Send(api,pet,"明天答辩完再来跟你聊。");
+            pet.ClearExperience(id);
+            Check(read().OpenTopic == null && read().Feeling == null && read().LastGame != null, "clearing a feeling and pending topic preserves actual game facts");
+        }
+    }
+
     private static void ModelLearning(string dir)
     {
         var pet = new CompanionService("不应发送给记忆提取器的人设", dir);
@@ -642,7 +706,7 @@ internal static class ServiceTests
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
+        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

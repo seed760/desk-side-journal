@@ -51,6 +51,7 @@ namespace ZhihuPet
         private StackPanel conversationList;
         public event Action<string> CompanionNotice, ActivityChanged, ReplyReceived;
         internal event Action<string> ReplyBubbleReceived;
+        internal event Action<PetAction> ReplyExpressionRequested;
         internal event Action NoticeViewChanged;
         private int? unreadLetters;
         private bool ViewingJournal { get { return IsActive && IsVisible && WindowState != WindowState.Minimized && !miniMode; } }
@@ -82,6 +83,7 @@ namespace ZhihuPet
             voiceInput = dictation ?? new VoiceInput();
             Permissions = permissions ?? new DevicePermissions(service.DataDirectory);
             DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
+            service.MuteChatExpressions = DesktopPrefs.MuteChatExpressions;
             Knowledge = new ZhihuKnowledgeService(service.ChatDataDirectory, service.Zhihu);
             Reader = new ZhihuReadingService(service);
             Reader.SetPace(DesktopPrefs.ReadingPace);
@@ -141,7 +143,10 @@ namespace ZhihuPet
         private void RememberDraft()
         {
             if (currentPage == "chat" && composer != null && composer.Tag is string)
+            {
                 drafts[(string)composer.Tag] = composer.Text;
+                draftCarets[(string)composer.Tag] = composer.CaretIndex;
+            }
         }
         private void RefreshStage()
         {
@@ -220,7 +225,7 @@ namespace ZhihuPet
             var box = composer;
             hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             box.TextChanged += delegate { hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
-            writing.Children.Add(hint); Paper.Put(entry, writing);
+            writing.Children.Add(hint); AddPostArrow(writing, hint); Paper.Put(entry, writing);
             var toolbar = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 3, 0, 0) };
             Paper.Put(entry, toolbar, 1);
             voiceButton = Paper.Button(listening ? "停止" : "语音", ToggleListening);
@@ -230,7 +235,7 @@ namespace ZhihuPet
             voiceButton.Margin = new Thickness(0, 0, 4, 0); voiceButton.MinHeight = 25; voiceButton.Padding = new Thickness(7, 2, 7, 2);
             toolbar.Children.Add(voiceButton);
             var picture = ChatTools.Button(ChatTools.Picture, ChatTools.Sky, "添加图片", ChooseChatImage);
-            picture.IsEnabled = sending == null; picture.Margin = new Thickness(5, 0, 0, 0);
+            picture.Margin = new Thickness(5, 0, 0, 0);
             picture.VerticalAlignment = VerticalAlignment.Center; toolbar.Children.Add(picture);
             var button = sending == null ? Paper.Button("发送", SendMessage, true) :
                 Paper.Button("取消", delegate { if (sending != null) sending.Cancel(); });
@@ -380,7 +385,7 @@ namespace ZhihuPet
             if (sources == null) return;
             foreach (var source in sources.Take(3))
             {
-                if (source == null || String.IsNullOrWhiteSpace(source.Title) || !ZhihuOfficialClient.IsPostUrl(source.Url)) continue;
+                if (source == null || String.IsNullOrWhiteSpace(source.Title) || !ZhihuOfficialClient.IsChatSourceUrl(source.Url)) continue;
                 string url = source.Url, title = source.Title;
                 var link = Paper.Button("", delegate { OpenZhihuBrowser(url); });
                 var caption = Paper.Text("↗ " + title, 12, Paper.Blue);
@@ -396,59 +401,66 @@ namespace ZhihuPet
         }
         private async void SendMessage() { await SendChatAsync(null); }
 
-        private async Task DiscussPostInJournal(ZhihuPost post)
-        {
-            if (quitting) return;
-            RememberDraft();
-            ShowJournal(Rect.Empty, new Point(), false, delegate { Navigate("chat"); });
-            if (sending != null) { chatError = "她正在回复上一条消息，等她说完再聊这篇。"; FillConversation(); return; }
-            await SendChatAsync(post);
-        }
-
-        private async Task SendChatAsync(ZhihuPost post)
+        private async Task SendChatAsync(ChatDraft retry)
         {
             if (sending != null || composer == null || quitting) return;
             EndListening();
-            var text = post == null ? composer.Text.Trim() : "一起聊聊《" + post.Title + "》吧。";
-            var image = post == null ? DraftImage() : null;
+            RememberDraft();
+            string senderId = (string)composer.Tag;
+            int draftGeneration = DraftGeneration(senderId);
+            ChatDraft attachment;
+            postDrafts.TryGetValue(senderId, out attachment);
+            var draft = retry ?? new ChatDraft { Owner = senderId, Text = composer.Text,
+                Image = DraftImage(), Post = attachment == null ? null : attachment.Post,
+                AccountRevision = attachment == null ? ZhihuAccount.Revision : attachment.AccountRevision };
+            if (draft.Owner != senderId || senderId != service.ActivePersona.Id) return;
+            if (draft.Post != null && draft.AccountRevision != ZhihuAccount.Revision) { ExpirePostDrafts(); return; }
+            var post = draft.Post; var image = draft.Image; var text = draft.Text.Trim();
             if (text.Length == 0 && image == null) return;
             var active = service.ActiveProfile;
             if (!active.HasKey && !IsLoopback(active.BaseUrl) && (post != null || image != null ||
-                (ChatMemoryCommand.Parse(text) == null && ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected) == null)))
+                (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) &&
+                 ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected, service.Zhihu.ReadingScope, service.Zhihu.ProfileWebOwner) == null)))
             { chatError = "请先在「设置 → 接口」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); SetSending(cts);
-            StopReplyPresentation();
-            pendingPersona = service.ActivePersona.Id; var senderId = pendingPersona;
+            var exposure = InterruptReplyPresentation();
+            pendingPersona = senderId;
             DateTime sentAtUtc = DateTime.UtcNow;
             pendingMessage = new ChatEntry { Role = "user", Content = image == null ? text : ChatImageAttachment.TranscriptText(text), SentAtUtc = sentAtUtc };
             pendingImage = image;
             chatError = "";
-            if (post == null) { drafts[senderId] = ""; draftImages.Remove(senderId); }
+            if (retry == null) { drafts[senderId] = ""; draftCarets[senderId] = 0; draftImages.Remove(senderId); postDrafts.Remove(senderId); }
             RefreshStage();
+            PetAction? expression = null;
+            bool delivered = false;
             try
             {
-                var reply = await service.SendTurnAsync(text, cts.Token, sentAtUtc, image, post);
-                if (!quitting && senderId == service.ActivePersona.Id)
+                var reply = await service.SendTurnAsync(text, cts.Token, sentAtUtc, image, post,
+                    post == null ? (int?)null : draft.AccountRevision, exposure, senderId);
+                delivered = true;
+                retryDrafts.Remove(draft);
+                if (!quitting && senderId == service.ActivePersona.Id && !reply.Silent)
                 {
                     PresentReply(reply, senderId);
+                    expression = reply.Expression;
                     var cb = ReplyReceived; if (cb != null) cb(reply.Content);
                 }
             }
             catch (OperationCanceledException)
             {
                 if (!quitting && senderId == service.ActivePersona.Id) chatError = "已取消发送。";
-                if (post == null) drafts[senderId] = text;
-                if (image != null) draftImages[senderId] = image;
+                if (!delivered && draftGeneration == DraftGeneration(senderId)) { RememberDraft(); RestoreFailedDraft(draft); }
             }
             catch (Exception ex)
             {
                 if (!quitting && senderId == service.ActivePersona.Id) chatError = ex.Message;
-                if (post == null) drafts[senderId] = text;
-                if (image != null) draftImages[senderId] = image;
+                if (!delivered && draftGeneration == DraftGeneration(senderId)) { RememberDraft(); RestoreFailedDraft(draft); }
             }
             finally
             {
                 SetSending(null); pendingMessage = null; pendingImage = null; pendingPersona = ""; cts.Dispose();
+                if (!quitting && !DesktopPrefs.MuteChatExpressions && expression.HasValue && senderId == service.ActivePersona.Id && ReplyExpressionRequested != null)
+                    ReplyExpressionRequested(expression.Value);
                 if (!quitting && currentPage == "chat") RefreshStage();
             }
         }

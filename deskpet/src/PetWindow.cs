@@ -297,6 +297,7 @@ namespace ZhihuPet
             bubble.ToolTip = bubbleOpensHistory ? "点击阅读完整回复" : (reply ? "点击收起" : text);
             AutomationProperties.SetName(bubble, bubbleOpensHistory ? "阅读完整回复" : "收起气泡");
             bubble.Visibility = Visibility.Visible;
+            if (reply) panel.ReportDesktopReply(bubbleOpensHistory ? clip : -1);
             bubbleTimer.Stop();
             bubbleTimer.Interval = TimeSpan.FromSeconds(seconds);
             bubbleTimer.Start();

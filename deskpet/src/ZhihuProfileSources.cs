@@ -46,6 +46,10 @@ namespace ZhihuPet
         private int profileRound, profileTurn;
         internal Func<string,string,string,string,string,int,CancellationToken,Task<ProfileWebPage>> ProfileWebRead = ZhihuProfileWeb.ReadAsync;
 
+        internal string ProfileWebOwner { get { lock (gate) return account.WebOwner; } }
+        internal static bool UsesWebProfile(string[] keys)
+        { return keys != null && ProfileSources.Any(s => s.Web && keys.Contains(s.Key)); }
+
         internal bool ProfileAccess(string key)
         {
             lock (gate)

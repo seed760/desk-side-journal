@@ -94,7 +94,7 @@ namespace ZhihuPet
         }
         private static async Task WebTests(string dir)
         {
-            bool logged=true;
+            bool logged=true, voteTab=false, literalAlias=false, skipFirstVotes=false;
             var paths=new List<string>();
             Action<CoreWebView2> attach = core => {
                 core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
@@ -102,20 +102,33 @@ namespace ZhihuPet
                     string path=new Uri(e.Request.Uri).PathAndQuery;
                     if (e.ResourceContext==CoreWebView2WebResourceContext.Document) paths.Add(path);
                     if (path=="/people/me") {
-                        e.Response=core.Environment.CreateWebResourceResponse(new MemoryStream(),302,"Found","Location: "+Owner);
+                        e.Response=literalAlias ? core.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes("<header>知乎</header>")),200,"OK","Content-Type: text/html; charset=utf-8") :
+                            core.Environment.CreateWebResourceResponse(new MemoryStream(),302,"Found","Location: "+Owner);
                         return;
                     }
                     string html="<!doctype html><meta charset='utf-8'>" +
+                        (logged && path=="/" ? "<div class='AppHeader-profile'><a href='/people/fixture'>我的主页</a></div>" : "") +
                         (logged?"<header class='ProfileHeader'><a href='/people/fixture/edit'>编辑个人资料</a></header>":"")+
-                        "<nav class='ProfileMain-tabs'><a href='/people/fixture/activities'>动态</a><a href='/people/fixture/annotation'>划线 1</a></nav>" +
+                        "<nav class='ProfileMain-tabs'><a href='/people/fixture/activities'>动态</a><a href='/people/fixture/annotation'>划线 1</a>" +
+                        (voteTab?"<a href='/people/fixture/upvoted'>赞同 2</a>":"")+"</nav>" +
                         "<aside class='Profile-sideColumn'><a href='/people/fixture/following/topics'>关注的话题 3</a></aside><main class='Profile-mainColumn'><section class='List'>";
                     if(path.Contains("activities")){
-                        html+=Card("赞同了回答","/question/10/answer/20","赞同样本")+
-                            Card("赞同了回答","/question/11/answer/21","第二条赞同")+Card("赞同了回答","/question/12/answer/22","第三条赞同")+Card("发布了想法","/pin/30","自己的想法")+Card("回答了问题","/question/40/answer/50","不能出现的关闭栏目")+
+                        if(!skipFirstVotes || path.Contains("page=2"))
+                            html+=Card("赞同了回答","/question/10/answer/20","赞同样本")+
+                                Card("赞同了回答","/question/11/answer/21","第二条赞同")+Card("赞同了回答","/question/12/answer/22","第三条赞同");
+                        html+=Card("发布了想法","/pin/30","自己的想法")+Card("回答了问题","/question/40/answer/50","不能出现的关闭栏目")+
                             "<div class='Pagination'><a rel='next' href='/people/fixture/activities?page=2'>下一页</a></div>";
+                    } else if(path.Contains("upvoted")) {
+                        foreach (var id in new[]{"82","83"})
+                            html+="<div class='List-item'><div class='ContentItem AnswerItem'><meta itemprop='url' content='/question/41/answer/"+id+"'>"+
+                                "<h2 class='ContentItem-title'><a href='/question/41'>同一问题的回答</a></h2><div class='RichText'>回答"+id+"</div></div></div>";
                     } else if(path.Contains("annotation")) html+=Card("划线","/question/24/answer/88","记录的划线");
                     else if(path.Contains("/following/topics")) html+=Card("","/topic/123","天文学");
                     html+="</section></main>";
+                    if(path.Contains("upvoted"))
+                        html+="<script>const l=document.querySelector('.List'), old=l.innerHTML;l.innerHTML='';"+
+                            "const render=()=>{if(!document.hidden&&innerWidth>=800&&innerHeight>=500)l.innerHTML=old;};"+
+                            "document.addEventListener('visibilitychange',render);setTimeout(render,180);</script>";
                     e.Response=core.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html)),200,"OK","Content-Type: text/html; charset=utf-8");
                 };
             };
@@ -130,6 +143,18 @@ namespace ZhihuPet
             Check(highlight.Items.Single().Title=="记录的划线" && paths.Contains("/people/fixture/annotation"),"Use the actual site tab link instead of guessing its path");
             var topics=await ZhihuProfileWeb.ReadOnDesktop(dir,"followedTopics",null,"followedTopics",Owner,0,none,attach);
             Check(topics.Items.Single().Url=="https://www.zhihu.com/topic/123","Subscribed topic has its own destination");
+            skipFirstVotes=true;
+            var secondPage=await ZhihuProfileWeb.ReadOnDesktop(dir,"votes",null,"votes",Owner,0,none,attach);
+            Check(secondPage.Items.Count==2 && paths.Last().EndsWith("page=2"),"Follow one actual next-page link when the first activity page has no approvals");
+            skipFirstVotes=false;
+            voteTab=true;
+            var dedicated=await ZhihuProfileWeb.ReadOnDesktop(dir,"votes",null,"votes",Owner,0,none,attach);
+            Check(dedicated.Items.Select(p=>p.Url).SequenceEqual(new[]{"https://www.zhihu.com/question/41/answer/82","https://www.zhihu.com/question/41/answer/83"}) &&
+                paths.Last()=="/people/fixture/upvoted","A virtualized approval tab renders in a visible viewport of the hidden host; distinct actual answers survive their shared heading");
+            literalAlias=true;
+            var alias=await ZhihuProfileWeb.ReadOnDesktop(dir,"votes",null,"votes",Owner,0,none,attach);
+            Check(alias.Owner==Owner && alias.Items.Count==2 && paths.Contains("/"),"A literal /people/me page resolves via the signed-in site's own profile menu");
+            literalAlias=false;
             int at=paths.Count;
             await Denied(ZhihuProfileWeb.ReadOnDesktop(dir,"votes",null,"votes","https://www.zhihu.com/people/another",0,none,attach));
             Check(!paths.Skip(at).Any(p=>p.Contains("activities")),"Changed browser account is stopped before loading the requested source");

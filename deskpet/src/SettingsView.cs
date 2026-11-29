@@ -309,9 +309,26 @@ namespace ZhihuPet
             if (pick != null && entries.Count > 1)
                 row.Children.Add(DeleteButton(delegate {
                     if (Confirm("删除人设「" + pick.Name + "」和它的所有聊天记忆？"))
-                        SettingAction(delegate { service.DeletePersona(pick.Id); drafts.Remove(pick.Id); draftImages.Remove(pick.Id); selectedPersona = null; }, "人设及其记忆已删除。");
+                        SettingAction(delegate { service.DeletePersona(pick.Id); DiscardChatDraft(pick.Id); selectedPersona = null; }, "人设及其记忆已删除。");
                 }));
             row.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(row);
+            if (pick != null)
+                form.Children.Add(new VoiceWorkshopView(service, pick.Id) { Margin = new Thickness(0, 16, 0, 0) });
+            var motions = new CheckBox { Content = "闲聊时偶尔做个动作", IsChecked = !DesktopPrefs.MuteChatExpressions,
+                Margin = new Thickness(0, 12, 0, 4), FontFamily = Paper.Face, Foreground = Paper.Ink,
+                ToolTip = "适用于这台桌宠的所有人设。关闭后照常回复文字。" };
+            AutomationProperties.SetName(motions, "闲聊时偶尔做个动作");
+            motions.Click += delegate {
+                bool prior = DesktopPrefs.MuteChatExpressions;
+                DesktopPrefs.MuteChatExpressions = motions.IsChecked != true;
+                try { DesktopPrefs.Save(service.DataDirectory); service.MuteChatExpressions = DesktopPrefs.MuteChatExpressions; }
+                catch (Exception error) {
+                    if (!(error is IOException || error is UnauthorizedAccessException)) throw;
+                    DesktopPrefs.MuteChatExpressions = prior; motions.IsChecked = !prior;
+                    settingsFeedback.Text = "没能保存动作设置。"; settingsFeedback.Foreground = Paper.Coral; settingsFeedback.Visibility = Visibility.Visible;
+                }
+            };
+            form.Children.Add(motions);
         }
         private void BuildMemory(StackPanel form)
         {
@@ -320,6 +337,22 @@ namespace ZhihuPet
                 selectedPersona = who.Id; newPersona = false; settingsPart = "persona";
                 settingsMessage = ""; RefreshStage();
             }, OpenZhihuBrowser));
+            var moment = service.ExperienceStatus(who.Id, DateTime.UtcNow);
+            var feelings = new StackPanel();
+            feelings.Children.Add(Paper.Text("此刻的心情与话头",16,Paper.Ink,true));
+            var continuity = new CheckBox { Content = "让她记住片刻的心情和约好续聊的事", Foreground = Paper.Ink,
+                Margin = new Thickness(0,6,0,6), IsChecked = service.EmotionalContinuity(who.Id) };
+            continuity.Click += delegate {
+                bool enabled = continuity.IsChecked == true;
+                SettingAction(delegate { service.SetEmotionalContinuity(who.Id,enabled); },
+                    enabled ? "她会留意接下来聊天里的小事。" : "已放下心情和待续话头。");
+            };
+            feelings.Children.Add(continuity);
+            feelings.Children.Add(Paper.Text(moment.Length == 0 ? "心情平常。等有件真想接着聊的小事，就记在这里。" : moment,12,Paper.Soft));
+            if (moment.Length != 0) feelings.Children.Add(Paper.Button("把这页暂时放下", delegate {
+                SettingAction(delegate { service.ClearExperience(who.Id); }, "已放下此刻的心情和待续话头。");
+            }));
+            form.Children.Add(Paper.Card(feelings,new Thickness(10,7,10,7),Paper.Muted));
             var journal = Paper.Text("近期聊天", 17, Paper.Ink, true);
             journal.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(journal);
             var detail = Paper.Text("本机保存了 " + (history.Count / 2) + " 轮问答。聊天时可带上最近 " +
@@ -329,7 +362,7 @@ namespace ZhihuPet
             var actions = Paper.Buttons(Paper.Button("查看聊天", delegate { Navigate("chat"); }));
             var clear = Paper.Button("清除聊天记录", delegate {
                 if (Confirm("清除「" + who.Name + "」在这台电脑上的全部聊天记录？清除后无法恢复。"))
-                    SettingAction(delegate { service.ClearHistory(); drafts.Remove(who.Id); draftImages.Remove(who.Id); }, "这份人设的聊天记录已清除。");
+                    SettingAction(delegate { service.ClearHistory(); DiscardChatDraft(who.Id); }, "这份人设的聊天记录已清除。");
             });
             clear.Foreground = Paper.Coral; clear.IsEnabled = service.Transcript.Count > 0; actions.Children.Add(clear); form.Children.Add(actions);
         }

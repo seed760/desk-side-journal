@@ -19,6 +19,7 @@ namespace ZhihuPet
         private readonly Random opponent = new Random();
         internal event Action<PetAction> GameReaction;
         private bool thinking, challenge;
+        private string gamePersona;
         private int gameEpoch;
         private static int[] WinningLine(int[] cells)
         { return lines.FirstOrDefault(l => cells[l[0]] != 0 && cells[l[0]] == cells[l[1]] && cells[l[0]] == cells[l[2]]); }
@@ -58,25 +59,35 @@ namespace ZhihuPet
         }
         private void ResetGame()
         {
-            gameEpoch++; thinking = false; Array.Clear(board, 0, board.Length);
+            gameEpoch++; thinking = false; gamePersona = null; Array.Clear(board, 0, board.Length);
             if (currentPage == "game") RefreshStage();
         }
         private void PlaySquare(int i)
         {
+            string persona = service.ActivePersona.Id;
+            if (gamePersona != null && gamePersona != persona) ResetGame();
             if (thinking || board[i] != 0 || WinningLine(board) != null) return;
+            gamePersona = persona;
             board[i] = 1;
             bool won = WinningLine(board) != null;
             var react = GameReaction;
             if (react != null && (won || !board.Contains(-1)))
                 react(won ? PetAction.Sad : PetAction.Chess);
-            if (won || !board.Contains(0)) { RefreshStage(); return; }
+            if (won || !board.Contains(0)) {
+                service.RecordChessResult(persona, board, i, WinningLine(board), DateTime.UtcNow);
+                RefreshStage(); return;
+            }
             thinking = true; RefreshStage();
             var epoch = gameEpoch;
             var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(330) };
             delay.Tick += delegate {
                 delay.Stop();
                 if (quitting || epoch != gameEpoch) return;
-                board[NextMove()] = -1; thinking = false;
+                if (service.ActivePersona.Id != persona) { ResetGame(); return; }
+                int last = NextMove();
+                board[last] = -1; thinking = false;
+                var line = WinningLine(board);
+                if (line != null || !board.Contains(0)) service.RecordChessResult(persona, board, last, line, DateTime.UtcNow);
                 if (currentPage == "game") RefreshStage();
             }; delay.Start();
         }

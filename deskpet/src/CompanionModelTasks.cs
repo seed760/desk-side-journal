@@ -32,7 +32,7 @@ namespace ZhihuPet
         internal bool IsModelTaskCurrent(ModelTaskProfile profile) { return Access(s => CurrentModel(s, profile)); }
 
         internal async Task<string> RunModelTaskAsync(ModelTaskProfile profile, string system, string user,
-            int maxTokens, CancellationToken token, bool includePersona = false)
+            int maxTokens, CancellationToken token, bool includePersona = false, string personaId = null)
         {
             token.ThrowIfCancellationRequested();
             if (maxTokens < 1 || maxTokens > 1024) throw new ArgumentOutOfRangeException("maxTokens");
@@ -43,7 +43,7 @@ namespace ZhihuPet
             var api = state.Api(profile.Id);
             var endpoint = CompletionEndpoint(api.BaseUrl);
             CheckProviderModel(endpoint, api.Model);
-            if (includePersona) system = state.Character(profile.PersonaId).Prompt + "\n\n" + system;
+            if (includePersona) system = state.Character(personaId ?? profile.PersonaId).Prompt + "\n\n" + system;
             var messages = new List<Dictionary<string,string>> { Message("system", system), Message("user", user) };
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
             {

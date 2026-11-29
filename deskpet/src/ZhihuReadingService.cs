@@ -15,6 +15,7 @@ namespace ZhihuPet
         public string Scope { get; set; }
         public string ProfileSource { get; set; }
         public string ActivitySource { get; set; }
+        public string ProfileWebOwner { get; set; }
         public string Title { get; set; }
         public string Author { get; set; }
         public string Summary { get; set; }
@@ -105,6 +106,8 @@ namespace ZhihuPet
             this.runModel = runModel ?? ((profile, system, user, budget, token) =>
                 companion.RunModelTaskAsync(profile, system, user, budget, token, true));
             file = Path.Combine(companion.DataDirectory, "zhihu-reading.json");
+            RecoverLegacyReadingSources();
+            companion.ReadingForChat = ExperienceForChat;
             companion.Zhihu.Changed += AccountChanged;
         }
 
@@ -115,6 +118,35 @@ namespace ZhihuPet
                 if (disposed) return;
                 CancelVisit();
             }
+        }
+
+        private void RecoverLegacyReadingSources()
+        {
+            // A damaged entry still has useful provenance. Leave the journal's validation and
+            // user-facing failure in its usual reading view, without preventing the pet from starting.
+            try
+            {
+                var source = new FileInfo(file);
+                if (source.Length > 2 * 1024 * 1024) { companion.Zhihu.UnresolvedReadingOrigins = true; return; }
+                var ledger = new JavaScriptSerializer().Deserialize<Ledger>(File.ReadAllText(file,Encoding.UTF8));
+                if (ledger == null || ledger.Entries == null || ledger.Entries.Count > MaxHistory)
+                { companion.Zhihu.UnresolvedReadingOrigins = true; return; }
+                companion.RecoverReadingAccess(ledger.Entries.Where(e => e != null && e.Scope != null && ZhihuOfficialClient.IsPostUrl(e.Url)));
+                companion.Zhihu.UnresolvedReadingOrigins = ledger.Entries.Any(e => e == null || e.Scope == null || !ZhihuOfficialClient.IsPostUrl(e.Url));
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex)
+            {
+                if (!UnreadableJournal(ex)) throw;
+                companion.Zhihu.UnresolvedReadingOrigins = true;
+            }
+        }
+
+        private static bool UnreadableJournal(Exception ex)
+        {
+            return ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException ||
+                ex is ArgumentException || ex is InvalidOperationException;
         }
 
         private void CancelVisit()
@@ -143,6 +175,7 @@ namespace ZhihuPet
             {
                 if (disposed) return;
                 disposed = true;
+                if (companion.ReadingForChat == ExperienceForChat) companion.ReadingForChat = null;
                 enabled = false;
                 companion.Zhihu.Changed -= AccountChanged;
                 session.Cancel();
@@ -350,6 +383,8 @@ namespace ZhihuPet
                 ActivitySource = post.ActivitySource ?? topic.ActivitySource, Title = post.Title, Url = post.Url, Author = post.Author,
                 Summary = Clip(post.Summary, 1200), Topic = topic.Query, Reason = topic.Reason, ReadUtc = clock(),
                 ReflectionVersion = 1, MayRemember = favorite };
+            if (ZhihuAccountService.UsesWebProfile(new[] {entry.ProfileSource,entry.ActivitySource}))
+                entry.ProfileWebOwner = companion.Zhihu.ProfileWebOwner;
             if (!Current(visit)) throw new OperationCanceledException();
             if (recent.Count >= HistoryPerScope) ledger.Entries.Remove(recent.First());
             ledger.Entries.Add(entry);
@@ -403,8 +438,9 @@ namespace ZhihuPet
                 "没有记忆时，可以说一句符合你人设的个人想法，也可以沉默。不要编造共同经历、此刻现场或对方的生活状态。" +
                 "不要推荐文章，不提知乎、不要链接、称呼、署名或要求回复。";
             string input = new JavaScriptSerializer().Serialize(new { chat_memory = seed.Text == null ? null : Clip(seed.Text, 160),
-                interaction_preference = seed.InteractionPreference });
-            string raw = await runModel(seed.Model, prompt, input, 96, token).ConfigureAwait(false);
+                interaction_preference = seed.InteractionPreference, voice = companion.VoiceRuleForLetter(seed.Persona.Persona.Id),
+                open_topic = seed.TopicId == null ? null : seed.Text, character_feeling = seed.Feeling });
+            string raw = await runModel(seed.Model, prompt + " open_topic 是主人亲口留下、约好回头聊的话，可以自然接一句，也可以沉默。character_feeling只属于你，voice只用于把握口吻。", input, 96, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             string body = (raw ?? "").Trim();
             if (body.Trim('「','」','。','“','”') == "沉默" || !CompanionService.BriefLetter(body) || body == seed.Text ||
@@ -422,7 +458,7 @@ namespace ZhihuPet
                     share.Text, share.Seed.Receipt(share.Text), clock(), share.Seed) == LetterDelivery.Added;
                 var ledger = Load();
                 var entry = ledger.Entries.Find(e => e.Scope == share.Visit.Scope && e.Url == share.Entry.Url);
-                if (entry == null || entry.LetterShown || (!share.IsLetter && entry.FactShown)) return false;
+                if (entry == null || !Permitted(entry) || entry.LetterShown || (!share.IsLetter && entry.FactShown)) return false;
                 if (share.IsLetter)
                 {
                     if (!ReadyPostLetter(entry) || entry.LetterText != share.Text || String.IsNullOrWhiteSpace(entry.Reflection)) return false;
@@ -430,7 +466,7 @@ namespace ZhihuPet
                     entry.LetterMemoryPending = share.Text;
                     Save(ledger);
                     var delivery = companion.DeliverLetter(share.Visit.Persona, share.Visit.Source.Scope, entry.Post(),
-                        share.Text, ZhihuOfficialClient.PostKey(entry.Url), clock());
+                        share.Text, ZhihuOfficialClient.PostKey(entry.Url), clock(), access: ReadingAccess.From(entry));
                     entry.LetterShown = delivery == LetterDelivery.Added || delivery == LetterDelivery.Existing;
                     entry.LetterMemoryPending = null;
                     Save(ledger);
@@ -481,7 +517,7 @@ namespace ZhihuPet
 
         private bool StoreMemory(ReadingVisit visit, ReadingEntry entry, MemoryKind kind, string text)
         {
-            if (companion.RecordPostMemory(visit.Persona, kind, entry.Post(), text, visit.Source.Scope)) return true;
+            if (companion.RecordPostMemory(visit.Persona, kind, entry.Post(), text, visit.Source.Scope, ReadingAccess.From(entry))) return true;
             if (!Current(visit)) return false;
             return companion.GetMemoryNodes(visit.Persona.Persona.Id).Any(n => n.Kind == kind && n.Binding == visit.Source.Scope &&
                 ZhihuOfficialClient.PostKey(n.Url) == ZhihuOfficialClient.PostKey(entry.Url));
@@ -503,6 +539,10 @@ namespace ZhihuPet
                         String.IsNullOrWhiteSpace(e.Title) || String.IsNullOrWhiteSpace(e.Reason) || String.IsNullOrWhiteSpace(e.Topic) ||
                         String.IsNullOrWhiteSpace(e.Scope)))
                     throw new InvalidDataException("本地阅读记录格式异常。");
+                if (companion.Zhihu.UnresolvedReadingOrigins) {
+                    companion.RecoverReadingAccess(ledger.Entries);
+                    companion.Zhihu.UnresolvedReadingOrigins = false;
+                }
             }
             if (ledger.Seen == null)
                 ledger.Seen = ledger.Entries.Select(e => e.Scope + "|" + ZhihuOfficialClient.PostKey(e.Url)).ToList();

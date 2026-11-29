@@ -127,9 +127,11 @@ namespace ZhihuPet
             input.Tag = personaId;
             input.MaxLength = 4000; input.MinLines = 1;
             input.ToolTip = "Enter 发送，Shift + Enter 换行";
-            input.IsEnabled = sending == null;
             string value; if (drafts.TryGetValue(personaId, out value)) input.Text = value;
-            input.CaretIndex = input.Text.Length;
+            int caret;
+            input.CaretIndex = draftCarets.TryGetValue(personaId, out caret) ? Math.Min(caret, input.Text.Length) : input.Text.Length;
+            input.TextChanged += delegate { drafts[personaId] = input.Text; };
+            input.SelectionChanged += delegate { draftCarets[personaId] = input.CaretIndex; };
             AutomationProperties.SetName(input, "聊天输入框");
             editorComposing = false;
             TextCompositionManager.AddPreviewTextInputStartHandler(input, delegate { editorComposing = true; });
@@ -182,7 +184,7 @@ namespace ZhihuPet
             composer.MinHeight = 22; composer.MaxLines = 5;
             // Explicit minimums let the WPF TextBox ignore MaxLines when measuring a size-to-content window.
             composer.MaxHeight = Math.Ceiling(composer.FontFamily.LineSpacing * composer.FontSize) * 5 + 4;
-            entry.Children.Add(composer); entry.Children.Add(hint);
+            entry.Children.Add(composer); entry.Children.Add(hint); AddPostArrow(entry, hint);
             var writingLine = new Border { Child = entry, BorderBrush = Paper.ColorOf("#D3E2EF"),
                 BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(1, 0, 1, 2) };
             stack.Children.Add(writingLine);
@@ -201,7 +203,7 @@ namespace ZhihuPet
             voiceButton.ContextMenu = MakeVoiceMenu();
             voiceButton.IsEnabled = sending == null; tools.Children.Add(voiceButton);
             var picture = ChatTools.Button(ChatTools.Picture, ChatTools.Sky, "添加图片", ChooseChatImage);
-            picture.IsEnabled = sending == null; tools.Children.Add(picture);
+            tools.Children.Add(picture);
             tools.Children.Add(ChatTools.Button(ChatTools.History, ChatTools.Sky, "查看完整对话", delegate { ExpandMiniChat("chat"); }));
             tools.Children.Add(ChatTools.Button(ChatTools.Settings, ChatTools.Mint, "连接与人设设置", delegate { ExpandMiniChat("settings"); }));
             tools.Children.Add(ChatTools.Button(ChatTools.Tuck, ChatTools.Honey, "收起（Esc）", delegate { miniWindow.Hide(); }));

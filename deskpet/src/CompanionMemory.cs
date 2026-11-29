@@ -16,6 +16,7 @@ namespace ZhihuPet
         public string Source { get; set; }
         public string Url { get; set; }
         public string Binding { get; set; }
+        public ReadingAccess ReadAccess { get; set; }
         public bool Pinned { get; set; }
         public DateTime UpdatedUtc { get; set; }
         public string LearningKind { get; set; }
@@ -75,7 +76,7 @@ namespace ZhihuPet
         private static readonly Regex OwnerName = new Regex(@"^(?:我(?:叫|的(?:名字|昵称|小名)是)|(?:以后)?(?:请)?叫我).{1,32}$");
         private const string InteractionKind = "interaction";
         private static readonly Regex HabitualRequest = new Regex(
-            @"^(?:(?:以后|今后|往后)(?:[，, ]*(?:你|请|跟我|和我|咱们|我们|我|聊天|回复|回答|说话|先|别|不要|少用|别用))|" +
+            @"^(?:(?:以后|今后|往后)(?:[，, ]*(?:你|请|跟我|和我|咱们|我们|我|聊天|回复|回答|说话|说正事|问技术|讲代码|讨论原帖|先|别|不要|少用|别用))|" +
             @"你(?:以后|今后|往后)|我(?:一直|平时|通常|一般)(?:都)?(?:希望你|喜欢你|习惯你)|我希望你(?:以后|今后|每次)|" +
             @"我(?:更|比较|很|不)*(?:喜欢你|习惯你)|" +
             @"(?:每次|每当)?我(?:在)?(?:吐槽|抱怨|倾诉|说心事|说话|讲事情|问你|求助|让你选)[^，,。！？!?]{0,12}?(?:的时候|时[，,])|" +
@@ -83,7 +84,7 @@ namespace ZhihuPet
             @"我(?:喜欢|习惯|更愿意)自己(?:拿主意|做主|决定|拿.{1,15}的主意))");
         private static readonly Regex DirectRequest = new Regex(@"^(?:请|麻烦|(?:我)?希望|跟我|和我|你|先|别|不要|少用|别用|说话|回复|回答|聊天)");
         private static readonly Regex InteractionAction = new Regex(
-            @"听我(?:说|讲|吐槽)|我(?:说|讲)完|给(?:我)?建议|(?:给我?|说|讲|告诉我)(?:一下)?(?:结论|重点|理由|原因|步骤|你的选择)|" +
+            @"听我(?:说|讲|吐槽)|我(?:说|讲)完|给(?:我)?建议|(?:给我?|说明|说|讲|告诉我)(?:一下)?(?:结论|重点|理由|原因|步骤|你的选择)|" +
             @"(?:反问|追问|连续提问|问号|安慰我|叫我|称呼我)|(?:说话|语气|回答|回复|解释).{0,10}(?:简短|简单|直接|具体|详细|温柔|客气|正式)|" +
             @"(?:少用|别用|别说|不要说|不用).{0,10}(?:这个词|那种句式|口头禅|套话|「|“|『|‘)|自己(?:拿主意|做主|决定|拿.{1,15}的主意)");
         private static readonly Regex TemporaryOrReported = new Regex(
@@ -122,7 +123,7 @@ namespace ZhihuPet
                 (!IsPostMemory(node.Kind) || (ZhihuOfficialClient.IsPostUrl(node.Url) &&
                     (!String.IsNullOrEmpty(node.Binding) || (node.Kind == MemoryKind.Reading && node.LearningKind == "discussion"))) ||
                     (node.Kind == MemoryKind.Letter && node.Url == null && node.Binding == null &&
-                    (node.Source == QuietLetterSource || node.Source == PersonaLetterSource)));
+                    (node.Source == QuietLetterSource || node.Source == PersonaLetterSource || node.Source == TopicLetterSource)));
         }
 
         internal static double MemoryStrength(MemoryNode node, DateTime now)
@@ -143,12 +144,13 @@ namespace ZhihuPet
                 owner.Memories.Remove(oldest);
         }
 
-        private static bool VisibleMemory(MemoryNode n, string binding, DateTime now)
-        { return (String.IsNullOrEmpty(n.Binding) || n.Binding == binding) && MemoryStrength(n, now) > 0; }
+        private static bool VisibleMemory(MemoryNode n, string binding, DateTime now, ZhihuAccountService account = null)
+        { return (String.IsNullOrEmpty(n.Binding) || n.Binding == binding) &&
+            ReadingAccess.Allowed(n.ReadAccess,account,n.Binding != null && IsPostMemory(n.Kind) && n.LearningKind != "discussion") && MemoryStrength(n, now) > 0; }
 
-        private static List<MemoryNode> MemorySnapshot(StoredPersona owner, string binding, DateTime now)
+        private List<MemoryNode> MemorySnapshot(StoredPersona owner, string binding, DateTime now)
         {
-            var nodes = owner.Memories.Where(n => VisibleMemory(n, binding, now)).OrderByDescending(n => n.UpdatedUtc).ToList();
+            var nodes = owner.Memories.Where(n => VisibleMemory(n, binding, now, Zhihu)).OrderByDescending(n => n.UpdatedUtc).ToList();
             foreach (var node in nodes) node.Strength = MemoryStrength(node, now);
             nodes.Insert(0, new MemoryNode { Id = "identity", Text = owner.Prompt, Kind = MemoryKind.Identity,
                 Source = "当前启用的人设 · " + owner.Name, Pinned = true, Strength = 1 });
@@ -173,7 +175,7 @@ namespace ZhihuPet
         internal bool IsReadingPersonaCurrent(ReadingPersonaSnapshot snapshot)
         { return Access(s => SameReadingPersona(s, snapshot)); }
 
-        private static MemoryNode RememberDiscussion(StoredPersona owner, ZhihuPost post, string reply, string scope)
+        private static MemoryNode RememberDiscussion(StoredPersona owner, ZhihuPost post, string question, string scope)
         {
             string key = ZhihuOfficialClient.PostKey(post.Url);
             var note = owner.Memories.Find(n => n.Kind == MemoryKind.Reading && n.LearningKind == "discussion" &&
@@ -182,25 +184,26 @@ namespace ZhihuPet
             string title = Clip(post.Title, 120);
             note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Kind = MemoryKind.Reading, LearningKind = "discussion",
                 Binding = scope, Url = post.Url, Source = "一起看知乎 · " + title, UpdatedUtc = DateTime.UtcNow,
-                Text = Clip("一起聊了《" + title + "》。我说：" + reply, MaxMemoryText) };
+                Text = Clip("一起聊了《" + title + "》。主人问：" + question, MaxMemoryText) };
             owner.Memories.Add(note);
             PruneMemories(owner, DateTime.UtcNow);
             return note;
         }
 
-        internal bool RecordPostMemory(ReadingPersonaSnapshot snapshot, MemoryKind kind, ZhihuPost post, string text, string binding)
+        internal bool RecordPostMemory(ReadingPersonaSnapshot snapshot, MemoryKind kind, ZhihuPost post, string text, string binding,
+            ReadingAccess access = null)
         {
             if (!IsPostMemory(kind)) throw new ArgumentException("请选择阅读记忆或来信。");
             if (post == null || !ZhihuOfficialClient.IsPostUrl(post.Url) || String.IsNullOrWhiteSpace(post.Title) ||
                 String.IsNullOrWhiteSpace(text) || String.IsNullOrEmpty(binding)) return false;
             return Access(s => {
-                if (!SameReadingPersona(s, snapshot) || Zhihu.ReadingScope != binding) return false;
+                if (!SameReadingPersona(s, snapshot) || Zhihu.ReadingScope != binding || !ReadingAccess.Allowed(access,Zhihu)) return false;
                 var owner = s.Character(s.PersonaId);
                 string key = ZhihuOfficialClient.PostKey(post.Url);
-                if (owner.Memories.Any(n => n.Kind == kind && n.Binding == binding && ZhihuOfficialClient.PostKey(n.Url) == key)) return false;
+                if (owner.Memories.Any(n => n.Kind == kind && n.Binding == binding && ReadingAccess.Allowed(n.ReadAccess,Zhihu) && ZhihuOfficialClient.PostKey(n.Url) == key)) return false;
                 owner.Memories.Add(new MemoryNode { Id = Guid.NewGuid().ToString("N"), Kind = kind, Text = Clip(text.Trim(), MaxMemoryText),
                     Source = (kind == MemoryKind.Letter ? "知乎娘来信 · " : "读到的知乎摘要 · ") + Clip(post.Title, 100), Url = post.Url,
-                    Binding = binding, Pinned = kind == MemoryKind.Letter, UpdatedUtc = DateTime.UtcNow });
+                    Binding = binding, ReadAccess = access, Pinned = kind == MemoryKind.Letter, UpdatedUtc = DateTime.UtcNow });
                 return true;
             }, true, inserted => inserted);
         }
@@ -214,7 +217,7 @@ namespace ZhihuPet
         private MemoryNode MutableNode(StoredPersona owner, string id)
         {
             if (id == "identity") throw new InvalidOperationException("核心人设请在「人设」中编辑。");
-            var node = owner.Memories.Find(n => n.Id == id && VisibleMemory(n, Zhihu.ReadingScope, DateTime.UtcNow));
+            var node = owner.Memories.Find(n => n.Id == id && VisibleMemory(n, Zhihu.ReadingScope, DateTime.UtcNow, Zhihu));
             if (node == null) throw new InvalidOperationException("这条记忆已经变化，请刷新星图。");
             return node;
         }
@@ -314,7 +317,7 @@ namespace ZhihuPet
             message.MemoryIds = new List<string> { note.Id };
         }
 
-        private static string ApplyMemoryCommand(StoredPersona owner, ChatMemoryCommand command, string binding)
+        private string ApplyMemoryCommand(StoredPersona owner, ChatMemoryCommand command, string binding)
         {
             if (command.Action == "remember")
             {
@@ -322,7 +325,7 @@ namespace ZhihuPet
                 SaveUserNote(owner, IsStatedInterest(text) ? MemoryKind.Interest : MemoryKind.Shared, text, true);
                 return "我记住了。你可以在记忆星图里找到它。";
             }
-            var visible = owner.Memories.Where(n => VisibleMemory(n, binding, DateTime.UtcNow)).ToList();
+            var visible = owner.Memories.Where(n => VisibleMemory(n, binding, DateTime.UtcNow, Zhihu)).ToList();
             var matches = visible.Where(n => String.Equals(n.Text, command.Target, StringComparison.OrdinalIgnoreCase)).ToList();
             if (matches.Count == 0 && command.Target.Length > 0)
                 matches = visible.Where(n => n.Text.IndexOf(command.Target, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
@@ -366,7 +369,7 @@ namespace ZhihuPet
             return terms;
         }
 
-        internal static List<MemoryNode> RecallMemories(StoredPersona owner, string input, string binding, DateTime now)
+        internal static List<MemoryNode> RecallMemories(StoredPersona owner, string input, string binding, DateTime now, ZhihuAccountService account = null)
         {
             var terms = Terms(input);
             var ranked = new List<KeyValuePair<MemoryNode,double>>();
@@ -377,7 +380,7 @@ namespace ZhihuPet
             bool asksReading = Regex.IsMatch(input, @"读过|读了|看过|读到|阅读笔记");
             bool asksMemory = Regex.IsMatch(input, @"还记得|记不记得|以前说过|上次|回忆|记得我");
             bool asksName = Regex.IsMatch(input, @"我是谁|我叫什么|我的(?:名字|昵称|小名)|怎么称呼我|叫我什么|怎么叫我");
-            foreach (var note in owner.Memories.Where(n => VisibleMemory(n, binding, now)))
+            foreach (var note in owner.Memories.Where(n => VisibleMemory(n, binding, now, account)))
             {
                 int matches = Terms(note.Text + " " + note.Topic + (IsPostMemory(note.Kind) ? " " + note.Source : "")).Count(terms.Contains);
                 if (IsInteractionPreference(note))

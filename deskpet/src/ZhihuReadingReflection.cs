@@ -59,17 +59,20 @@ namespace ZhihuPet
             return set;
         }
 
-        private static string ReflectionInput(ReadingVisit visit, ReadingEntry entry)
+        private string ReflectionInput(ReadingVisit visit, ReadingEntry entry)
         {
             var terms = TopicTerms(entry.Title + " " + entry.Topic + " " + Clip(entry.Summary, 360));
             var preference = visit.Persona.Memory.Where(CompanionService.IsInteractionPreference).OrderByDescending(n => n.UpdatedUtc).FirstOrDefault();
-            var notes = visit.Persona.Memory.Where(n => n.Kind != MemoryKind.Identity && !CompanionService.IsInteractionPreference(n)).Select(n => new {
+            var notes = visit.Persona.Memory.Where(n => n.Kind != MemoryKind.Identity && !CompanionService.IsInteractionPreference(n) &&
+                ReadingAccess.CanCarry(entry,n.ReadAccess)).Select(n => new {
                 Node = n, Matches = TopicTerms(n.Text + " " + n.Topic).Count(terms.Contains) })
                 .Where(n => n.Matches > 0).OrderByDescending(n => n.Matches).ThenByDescending(n => n.Node.Strength)
                 .Take(CompanionService.MaxRecall - (preference == null ? 0 : 1)).Select(n => new { kind = n.Node.Kind.ToString(), text = Clip(n.Node.Text, 120) }).ToArray();
             return new JavaScriptSerializer().Serialize(new { title = entry.Title, author = entry.Author,
                 source_excerpt = Clip(entry.Summary, 1200), reason = entry.Reason, memories = notes,
-                interaction_preference = preference == null ? null : preference.Text });
+                interaction_preference = preference == null ? null : preference.Text,
+                letter_voice = companion.VoiceRuleForLetter(visit.Persona.Persona.Id),
+                character_feeling = companion.FeelingForReading(visit.Persona.Persona.Id, entry.Title,clock()) });
         }
 
         private async Task<ReadingResult> WriteReflectionAsync(ReadingVisit visit, ModelTaskProfile model, string url, CancellationToken token)

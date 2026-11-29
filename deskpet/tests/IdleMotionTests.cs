@@ -132,7 +132,7 @@ namespace ZhihuPet
             Check(pet.CurrentAction == PetAction.Phone,"Selecting a real preview item plays the clip immediately.");
         }
 
-        static void CheckChessReactions(PetWindow pet, DeskPanel panel)
+        static void CheckChessReactions(PetWindow pet, DeskPanel panel, string directory)
         {
             var flags = BindingFlags.NonPublic | BindingFlags.Instance;
             var play = typeof(DeskPanel).GetMethod("PlaySquare",flags);
@@ -143,6 +143,11 @@ namespace ZhihuPet
             Array.Copy(new[] { 1,1,0,-1,-1,0,0,0,0 },board,9);
             play.Invoke(panel,new object[]{2});
             WaitFor(pet,PetAction.Sad,"A win for the user triggers the pet's sad reaction.");
+            var state = CompanionService.ReadState(Path.Combine(directory,"companion.json"));
+            var result = state.Character(state.PersonaId).LastGame;
+            Check(result != null && result.GameId != null && result.Result == "用户胜" &&
+                result.LastMove == "用户落在右上" && result.Line == "左上、正上、右上",
+                "The played game supplies the same last move and winning line used in chat.");
         }
 
         [STAThread] public static void Main()
@@ -218,7 +223,7 @@ namespace ZhihuPet
                 panel.SetReadingAllowed(true);
                 Check(pet.CurrentAction == PetAction.Idle2,"Reading permission does not start an animation.");
                 panel.SetReadingAllowed(false);
-                CheckChessReactions(pet,panel);
+                CheckChessReactions(pet,panel,directory);
                 CheckPreviewMenu(pet);
                 WaitFor(pet,PetAction.Phone,"Phone starts from its own command while reading is disabled.");
                 panel.SetReadingAllowed(true); panel.SetReadingAllowed(false);

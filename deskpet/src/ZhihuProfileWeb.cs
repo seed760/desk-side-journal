@@ -27,6 +27,7 @@ namespace ZhihuPet
         {
             public string Owner { get; set; }
             public bool List { get; set; }
+            public bool HasCards { get; set; }
             public string Next { get; set; }
             public string Empty { get; set; }
             public List<ZhihuPost> Items { get; set; }
@@ -61,9 +62,16 @@ namespace ZhihuPet
                     limit.Token.ThrowIfCancellationRequested();
                     controller = await env.CreateCoreWebView2ControllerAsync(window.Handle);
                     limit.Token.ThrowIfCancellationRequested();
+                    // This headless controller never needs the monitor's display scale. A fixed
+                    // 1:1 rasterization keeps the desktop list at 980 CSS pixels on high-DPI hosts.
+                    controller.ShouldDetectMonitorScaleChanges = false;
+                    controller.RasterizationScale = 1;
                     controller.Bounds = new System.Drawing.Rectangle(0,0,980,740);
-                    controller.IsVisible = false;
+                    // Keep the WebView rendering even though its popup host is never shown or
+                    // activated. Lazy lists depend on intersection/visibility in the viewport.
+                    controller.IsVisible = true;
                     var core = controller.CoreWebView2;
+                    core.IsMuted = true;
                     core.Settings.AreHostObjectsAllowed = false; core.Settings.IsWebMessageEnabled = false;
                     core.Settings.AreDefaultScriptDialogsEnabled = false;
                     core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; };
@@ -73,35 +81,34 @@ namespace ZhihuPet
                     };
                     if (browserReady != null) browserReady(core);
                     await Navigate(core,"https://www.zhihu.com/people/me",limit.Token);
-                    string self = null;
-                    for (int i=0; i<5 && self==null; i++) {
-                        limit.Token.ThrowIfCancellationRequested();
-                        if (!IsProfilePage(core.Source)) throw new InvalidOperationException("请在「一起看知乎」登录本人账号，并完成知乎页面上的验证。");
-                        string raw = await core.ExecuteScriptAsync(IdentityScript);
-                        string candidate = new JavaScriptSerializer().Deserialize<string>(raw);
-                        if (IsPerson(candidate)) self = candidate;
-                        if (self==null) await Task.Delay(400,limit.Token);
-                    }
-                    if (self == null) throw new InvalidOperationException("请在「一起看知乎」登录，确认能看到本人主页后重试。");
+                    string self = await ResolveSelf(core,limit.Token);
                     if (owner!=null && owner!=self) throw new InvalidOperationException("网页登录账号已变化。请切回原账号，或关闭全部网页栏目后重新授权。");
                     var serializer = new JavaScriptSerializer();
                     string tab = serializer.Deserialize<string>(await core.ExecuteScriptAsync(TabScript(key,self)));
                     string listUrl = OwnTab(tab,self) ? tab.TrimEnd('/') : self + "/" + section;
                     string destination = SameList(cursor,listUrl) ? cursor : listUrl;
-                    if (core.Source.TrimEnd('/') != destination) await Navigate(core,destination,limit.Token);
-                    for (int i=0;i<8;i++)
-                    {
-                        limit.Token.ThrowIfCancellationRequested();
-                        if (!SameList(core.Source,listUrl)) throw new InvalidOperationException("知乎未开放该主页栏目，或当前会话需要验证。");
-                        string raw = await core.ExecuteScriptAsync(ExtractionScript(key,allowed,self,sample));
-                        var snap = new JavaScriptSerializer().Deserialize<Snapshot>(raw);
-                        if (snap != null && snap.Owner == self && snap.List &&
-                            ((snap.Items != null && snap.Items.Count > 0) || snap.Empty == "yes" || i==7))
-                            return new ProfileWebPage { Owner = self,
-                                Items = (snap.Items ?? new List<ZhihuPost>()).Where(x => x!=null && !String.IsNullOrWhiteSpace(x.Title) &&
-                                    ZhihuBrowserWindow.Allowed(x.Url)).GroupBy(x=>x.Url).Select(g=>g.First()).Take(40).ToList(),
-                                Next = SameList(snap.Next,listUrl) ? snap.Next : null };
-                        await Task.Delay(450,limit.Token);
+                    for (int page=0;page<2;page++) {
+                        if (core.Source.TrimEnd('/') != destination) await Navigate(core,destination,limit.Token);
+                        Snapshot snap = null;
+                        for (int i=0;i<8;i++) {
+                            limit.Token.ThrowIfCancellationRequested();
+                            if (!SameList(core.Source,listUrl)) throw new InvalidOperationException("知乎未开放该主页栏目，或当前会话需要验证。");
+                            bool voteTab = key == "votes" && listUrl != self && listUrl != self + "/activities";
+                            string raw = await core.ExecuteScriptAsync(ExtractionScript(key,allowed,self,sample,voteTab));
+                            snap = serializer.Deserialize<Snapshot>(raw);
+                            if (snap != null && snap.Owner == self && snap.List &&
+                                ((snap.Items != null && snap.Items.Count > 0) || snap.HasCards || snap.Empty == "yes")) break;
+                            await Task.Delay(450,limit.Token);
+                        }
+                        if (snap==null || snap.Owner!=self || !snap.List) break;
+                        if (!snap.HasCards && snap.Empty!="yes" && (snap.Items==null || snap.Items.Count==0))
+                            throw new InvalidOperationException("已打开本人主页，但这个栏目没有展示可识别的条目或空列表提示。可以在「一起看知乎」确认页面是否已加载。");
+                        var items=(snap.Items ?? new List<ZhihuPost>()).Where(x=>x!=null && !String.IsNullOrWhiteSpace(x.Title) &&
+                            ZhihuOfficialClient.IsChatSourceUrl(x.Url)).GroupBy(x=>x.Url).Select(g=>g.First()).Take(40).ToList();
+                        string next=SameList(snap.Next,listUrl) ? snap.Next : null;
+                        if (key!="votes" || items.Count>0 || page==1 || next==null || next==destination)
+                            return new ProfileWebPage { Owner=self, Items=items, Next=next };
+                        destination=next;
                     }
                     throw new InvalidOperationException("当前网页没有展示可识别的该栏目列表，可在「一起看知乎」确认页面是否可见。");
                 }
@@ -118,6 +125,33 @@ namespace ZhihuPet
             return url == owner || url != null && url.StartsWith(owner + "/",StringComparison.Ordinal) &&
                 Regex.IsMatch(url.Substring(owner.Length), @"^/[a-zA-Z0-9_/-]+$");
         }
+
+        private static async Task<string> ResolveSelf(CoreWebView2 core, CancellationToken token)
+        {
+            var json = new JavaScriptSerializer();
+            if (!IsProfilePage(core.Source)) throw new InvalidOperationException("请在「一起看知乎」登录本人账号，并完成知乎页面上的验证。");
+            if (new Uri(core.Source).AbsolutePath.TrimEnd('/') == "/people/me") {
+                // Some sessions render /people/me as a literal page. The signed-in site's own
+                // menu or current-user record gives the actual profile; content authors do not.
+                for (int page=0; page<2; page++) {
+                    string target = null;
+                    for (int i=0; i<4 && target==null; i++) {
+                        token.ThrowIfCancellationRequested();
+                        target = json.Deserialize<string>(await core.ExecuteScriptAsync(MyProfileLink));
+                        if (!IsPerson(target)) { target=null; await Task.Delay(200,token); }
+                    }
+                    if (target != null) { await Navigate(core,target,token); break; }
+                    if (page==0) await Navigate(core,"https://www.zhihu.com/",token);
+                }
+            }
+            for (int i=0; i<6 && IsProfilePage(core.Source); i++) {
+                token.ThrowIfCancellationRequested();
+                string candidate = json.Deserialize<string>(await core.ExecuteScriptAsync(IdentityScript));
+                if (IsPerson(candidate)) return candidate;
+                await Task.Delay(300,token);
+            }
+            throw new InvalidOperationException("请在「一起看知乎」登录，确认头像菜单里的「我的主页」能打开后重试。");
+        }
         private static bool SameList(string address,string expected)
         {
             if (!IsProfilePage(address)) return false;
@@ -131,7 +165,7 @@ namespace ZhihuPet
         {
             token.ThrowIfCancellationRequested();
             var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            EventHandler<CoreWebView2NavigationCompletedEventArgs> completed = (s,e) => done.TrySetResult(e.IsSuccess && e.HttpStatusCode != 401 && e.HttpStatusCode != 403);
+            EventHandler<CoreWebView2NavigationCompletedEventArgs> completed = (s,e) => done.TrySetResult(e.IsSuccess && e.HttpStatusCode < 400);
             core.NavigationCompleted += completed;
             try {
                 using (token.Register(() => done.TrySetCanceled())) {
@@ -141,40 +175,55 @@ namespace ZhihuPet
             } finally { core.NavigationCompleted -= completed; }
         }
 
-        private const string Identify = @"
+        private const string AccountEvidence = @"
             const norm = value => { try {const u=new URL(value,location.href);
                 return u.origin==='https://www.zhihu.com' && /^\/(people|org)\/[\w.%-]+\/?$/.test(u.pathname) &&
                     !/\/me\/?$/.test(u.pathname) ? u.origin+u.pathname.replace(/\/$/,'') : null;}catch(_){return null;} };
+            const selfLink=()=>{const el=document.getElementById('js-initialData');
+                if(el){try{const st=JSON.parse(el.textContent).initialState||{}, id=st.currentUser, users=(st.entities||{}).users||{};
+                    const row=typeof id==='object'?id:(users[id] || (id && Object.values(users).find(u=>u && (u.id===id||u.urlToken===id))));
+                    if(row && row.urlToken)return norm((row.userType==='organization'?'/org/':'/people/')+row.urlToken);
+                }catch(_){}}
+                const menu=document.querySelectorAll('.AppHeader-profile a[href],a.AppHeader-profileEntry[href],.AppHeader-menu a[href],.Menu-item[href]');
+                for(const a of menu){if(/^(我的主页|个人主页|我的知乎)$/.test((a.innerText||'').trim())||a.matches('.AppHeader-profileEntry'))
+                    {const url=norm(a.href);if(url)return url;}}
+                return null;};";
+
+        private const string MyProfileLink = "(()=>{" + AccountEvidence + @"
+            const direct=selfLink();if(direct)return direct;
+            const avatar=document.querySelector('button.AppHeader-profileEntry,.AppHeader-profile button[aria-haspopup]');
+            if(avatar && !window.__deskpetProfileMenu){window.__deskpetProfileMenu=true;avatar.click();}
+            return null;})()";
+
+        private const string Identify = AccountEvidence + @"
             const own=norm(location.origin+location.pathname.split('/').slice(0,3).join('/'));
             const edit=document.querySelector('.ProfileHeader a[href$=""/edit""],.ProfileHeader-editButton,.ProfileHeader-buttons a[href=""/settings/profile""]');
-            let me=edit && own;
+            let me=(edit || [...document.querySelectorAll('.ProfileHeader button')].some(b=>(b.textContent||'').trim()==='编辑个人资料')) && own;
             if(!me) { const links=document.querySelectorAll('.AppHeader-profile a[href],a.AppHeader-profileEntry[href],.AppHeader-menu a[href]');
                 for(const a of links){if(norm(a.href)===own){me=own;break;}} }
-            if(!me) {const el=document.getElementById('js-initialData');
-                if(el){try{ const obj=JSON.parse(el.textContent), st=obj.initialState||{}, id=st.currentUser;
-                    const row=id && st.entities && st.entities.users && st.entities.users[id];
-                    if(row && row.urlToken && norm('/people/'+row.urlToken)===own)me=own;
-                }catch(_){}} }";
+            if(!me && own && selfLink()===own)me=own;";
         private const string IdentityScript = "(()=>{" + Identify + "return me||null;})()";
 
         private static string TabScript(string key,string owner)
         {
-            string label = key == "votes" || key == "activities" ? "动态" : key == "columns" ? "专栏" : key == "highlights" ? "划线" :
+            string label = key == "votes" ? "赞同" : key == "activities" ? "动态" : key == "columns" ? "专栏" : key == "highlights" ? "划线" :
                 key == "subscriptions" ? "关注的问题" : key == "followedCollections" ? "关注的收藏夹" :
                 key == "followedTopics" ? "关注的话题" : "关注的专栏";
             var js = new JavaScriptSerializer();
             return "(()=>{const label=" + js.Serialize(label) + ",owner=" + js.Serialize(owner) + @";
-                for(const a of document.querySelectorAll('.ProfileMain-tabs a[href],.ProfileMain-menu a[href],.Tabs a[href],.Profile-lightList a[href],.Profile-sideColumn a[href]')){
+                const labels=label==='赞同'?['赞同','赞同的内容','赞同过的内容','动态']:label==='关注的问题'?['关注的问题','订阅的问题']:[label];
+                const tabs=document.querySelectorAll('.ProfileMain-tabs a[href],.ProfileMain-menu a[href],.Tabs a[href],.Profile-lightList a[href],.Profile-sideColumn a[href]');
+                for(const wanted of labels)for(const a of tabs){
                     const name=(a.innerText||'').replace(/[\s\d,，]/g,'');
-                    if((name===label||name==='我'+label) && a.origin==='https://www.zhihu.com' &&
+                    if((name===wanted||name==='我'+wanted||name==='我的'+wanted) && a.origin==='https://www.zhihu.com' &&
                       (a.origin+a.pathname===owner || (a.origin+a.pathname).startsWith(owner+'/')))return a.origin+a.pathname; }return null;})()";
         }
 
-        internal static string ExtractionScript(string key,string allowed,string owner,int sample)
+        internal static string ExtractionScript(string key,string allowed,string owner,int sample,bool voteTab = false)
         {
             var js = new JavaScriptSerializer();
-            return "(()=>{const kind="+js.Serialize(key)+", allow="+js.Serialize(allowed.Split(','))+", expected="+js.Serialize(owner)+", sample="+js.Serialize(sample)+";" + Identify + @"
-            const items=[],seen=new Set(), region=document.querySelector('.Profile-mainColumn,.ProfileMain,main .Profile-main');
+            return "(()=>{const kind="+js.Serialize(key)+", allow="+js.Serialize(allowed.Split(','))+", expected="+js.Serialize(owner)+", sample="+js.Serialize(sample)+", voteTab="+js.Serialize(voteTab)+";" + Identify + @"
+            const items=[],seen=new Set(), region=document.querySelector('.Profile-mainColumn')||document.querySelector('.ProfileMain')||document.querySelector('main .Profile-main');
             const list=region && region.querySelector('.List,.Profile-list,.ProfileActivities,section[aria-label],.EmptyState');
             if(!me || me!==expected || !list)return {Owner:me,List:false};
             const allowed=k=>allow.includes(k);
@@ -185,14 +234,15 @@ namespace ZhihuPet
                 /视频/.test(label)?'zvideo':/提出了|发布了问题/.test(label)?'question':/想法/.test(label)?'pin':
                 /划线/.test(label)?'highlights':/专栏/.test(label)?'columns':'';
             let boxes=[...list.querySelectorAll('.List-item,.ActivityItem,.ContentItem,article')].filter(box=>!box.closest('.List-item')||box.closest('.List-item')===box);
+            const hasCards=boxes.length>0;
             if(kind==='votes'){
-                boxes=boxes.filter(box=>typeFor((box.querySelector('.ActivityItem-meta,.ActivityItem-action,.List-itemMeta,.ActivityItem-metaTitle')||{}).innerText||'')==='votes');
+                if(!voteTab)boxes=boxes.filter(box=>typeFor((box.querySelector('.ActivityItem-meta,.ActivityItem-action,.List-itemMeta,.ActivityItem-metaTitle')||{}).innerText||'')==='votes');
                 const start=boxes.length ? sample % boxes.length : 0; boxes=boxes.slice(start).concat(boxes.slice(0,start)).slice(0,2);
             }
             for(const box of boxes){
                 let tag=(box.querySelector('.ActivityItem-meta,.ActivityItem-action,.List-itemMeta,.ActivityItem-metaTitle')||{}).innerText||'';
                 let targetType=kind;
-                if(kind==='activities'||kind==='votes'){
+                if(kind==='activities'||(kind==='votes'&&!voteTab)){
                     const type=typeFor(tag);
                     if(kind==='votes'? type!=='votes' : (!type||type==='votes'||!allowed(type)))continue;
                     targetType=type;
@@ -204,8 +254,11 @@ namespace ZhihuPet
                     if(targetType==='followedTopics')return /^\/topic\//.test(u.pathname);
                     if(targetType==='followees')return /^\/(people|org)\//.test(u.pathname);
                     return /\/(question|answer|p|pin|zvideo)\/\d+/.test(u.pathname);};
-                const anchors=[...box.querySelectorAll('.ContentItem-title a[href],h2 a[href],h3 a[href],a[href]')];
-                let link=anchors.find(a=>allowedLink(a) && a.innerText.trim())||anchors.find(allowedLink);
+                const anchors=[...box.querySelectorAll('a[href]')], heading=box.querySelector('.ContentItem-title a[href],h2 a[href],h3 a[href]');
+                let link=null;
+                const answerMeta=box.querySelector('.AnswerItem meta[itemprop=""url""]');
+                if(answerMeta){const a=document.createElement('a');a.href=answerMeta.content;if(allowedLink(a) && /\/answer\/\d+\/?$/.test(a.pathname))link=a;}
+                if(!link)link=allowedLink(heading)?heading:(anchors.find(a=>allowedLink(a) && a.innerText.trim())||anchors.find(allowedLink));
                 if(!link){const m=box.querySelector('meta[itemprop=""url""]');if(m){const a=document.createElement('a');a.href=m.content;if(allowedLink(a))link=a;}}
                 if(!link) continue;
                 const href=link.origin+link.pathname, body=box.querySelector('.RichText,.RichContent-inner,.ContentItem-status,.ContentItem-meta .RichText,.ContentItem-excerpt,.HighlightItem-content');
@@ -220,7 +273,7 @@ namespace ZhihuPet
             let nextUrl=next&&next.href;
             if(!nextUrl && [...region.querySelectorAll('.Pagination button:not([disabled])')].some(b=>/下一页/.test(b.innerText))){
                 const u=new URL(location.href);u.search='?page='+(+(u.searchParams.get('page')||'1')+1);nextUrl=u.href;}
-            return {Owner:me,List:true,Items:items,Empty:(region.querySelector('.EmptyState')||/还没有|暂时没有/.test(region.innerText))?'yes':'',Next:nextUrl||null};})()";
+            return {Owner:me,List:true,HasCards:hasCards,Items:items,Empty:(region.querySelector('.EmptyState')||/还没有|暂时没有/.test(region.innerText))?'yes':'',Next:nextUrl||null};})()";
         }
     }
 }

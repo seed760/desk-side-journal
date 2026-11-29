@@ -45,6 +45,7 @@ namespace ZhihuPet
                 });
             zhihuBrowser.Closed += delegate { zhihuBrowser = null; };
             zhihuBrowser.DiscussionRequested += DiscussPostInJournal;
+            zhihuBrowser.DiscussionBinding = () => service.ActivePersona.Id + "/" + ZhihuAccount.Revision;
             zhihuBrowser.Show();
         }
 
@@ -55,6 +56,7 @@ namespace ZhihuPet
             if (Dispatcher.HasShutdownStarted) return;
             Dispatcher.BeginInvoke(new Action(delegate {
                 lastReading = null;
+                ExpirePostDrafts();
                 if (!quitting && currentPage == "settings" && (settingsPart == "reading" || settingsPart == "memory"))
                     RefreshStage();
             }));

@@ -15,9 +15,9 @@ namespace ZhihuPet
         public string Url { get; set; }
     }
 
-    internal enum ZhihuChatAction { Favorites, Search, Recommend, Capabilities }
+    internal enum ZhihuChatAction { Favorites, Search, Recommend, Capabilities, Profile }
 
-    internal sealed class ZhihuChatRequest
+    internal sealed partial class ZhihuChatRequest
     {
         internal ZhihuChatAction Action;
         internal string Query;
@@ -36,9 +36,12 @@ namespace ZhihuPet
             @"^" + Folder + @"(?:里有什么|里有哪些|有哪些|有什么|列表)?[吗呢]?$"
         };
 
-        internal static ZhihuChatRequest Parse(string input, List<ChatEntry> history = null, bool connected = false)
+        internal static ZhihuChatRequest Parse(string input, List<ChatEntry> history = null, bool connected = false,
+            string scope = null, string webOwner = null)
         {
             string text = (input ?? "").Trim().TrimEnd('。', '？', '?', '！', '!').TrimEnd();
+            var profile = ParseProfile(text, history, scope, webOwner);
+            if (profile != null) return profile;
             // Strip conversational modifiers only at the start, keeping the object and any negation.
             text = Regex.Replace(text, @"^(?:(?:那么|那|所以|现在|目前|请问|请|麻烦|你们|你|可不可以|能不能|能否|可以|能|会不会|会|主动|自己|直接|帮我|给我|我想|一下)[\s，,]*)+", "");
             if (Regex.IsMatch(text, @"^(?:不|别|不要|无需|不用|暂时别|先别)")) return null;
@@ -98,11 +101,13 @@ namespace ZhihuPet
     {
         private async Task<ChatEntry> LookupZhihuAsync(ZhihuChatRequest request, StoredApi api, int revision, CancellationToken token)
         {
+            if (request.Action == ZhihuChatAction.Profile)
+                return await LookupProfileAsync(request.Query, revision, token).ConfigureAwait(false);
             if (request.Action == ZhihuChatAction.Capabilities)
             {
                 if (!Zhihu.IsConnected)
                     return ZhihuAnswer("你可以在「设置 → 知乎」填入 Access Secret。连接后，我可以帮你读公开收藏、搜知乎帖子。");
-                return ZhihuAnswer("桌宠里已经配置了知乎。我可以搜公开帖子的标题和摘要，也可以帮你看公开收藏。想试的话，告诉我「搜知乎」加上你感兴趣的话题。");
+                return ZhihuAnswer("桌宠里已经配置了知乎。我可以搜公开帖子的标题和摘要，也能按你给的权限看本人主页。你可以问「看看我知乎里赞同的帖子」或「我的知乎主页能看哪些栏目」。");
             }
             if (!Zhihu.IsConnected)
                 throw new InvalidOperationException("知乎账号还没有连接。先打开「设置 → 知乎」，填入你的知乎 Access Secret，再让我看看。");

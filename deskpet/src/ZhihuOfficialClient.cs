@@ -170,6 +170,15 @@ namespace ZhihuPet
             return PostLink.IsMatch(value);
         }
 
+        internal static bool IsChatSourceUrl(string value)
+        {
+            if (IsPostUrl(value)) return true;
+            if (String.IsNullOrEmpty(value) || value.Length > 2048 || !ZhihuBrowserWindow.Allowed(value)) return false;
+            return ZhihuProfileWeb.IsPerson(value) ||
+                Regex.IsMatch(value, @"\Ahttps://www\.zhihu\.com/(?:(?:collection|favlist|topic)/[0-9]+|column/[A-Za-z0-9_-]+)/?\z") ||
+                Regex.IsMatch(value, @"\Ahttps://zhuanlan\.zhihu\.com/[A-Za-z0-9_-]+/?\z");
+        }
+
         internal static string PostKey(string url)
         {
             if (!IsPostUrl(url)) return null;

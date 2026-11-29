@@ -9,6 +9,7 @@ namespace ZhihuPet
     internal sealed partial class ZhihuBrowserWindow
     {
         internal event Func<ZhihuPost, Task> DiscussionRequested;
+        internal Func<string> DiscussionBinding;
         private bool discussing;
 
         internal static bool IsDiscussionPost(string address) { return ZhihuOfficialClient.IsPostUrl(address); }
@@ -73,11 +74,14 @@ namespace ZhihuPet
             string address = view.CoreWebView2.Source;
             if (!IsDiscussionPost(address)) { status.Text = "先打开一篇回答、文章或想法，再和她聊。"; return; }
             int atClick = generation;
+            var binding = DiscussionBinding == null ? null : DiscussionBinding();
             discussing = true;
             try
             {
                 var json = await view.ExecuteScriptAsync(DiscussionScript);
                 if (closed || generation != atClick || view.CoreWebView2.Source != address) return;
+                if (DiscussionBinding != null && binding != DiscussionBinding())
+                { status.Text = "连接或人设已变更，请重新选择这篇帖子。"; return; }
                 var post = new JavaScriptSerializer().Deserialize<ZhihuPost>(json);
                 if (post == null || !IsDiscussionPost(post.Url) || ZhihuOfficialClient.PostKey(post.Url) != ZhihuOfficialClient.PostKey(address) ||
                     String.IsNullOrWhiteSpace(post.Title) || String.IsNullOrWhiteSpace(post.Summary))

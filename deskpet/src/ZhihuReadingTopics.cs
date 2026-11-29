@@ -78,6 +78,7 @@ namespace ZhihuPet
             // primary signals. Its presence alone never increases retention scores.
             const string prefix = "读到的知乎摘要 · ";
             foreach (var node in persona.Memory.Where(n => n.Kind == MemoryKind.Reading && n.Strength >= 0.5 &&
+                (n.ReadAccess == null || n.ReadAccess.PublicReading) &&
                 n.Source != null && n.Source.StartsWith(prefix, StringComparison.Ordinal)).OrderByDescending(n => n.Strength).Take(6))
             {
                 string title = node.Source.Substring(prefix.Length);

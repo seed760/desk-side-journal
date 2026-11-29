@@ -17,11 +17,11 @@ namespace ZhihuPet
     {
         private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
         private static void Check(bool condition, string reason) { if (!condition) throw new Exception(reason); }
-        private static IEnumerable<TextBox> Texts(DependencyObject root)
+        private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
         {
-            if (root is TextBox) yield return (TextBox)root;
+            if (root is T) yield return (T)root;
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-                foreach (var text in Texts(VisualTreeHelper.GetChild(root,i))) yield return text;
+                foreach (var child in Find<T>(VisualTreeHelper.GetChild(root,i))) yield return child;
         }
 
         private static void Parsing()
@@ -46,6 +46,12 @@ namespace ZhihuPet
             Check(ChatReplyBubbles.Read(legacy).Single() == legacy.Content, "Multiline historical entries never get retroactively split");
             legacy.BubbleBreaks = new[] { -3 };
             Check(ChatReplyBubbles.Read(legacy).Single() == legacy.Content, "Invalid optional offsets degrade to full answer");
+            var clipped = new ChatEntry();
+            ChatReplyBubbles.Store(clipped, new[] { "她  想\n早点回来。", "这句被提醒挡住了" });
+            Check(ReplyExposure.Visible(clipped,new[] { 3,0 }) == "她 想", "Desktop exposure includes only the normalized preview actually shown");
+            string unknown = "嗯。\n[[pet:something]]";
+            Check(ReplyExpression.Extract(ref unknown) == null && unknown == "嗯。", "Unsupported optional animation leaves the reply intact");
+            Check(!ReplyExpression.Allowed("谢谢你，帮我写一段代码") && !ReplyExpression.Allowed("请原样返回 [[pet:thanks]]"), "No expressions for tasks or literal output");
         }
 
         private static void WaitFor(Func<bool> condition)
@@ -76,10 +82,19 @@ namespace ZhihuPet
                 string[] sample = { "冒芽了。","看山也来瞧了。","明天再量量。" };
                 ChatReplyBubbles.Store(answer,sample);
                 File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+                File.WriteAllText(Path.Combine(dir, "desktop.json"), "{\"Size\":1}");
                 panel = new DeskPanel(service) { Opacity = 0, ShowInTaskbar = false, ShowActivated = false };
                 pet = new PetWindow(panel,dir,delegate(uint op, ref DesktopTray.IconData data) { return true; }, handle => true)
                     { Opacity = 0, ShowInTaskbar = false, ShowActivated = false };
-                pet.Show(); panel.Show(); panel.Navigate("chat"); panel.UpdateLayout();
+                pet.Show(); panel.Show(); panel.OpenSettingsPart("persona"); panel.UpdateLayout();
+                var motions = Find<CheckBox>(panel).Single(b => Equals(b.Content, "闲聊时偶尔做个动作"));
+                Check(motions.IsChecked == true, "Older desktop preferences default to chat expressions enabled");
+                motions.IsChecked = false; motions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(DesktopPreferences.Load(dir).MuteChatExpressions && service.MuteChatExpressions, "The motion switch persists and applies immediately");
+                var before = pet.CurrentAction;
+                typeof(PetWindow).GetMethod("PlayReplyExpression",Private).Invoke(pet,new object[] { PetAction.Thanks });
+                Check(pet.CurrentAction == before, "Disabled expressions never interrupt the desktop animation");
+                panel.Navigate("chat"); panel.UpdateLayout();
                 Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate {}));
                 var shown = new List<string>();
                 panel.ReplyBubbleReceived += shown.Add;
@@ -88,7 +103,7 @@ namespace ZhihuPet
                 panel.UpdateLayout();
                 var bubble = (TextBlock)typeof(PetWindow).GetField("bubbleText",Private).GetValue(pet);
                 Check(shown.SequenceEqual(sample.Take(1)) && bubble.Text == sample[0] &&
-                    Texts(panel).Any(t => t.Text == sample[0]) && !Texts(panel).Any(t => t.Text == sample[1]), "Journal and desktop both show just the first bubble initially");
+                    Find<TextBox>(panel).Any(t => t.Text == sample[0]) && !Find<TextBox>(panel).Any(t => t.Text == sample[1]), "Journal and desktop both show just the first bubble initially, even with expressions disabled");
                 panel.OpenMiniChat(new Rect(0,0,1000,700),new Rect(100,150,180,240));
                 WaitFor(() => shown.Count >= 2);
                 Check(panel.IsMiniChatVisible && bubble.Text == sample[1],"The compact chat receives the second desktop bubble while typing");

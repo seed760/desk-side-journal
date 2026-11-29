@@ -29,7 +29,7 @@ namespace ZhihuPet
         {
             return persona + Conversation + (useDefaultExamples ? DefaultExamples : "") +
                 (lastReplyWasQuestion ? LastQuestionHint : "") + ContextNote +
-                (zhihuConnected ? "知乎账号已配置，可查看公开收藏、搜索知乎，具体帖子以应用提供的标题、摘要和原帖为准。"
+                (zhihuConnected ? "知乎账号已配置，可搜索知乎、查看公开收藏，也能按主人授权读取本人主页栏目（包括赞同）。权限和实际读到的内容以本轮应用返回的结果为准。"
                     : "知乎账号尚未连接，可在「设置 → 知乎」连接后查看公开收藏和搜索帖子。");
         }
 

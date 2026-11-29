@@ -12,8 +12,8 @@ namespace ZhihuPet
     {
         private bool Permitted(ReadingEntry entry)
         {
-            return (entry.ProfileSource == null || companion.Zhihu.ProfileAccess(entry.ProfileSource)) &&
-                (entry.ProfileSource != "activities" || entry.ActivitySource != null && companion.Zhihu.ProfileAccess(entry.ActivitySource));
+            return ReadingAccess.Allowed(ReadingAccess.From(entry), companion.Zhihu) &&
+                (entry.ProfileSource != "activities" || entry.ActivitySource != null);
         }
 
         private async Task<ReadingResult> TryProfileAsync(ReadingVisit visit,List<ReadingTopic> topics,CancellationToken token)

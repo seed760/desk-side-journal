@@ -135,6 +135,44 @@ namespace ZhihuPet
             Check(ready(), why);
         }
 
+        static void Replies(string directory, TcpListener server)
+        {
+            var pet = new CompanionService("测试人设",directory);
+            pet.SaveProfile(null,"loop","http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port,"local","",true);
+            var none = CancellationToken.None;
+            var model = Answer(server,"封面我想留蓝色。\n[[next]]\n标题也要改成松鼠吗？");
+            var first = pet.SendTurnAsync("封面你想怎么改",none,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            model.GetAwaiter().GetResult();
+            var exposure = new ReplyExposure { Owner = pet.ActivePersona.Id, SentAt = first.SentAtUtc.Value, FullText = first.Content,
+                Lengths = new[] { -1, 0 } };
+            model = Answer(server,"那封面就留蓝色。");
+            pet.SendTurnAsync("嗯",none,DateTime.UtcNow,null,null,null,exposure).GetAwaiter().GetResult();
+            var wire = model.GetAwaiter().GetResult();
+            Check(wire.Contains("封面我想留蓝色") && !wire.Contains("松鼠"),"Actual chat request omits an unrevealed second question");
+            model = Answer(server,"晚安。");
+            pet.SendAsync("晚安",none).GetAwaiter().GetResult();
+            Check(!model.GetAwaiter().GetResult().Contains("松鼠"),"Later dialogue preserves which question the acknowledgment answered");
+            var quiet = pet.SendTurnAsync("嗯嗯",none,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            Check(quiet.Silent && !server.Pending() && new CompanionService("测试人设",directory).Transcript.Last().Content == "嗯嗯",
+                "Mutual goodnight closes locally with only the user's acknowledgment visible after restart");
+            model = Answer(server,"十点。");
+            pet.SendAsync("嗯，等下明天几点？",none).GetAwaiter().GetResult();
+            Check(model.GetAwaiter().GetResult().Contains("明天几点"),"A new question after goodnight gets a real response");
+            model = Answer(server,"这张是我选的。\n[[pet:thanks]]");
+            var expressive = pet.SendTurnAsync("谢谢你",none,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            Check(model.GetAwaiter().GetResult().Contains("[[pet:thanks]]") && expressive.Expression == PetAction.Thanks &&
+                expressive.Content == "这张是我选的。" && !pet.Transcript.Last().Content.Contains("[[pet:"),
+                "One normal request returns optional motion without exposing animation markup");
+            model = Answer(server,"按下绿色按钮。");
+            pet.SendAsync("帮我写出步骤",none).GetAwaiter().GetResult();
+            Check(!model.GetAwaiter().GetResult().Contains("[[pet:"),"Work tasks carry neither action instructions nor earlier tags");
+            pet.MuteChatExpressions = true;
+            model = Answer(server,"收到了。\n[[pet:thanks]]");
+            var muted = pet.SendTurnAsync("谢谢你",none,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            Check(!model.GetAwaiter().GetResult().Contains("[[pet:") && !muted.Expression.HasValue &&
+                muted.Content == "收到了。" && pet.Transcript.Last().Content == "收到了。", "With motions off, the same message keeps its text without requesting or playing a gesture");
+        }
+
         static void Together(string directory, TcpListener server, Application app)
         {
             var pet = new CompanionService("共读伙伴",directory);
@@ -145,12 +183,17 @@ namespace ZhihuPet
             try { CoreWebView2Environment.GetAvailableBrowserVersionString(); }
             catch (WebView2RuntimeNotFoundException) { Console.WriteLine("No Edge runtime for co-reading UI."); return; }
             var panel = new DeskPanel(pet) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
+            var originalContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(panel.Dispatcher));
             try
             {
                 panel.Show(); panel.Navigate("chat"); panel.UpdateLayout();
                 var editorField = typeof(DeskPanel).GetField("composer", System.Reflection.BindingFlags.Instance |
                     System.Reflection.BindingFlags.NonPublic);
-                ((TextBox)editorField.GetValue(panel)).Text = "先留着的草稿";
+                Func<TextBox> editor = () => (TextBox)editorField.GetValue(panel);
+                Action send = () => typeof(DeskPanel).GetMethod("SendMessage", System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.Instance).Invoke(panel,null);
+                editor().Text = "先留着的草稿"; editor().CaretIndex = 2;
                 panel.OpenZhihuBrowser(link + "?utm_source=test");
                 var browser = app.Windows.OfType<ZhihuBrowserWindow>().Single();
                 string loaded = null;
@@ -174,22 +217,61 @@ namespace ZhihuPet
                 browser.UpdateLayout();
                 var discuss = Buttons(browser).Single(b => AutomationProperties.GetName(b) == "和知乎娘聊聊这篇帖子");
                 Check(discuss.IsEnabled, "An answer permalink should be discussable");
-                var model = Answer(server, "原来黄色早就藏在叶子里了。");
                 browser.Dispatcher.BeginInvoke(new Action(delegate {
                     discuss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     discuss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 }));
-                WaitFor(() => model.IsCompleted && !panel.WaitingForReply && pet.History.Count == 2,"One round from the clicked web post");
+                string arrowName = "取消帖子引用：" + title;
+                Func<Window,string,bool> hasButton = (w, name) => { w.UpdateLayout(); return Buttons(w).Any(b => AutomationProperties.GetName(b) == name); };
+                WaitFor(() => hasButton(panel,arrowName), "Click only attaches the answer to the journal");
+                Check(panel.IsVisible && panel.WindowState == WindowState.Normal && editor().Text == "先留着的草稿" && editor().CaretIndex == 2 &&
+                    pet.History.Count == 0 && !pet.GetMemoryNodes(pet.ActivePersona.Id).Any(n => n.Kind == MemoryKind.Reading) &&
+                    !server.Pending(), "Only an accessible blue arrow appears; existing text and caret stay in place");
+                panel.OpenMiniChat(new Rect(0,0,800,600), new Rect(20,200,160,200));
+                var mini = app.Windows.Cast<Window>().Single(w => w != panel && w != browser);
+                Check(hasButton(mini,arrowName) && editor().Text == "先留着的草稿", "The compact editor shares the article and text");
+                Buttons(mini).Single(b => AutomationProperties.GetName(b) == arrowName).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(!hasButton(mini,arrowName) && editor().Text == "先留着的草稿", "Removing the arrow leaves the text intact");
+                discuss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WaitFor(() => panel.IsVisible && hasButton(panel,arrowName), "Reattach to the journal");
+                editor().Text = "  "; send();
+                Check(!panel.WaitingForReply && !server.Pending() && pet.History.Count == 0, "An arrow by itself cannot send");
+                const string ownQuestion = "为什么树叶原本就有黄色？";
+                editor().Text = ownQuestion;
+                var model = Answer(server, "原来黄色早就藏在叶子里了。");
+                send();
+                WaitFor(() => model.IsCompleted && !panel.WaitingForReply && pet.History.Count == 2,"One round after submitting a real question");
                 var source = model.GetAwaiter().GetResult();
                 Check(source.Contains(passage) && !source.Contains("错误邻项") && !source.Contains("utm_source") &&
-                    !source.Contains("先留着的草稿"), "Send only the displayed answer and preserve the editor draft");
+                    source.Contains(ownQuestion) && !source.Contains("一起聊聊《") && !source.Contains("先留着的草稿"), "The original question and displayed answer are separate model inputs");
                 Check(panel.IsVisible && panel.WindowState == WindowState.Normal &&
-                    ((TextBox)editorField.GetValue(panel)).Text == "先留着的草稿" &&
+                    editor().Text == "" && !hasButton(panel,arrowName) &&
                     Buttons(panel).Any(b => AutomationProperties.GetName(b) == "打开知乎原帖：" + title), "Discussion opens the journal with an original link");
                 var reopened = new CompanionService("共读伙伴", directory);
                 var note = reopened.GetMemoryNodes(reopened.ActivePersona.Id).Single(n => n.Kind == MemoryKind.Reading);
-                Check(reopened.Transcript.First().Content.Contains(title) && reopened.Transcript.Last().Content.Contains("黄色") &&
+                Check(reopened.Transcript.First().Content == ownQuestion && reopened.Transcript.Last().Content.Contains("黄色") &&
                     note.Url == link && note.Text.Contains(title), "Discussion history and its reading star survive restart without an official account");
+                discuss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WaitFor(() => hasButton(panel,arrowName), "Stage a discussion to exercise retry");
+                const string retryText = "叶脉有什么用？", newDraft = "稍后再问的新问题";
+                editor().Text = retryText; model = Answer(server, ""); send();
+                editor().Text = newDraft;
+                var anotherPost = new ZhihuPost { Title = "新草稿的帖子", Summary = "新草稿独有的摘录", Url = "https://www.zhihu.com/pin/789" };
+                typeof(DeskPanel).GetMethod("DiscussPostInJournal", System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.Instance).Invoke(panel,new object[] { anotherPost });
+                WaitFor(() => model.IsCompleted && !panel.WaitingForReply && hasButton(panel,"重试消息：" + retryText),
+                    "Failed question keeps its own retry after more typing");
+                model.GetAwaiter().GetResult();
+                Check(editor().Text == newDraft && hasButton(panel,"取消帖子引用：" + anotherPost.Title) && pet.History.Count == 2,
+                    "Failure cannot overwrite the newly chosen post and text or add conversation entries");
+                model = Answer(server, "叶脉可以运输养分。");
+                Buttons(panel).Single(b => AutomationProperties.GetName(b) == "重试消息：" + retryText).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WaitFor(() => model.IsCompleted && !panel.WaitingForReply && pet.History.Count == 4, "Retry original question");
+                var retried = model.GetAwaiter().GetResult();
+                Check(retried.Contains(retryText) && retried.Contains(passage) && !retried.Contains(anotherPost.Summary) &&
+                    editor().Text == newDraft && hasButton(panel,"取消帖子引用：" + anotherPost.Title),
+                    "Retry uses the original snapshot and leaves later edits in the composer");
+                Buttons(panel).Single(b => AutomationProperties.GetName(b) == "取消帖子引用：" + anotherPost.Title).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 model = Answer(server, "里面原本就有黄色的色素。");
                 pet.SendAsync("刚才那篇里面还提到了什么色素？", CancellationToken.None).GetAwaiter().GetResult();
                 Check(model.GetAwaiter().GetResult().Contains(passage),"The next turn retains the original article context");
@@ -224,12 +306,15 @@ namespace ZhihuPet
                     int before = pet.History.Count;
                     model = Answer(server, "这次看到的也记下来了。");
                     browser.Dispatcher.BeginInvoke(new Action(delegate { discuss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }));
+                    WaitFor(() => { panel.UpdateLayout(); return Buttons(panel).Any(b => AutomationProperties.GetName(b).StartsWith("取消帖子引用：")); },
+                        "The new page is staged");
+                    editor().Text = "这段话有什么依据？"; send();
                     WaitFor(() => model.IsCompleted && !panel.WaitingForReply && pet.History.Count == before + 2, "Discuss " + url);
                     Check(model.GetAwaiter().GetResult().Contains(sample[1]) && pet.History.Last().Sources.Single().Url == url,
                         "Keep the source and text of " + url);
                 }
             }
-            finally { panel.ShutdownPanel(); }
+            finally { panel.ShutdownPanel(); SynchronizationContext.SetSynchronizationContext(originalContext); }
         }
 
         [STAThread]
@@ -343,8 +428,9 @@ namespace ZhihuPet
                 catch (OperationCanceledException) { }
                 reply.GetAwaiter().GetResult();
                 Check(pet.History.Count == savedCount, "Account switch during ranking discards stale result");
+                Replies(Path.Combine(data,"reply-flow"),server);
                 Together(Path.Combine(data,"together"),server,app);
-                Console.WriteLine("Zhihu chat passed: search, rankings, original links, and one-click co-reading with persisted conversation, source, memory and cancellation.");
+                Console.WriteLine("Zhihu chat passed: search, rankings, source links, co-reading drafts and retries, reply visibility, natural closings and optional motions.");
             }
             finally
             {

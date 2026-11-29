@@ -1,0 +1,131 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ZhihuPet
+{
+    internal static class ZhihuProfileChatTests
+    {
+        private static void Check(bool passes, string name)
+        { if (!passes) throw new Exception(name); }
+
+        private static async Task Run(string dir)
+        {
+            var ct = CancellationToken.None;
+            const string question = "你现在能看到我知乎里赞同的帖子吗";
+            const string again = "现在呢 能看到吗";
+            const string overview = "现在还是看不到吗 那我主业的其他内容呢 你看得到吗";
+            foreach (var section in ZhihuAccountService.ProfileSources) {
+                var route = ZhihuChatRequest.Parse("看看我知乎主页的" + section.Label);
+                Check(route != null && route.Action == ZhihuChatAction.Profile && route.Query == section.Key, section.Label);
+            }
+            var legacy = new List<ChatEntry> { new ChatEntry { Role="user", Content=question },
+                new ChatEntry { Role="assistant", Content="只能看看公开收藏。" } };
+            Check(ZhihuChatRequest.Parse(again,legacy).Query == "votes", "Follow up from previous versions");
+            Check(ZhihuChatRequest.Parse("看看我赞同过的帖子").Query=="votes","Natural owner-specific approval request");
+            Check(ZhihuChatRequest.Parse("我关注了谁").Query=="followees" && ZhihuChatRequest.Parse("我在知乎点过哪些赞").Query=="votes" &&
+                ZhihuChatRequest.Parse("我知乎里赞同过什么").Query=="votes" && ZhihuChatRequest.Parse("我主页上的回答有哪些").Query=="answer",
+                "Spoken requests for actual follows, approvals and published answers");
+            Check(ZhihuChatRequest.Parse(overview).Query == ZhihuChatRequest.Overview, "Reported typo and sentence order");
+            foreach (var phrase in new[] { "别去看我知乎的赞同", "同事能看到我知乎的赞同吗", "我的主业是程序员",
+                    "我在知乎里赞同的帖子讲了量子力学", "我关注了谁的比赛？", "我的朋友说：看看我的知乎主页", "现在呢 能看到吗" })
+                Check(ZhihuChatRequest.Parse(phrase) == null, "Unrelated or refused: " + phrase);
+            const string empty = "{\"Code\":0,\"Data\":{\"Items\":[]}}";
+            int votes = 0, apiReads = 0;
+            var api = new ZhihuOfficialClient((u,k,t) => {
+                if (u.AbsolutePath.EndsWith("/contents")) {
+                    apiReads++;
+                    if (u.Query.Contains("ContentType=answer"))
+                        return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[{\"ContentType\":\"answer\",\"Title\":\"本人回答样本\",\"Summary\":\"公开回答的摘要\",\"Url\":\"https://www.zhihu.com/question/88/answer/99\"}]}}");
+                }
+                return Task.FromResult(empty);
+            });
+            var acc = new ZhihuAccountService(dir,api);
+            var pet = new CompanionService("伙伴",dir,acc);
+            Func<string,Task<ChatEntry>> send = input => pet.SendTurnAsync(input,ct,DateTime.UtcNow,null);
+            Check((await send(question)).Content.Contains("还没有连接"),"Offline is distinguished from a closed section");
+            await acc.ConnectAsync("profile-chat-fixture",ct);
+            bool available = false;
+            string owner = "https://www.zhihu.com/people/fixture";
+            acc.ProfileWebRead = (directory,key,cursor,allowed,who,sample,token) => {
+                if (key == "votes") votes++;
+                if (!available) throw new InvalidOperationException("请在「一起看知乎」登录本人账号。");
+                var rows = new List<ZhihuPost>();
+                if (key == "votes") rows.Add(new ZhihuPost { Title="样本"+votes, Summary="本人网页赞同的内容", Url="https://www.zhihu.com/question/18/answer/19" });
+                if (key == "activities") rows.Add(new ZhihuPost { Title="动态只见的内容", Summary="今天发布的想法", ActivitySource="pin", Url="https://www.zhihu.com/pin/81" });
+                return Task.FromResult(new ProfileWebPage { Owner=owner, Items=rows });
+            };
+            Check((await send(question)).Content.Contains("权限关着") && votes==0, "Disabled source produces no request");
+            acc.SetProfileAccess("votes",true);
+            Check((await send(again)).Content.Contains("登录本人") && votes==1,"Retry reaches website and reports actual sign-in state");
+            available = true;
+            var vote = await send(again);
+            Check(vote.Content.Contains("样本2") && vote.Sources.Single().Url.EndsWith("/19") &&
+                vote.ProfilePermissions.Single()=="votes","Actual source/title/excerpt without an API model key");
+            acc.SetAllProfileAccess(true);
+            var list = await send(overview);
+            Check(list.Content.Contains("本人回答样本") && ZhihuAccountService.ProfileSources.All(s=>list.Content.Contains(s.Label)) &&
+                apiReads==1 && votes==2, "Overview distinguishes the full grant list from a short, real read");
+            var activity = await send("看看我知乎主页的动态");
+            Check(activity.ProfilePermissions.OrderBy(k=>k).SequenceEqual(new[]{"activities","pin"}),"Mixed activity binds the underlying content permission");
+            var sampleOwner = new StoredPersona { Id="p", Prompt="p", Memories=new List<MemoryNode>(),
+                Turns=new List<ChatEntry> {new ChatEntry { Role="user", Content=question }, activity} };
+            var seen = new HashSet<string>();
+            bool scoped;
+            var messages = pet.Context(sampleOwner,"这条讲了什么",true,acc.ReadingScope,new List<MemoryNode>(),out scoped,false,null,seen);
+            Check(scoped && seen.SetEquals(new[]{"activities","pin"}) && messages.Any(m=>m["content"].Contains("动态只见的内容")), "Follow-up inherits all sources");
+            seen.Clear();
+            messages = pet.Context(sampleOwner,"我明天要参加合唱团",true,acc.ReadingScope,new List<MemoryNode>(),out scoped,false,null,seen);
+            Check(!scoped && seen.Count==0 && !messages.Any(m=>m["content"].Contains("动态只见的内容")),"Unrelated conversations release old permissions");
+            acc.SetProfileAccess("pin",false);
+            Check(!pet.Transcript.Any(m=>m.Content.Contains("动态只见的内容")) &&
+                !pet.Context(sampleOwner,"这条讲了什么",true,acc.ReadingScope,new List<MemoryNode>(),out scoped).Any(m=>m["content"].Contains("动态只见的内容")),
+                "Removing one underlying grant hides private output from the notebook and the model");
+            var noRows = await send("我知乎主页的关注的话题有哪些");
+            Check(noRows.Content.Contains("这次") && noRows.Content.Contains("没有读到") && noRows.Sources==null,"An empty page reports its actual coverage");
+            var previous = new List<ChatEntry> {new ChatEntry { Role="user", Content=question },vote};
+            acc.SetAllProfileAccess(false);
+            owner="https://www.zhihu.com/people/a-different-browser-account";
+            acc.SetProfileAccess("votes",true);
+            await send(question);
+            Check(!pet.CanUseProfileEntry(vote,acc.ReadingScope) && !pet.Transcript.Any(m=>m.Content.Contains("样本2")) &&
+                ZhihuChatRequest.Parse(again,previous,true,acc.ReadingScope,acc.ProfileWebOwner)==null,
+                "Regranting a website section to another browser account cannot resurface the old account's samples");
+            await acc.ConnectAsync("second-profile-fixture",ct);
+            Check(!pet.Transcript.Any(m=>m.Content.Contains("本人回答样本")) && ZhihuChatRequest.Parse(again,previous,true,acc.ReadingScope)==null,
+                "Profile results and abbreviated follow-ups do not transfer across accounts");
+            Check(ZhihuOfficialClient.IsChatSourceUrl("https://www.zhihu.com/people/writer") &&
+                ZhihuOfficialClient.IsChatSourceUrl("https://www.zhihu.com/topic/123") &&
+                !ZhihuOfficialClient.IsChatSourceUrl("https://www.zhihu.com/settings/profile") &&
+                !ZhihuOfficialClient.IsChatSourceUrl("https://www.zhihu.com.evil.invalid/people/writer"),"Only verified Zhihu profile links become clickable");
+            acc.SetProfileAccess("votes",true);
+            var started = new TaskCompletionSource<bool>();
+            var completed = new TaskCompletionSource<ProfileWebPage>();
+            acc.ProfileWebRead = (d,k,c,a,w,s,t) => {started.SetResult(true); return completed.Task;};
+            var pending = send(question);
+            await started.Task;
+            int before = pet.History.Count;
+            acc.SetProfileAccess("votes",false);
+            completed.SetResult(new ProfileWebPage {Owner=owner,Items=new List<ZhihuPost>()});
+            try { await pending; throw new Exception("A revoked in-flight answer was accepted."); }
+            catch (OperationCanceledException) { }
+            Check(pet.History.Count==before,"No stale or partial pair persisted");
+            acc.StopFavoritesSync();
+        }
+
+        internal static int Main()
+        {
+            string directory=Path.Combine(Path.GetTempPath(),"ZhihuPet-profilechat-"+Guid.NewGuid().ToString("N"));
+            try {
+                Directory.CreateDirectory(directory);
+                Run(directory).GetAwaiter().GetResult();
+                Console.WriteLine("Profile chat passed: direct questions, follow-ups, web sign-in, real samples and scoped privacy.");
+                return 0;
+            } catch(Exception e) {Console.Error.WriteLine(e);return 1;}
+            finally {if(Directory.Exists(directory))Directory.Delete(directory,true);}
+        }
+    }
+}
