@@ -387,15 +387,16 @@ namespace ZhihuPet
             {
                 if (source == null || String.IsNullOrWhiteSpace(source.Title) || !ZhihuOfficialClient.IsChatSourceUrl(source.Url)) continue;
                 string url = source.Url, title = source.Title;
+                string kind = ZhihuOfficialClient.IsPostUrl(url) ? "原帖" : ZhihuProfileWeb.IsPerson(url) ? "用户主页" : "页面";
                 var link = Paper.Button("", delegate { OpenZhihuBrowser(url); });
-                var caption = Paper.Text("↗ " + title, 12, Paper.Blue);
+                var caption = Paper.Text("↗ " + (kind == "用户主页" ? "主页 · " : "") + title, 12, Paper.Blue);
                 caption.TextWrapping = TextWrapping.NoWrap;
                 caption.TextTrimming = TextTrimming.CharacterEllipsis;
                 link.Content = caption; link.MinHeight = 23;
                 link.HorizontalContentAlignment = HorizontalAlignment.Left;
                 link.Background = Brushes.Transparent; link.BorderThickness = new Thickness(0);
-                link.Padding = new Thickness(4, 2, 4, 2); link.ToolTip = "打开知乎原帖 · " + title;
-                AutomationProperties.SetName(link, "打开知乎原帖：" + title);
+                link.Padding = new Thickness(4, 2, 4, 2); link.ToolTip = "打开知乎" + kind + " · " + title;
+                AutomationProperties.SetName(link, "打开知乎" + kind + "：" + title);
                 panel.Children.Add(link);
             }
         }
@@ -432,37 +433,36 @@ namespace ZhihuPet
             if (retry == null) { drafts[senderId] = ""; draftCarets[senderId] = 0; draftImages.Remove(senderId); postDrafts.Remove(senderId); }
             RefreshStage();
             PetAction? expression = null;
-            bool delivered = false;
+            ChatEntry reply = null;
+            Exception failure = null;
             try
             {
-                var reply = await service.SendTurnAsync(text, cts.Token, sentAtUtc, image, post,
-                    post == null ? (int?)null : draft.AccountRevision, exposure, senderId);
-                delivered = true;
-                retryDrafts.Remove(draft);
-                if (!quitting && senderId == service.ActivePersona.Id && !reply.Silent)
-                {
-                    PresentReply(reply, senderId);
-                    expression = reply.Expression;
-                    var cb = ReplyReceived; if (cb != null) cb(reply.Content);
+                reply = await service.SendTurnAsync(text, cts.Token, sentAtUtc, image, post,
+                    post == null ? (int?)null : draft.AccountRevision, exposure, senderId).ConfigureAwait(false);
+            }
+            catch (Exception ex) { failure = ex; }
+            await Dispatcher.InvokeAsync(delegate {
+                try {
+                    if (failure != null) {
+                        if (!quitting && senderId == service.ActivePersona.Id)
+                            chatError = failure is OperationCanceledException ? "已取消发送。" : failure.Message;
+                        if (draftGeneration == DraftGeneration(senderId)) { RememberDraft(); RestoreFailedDraft(draft); }
+                        return;
+                    }
+                    retryDrafts.Remove(draft);
+                    if (!quitting && senderId == service.ActivePersona.Id && !reply.Silent) {
+                        PresentReply(reply, senderId);
+                        expression = reply.Expression;
+                        var cb = ReplyReceived; if (cb != null) cb(reply.Content);
+                    }
                 }
-            }
-            catch (OperationCanceledException)
-            {
-                if (!quitting && senderId == service.ActivePersona.Id) chatError = "已取消发送。";
-                if (!delivered && draftGeneration == DraftGeneration(senderId)) { RememberDraft(); RestoreFailedDraft(draft); }
-            }
-            catch (Exception ex)
-            {
-                if (!quitting && senderId == service.ActivePersona.Id) chatError = ex.Message;
-                if (!delivered && draftGeneration == DraftGeneration(senderId)) { RememberDraft(); RestoreFailedDraft(draft); }
-            }
-            finally
-            {
-                SetSending(null); pendingMessage = null; pendingImage = null; pendingPersona = ""; cts.Dispose();
-                if (!quitting && !DesktopPrefs.MuteChatExpressions && expression.HasValue && senderId == service.ActivePersona.Id && ReplyExpressionRequested != null)
-                    ReplyExpressionRequested(expression.Value);
-                if (!quitting && currentPage == "chat") RefreshStage();
-            }
+                finally {
+                    SetSending(null); pendingMessage = null; pendingImage = null; pendingPersona = ""; cts.Dispose();
+                    if (!quitting && !DesktopPrefs.MuteChatExpressions && expression.HasValue && senderId == service.ActivePersona.Id && ReplyExpressionRequested != null)
+                        ReplyExpressionRequested(expression.Value);
+                    if (!quitting && currentPage == "chat") RefreshStage();
+                }
+            });
         }
     }
 }

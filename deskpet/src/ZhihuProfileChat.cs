@@ -76,27 +76,34 @@ namespace ZhihuPet
             return Regex.Replace(input.Trim(), @"[\s？?，,。！!~～]", "").Replace("看的到","看得到");
         }
 
-        // Keep the subject intact and normalize access questions on either side of it:
-        // “能看看 [我的主页] 吗” and “[我点过的赞]，你这边能看见了没” share one subject.
-        private const string AccessVerb = @"(?:看不看得到|看得到|看不到|看不见|看见|看到|读不到|读到|查看|读取|打开|访问|浏览)";
-        private static readonly Regex AskAccessFirst = new Regex(
-            @"^(?:为什么|为啥|怎么就|怎么)?(?:你(?:这边|那边)?)?(?:现在|刚才|目前)?(?:还是|仍然|依然|就)?(?:还|已经)?(?:没法|无法|不能|能不能|可以|能)?" +
-            AccessVerb + @"(?=我|自己的?知乎主页|知乎)");
-        private static readonly Regex AskAccessLast = new Regex(
-            @"(?:呢|吗|嘛|么|吧|呀|啊)?(?:你(?:这边|那边)?)?(?:现在|目前|这次|都)?(?:还|已经)?(?:能不能|可不可以|可以|能)?" +
-            AccessVerb + @"(?:了没(?:有)?|了|没(?:有)?)?(?:吗|呢|么|嘛|吧|呀|啊)?$");
+        // Isolate the actual subject before classifying it. Conversational lead-ins, ability
+        // questions and final particles can vary independently on either side of the subject.
+        // Only consume an anchored sequence of known words; a quotation, denial or third party
+        // must not become permission to read the owner's data just because it contains “我的主页”.
+        private const string OpeningWord = @"(?:怎么样|结果呢|请问|麻烦|为什么|为啥|怎么就|怎么|那么|那|所以|现在|目前|这次|这回|嗯嗯|嗯|好的|好吧|好|请)";
+        private const string AccessModifier = @"(?:你(?:们|这边|那边)?|刚才|现在|目前|这次|这回|还是|仍然|依然|已经|还|终于|到底|就|都|可不可以|能不能|是不是|能否|可以|没法|无法|不能|能|直接|主动|重新|再|试着|帮我|给我)";
+        private const string AccessVerb = @"(?:看不看得到|看得到|看得见|看不到|看不见|看见|看到|看一下|看一眼|看看|查看|读取|读不到|读到|打开|访问|浏览|列出|看)";
+        private const string EndParticle = @"(?:了没(?:有)?|了)?(?:吗|呢|(?<!什)么|嘛|吧|呀|啊)?";
+        private static readonly Regex ProfileOpening = new Regex(@"^(?>" + OpeningWord + ")+");
+        private static readonly Regex AccessBeforeSubject = new Regex(@"^(?>" + AccessModifier + ")*" + AccessVerb + @"(?:一下)?");
+        private static readonly Regex AccessAfterSubject = new Regex(@"(?:呢|吗|嘛|么|吧|呀|啊)?(?>" + AccessModifier + ")*" +
+            AccessVerb + @"(?:了没(?:有)?|没(?:有)?|了)?(?:吗|呢|么|嘛|吧|呀|啊)?$");
+        private static readonly Regex FinalParticles = new Regex(EndParticle + "$");
 
         private static string ProfileSubject(string input, bool continuing)
         {
             if (String.IsNullOrWhiteSpace(input) || input.Length > 160) return null;
             string text = ProfileText(input);
             text = Regex.Replace(text, @"^(?:现在)?(?:还是|仍然)?看不到(?:了)?吗(?:那么|那)", "");
-            text = AskAccessFirst.Replace(text,"");
-            text = Regex.Replace(text, @"^(?:那么|那)?(?:你)?(?:能不能|可不可以|可以|能)?帮我看看?自己(?:的)?知乎主页", "我的知乎主页");
-            text = Regex.Replace(text, @"^(?:(?:那么|那|所以|现在|目前|请问|麻烦|请|你|可不可以|能不能|能否|可以|能|直接|帮我|给我|再|试着|主动|查看|看看|看一下|看一眼|看不看得到|看得到|看到|看见|读到|读取|浏览|列出|打开|看))+", "");
-            text = AskAccessFirst.Replace(text,"");
-            text = AskAccessLast.Replace(text,"");
-            text = Regex.Replace(text, @"了没(?:有)?$", "吗");
+            text = ProfileOpening.Replace(text, "");
+            var leadingAccess = AccessBeforeSubject.Match(text);
+            if (leadingAccess.Success) {
+                text = text.Substring(leadingAccess.Length);
+                if (leadingAccess.Value.Contains("帮我"))
+                    text = Regex.Replace(text, @"^自己(?:的)?知乎主页", "我的知乎主页");
+            }
+            text = AccessAfterSubject.Replace(text, "");
+            text = FinalParticles.Replace(text, "");
             if (Regex.IsMatch(text, @"^我(?:最近|之前|以前)?关注(?:了|过)?(?:谁|哪些(?:人|用户|作者))(?:呢|了|呀|啊)?$")) return "followees";
             bool owner = Regex.IsMatch(text, @"^我(?:的)?(?:在)?(?:知乎|(?:个人)?主页)") ||
                 Regex.IsMatch(text, @"^我(?:的)?主业(?:上|里|的)?(?:其他|其它|内容|栏目)") ||

@@ -44,18 +44,31 @@ namespace ZhihuPet
 
     internal static class AppEntry
     {
-        internal static bool RecallRunningVersion(string currentSignal, string sharedSignal)
+        internal static bool ChatRequested(string[] args)
+        {
+            return args != null && args.Length == 1 && String.Equals(args[0], "--chat", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool RecallRunningVersion(string currentSignal, string sharedSignal, bool openChat = false)
         {
             EventWaitHandle running;
-            bool sameVersion = EventWaitHandle.TryOpenExisting(currentSignal, out running);
+            bool sameVersion = EventWaitHandle.TryOpenExisting(openChat ? currentSignal + ".Chat" : currentSignal, out running);
             if (sameVersion || EventWaitHandle.TryOpenExisting(sharedSignal, out running))
                 using (running) running.Set();
             return sameVersion;
         }
 
-        [STAThread]
-        public static void Main()
+        private static RegisteredWaitHandle Listen(EventWaitHandle signal, Application app, Action activate)
         {
+            return ThreadPool.RegisterWaitForSingleObject(signal, delegate {
+                if (!app.Dispatcher.HasShutdownStarted) app.Dispatcher.BeginInvoke(activate);
+            }, null, Timeout.Infinite, false);
+        }
+
+        [STAThread]
+        public static void Main(string[] args)
+        {
+            bool openChat = ChatRequested(args);
             bool first;
             using (var mutex = new Mutex(true, @"Local\ZhihuDeskPet.2026", out first))
             {
@@ -63,7 +76,7 @@ namespace ZhihuPet
                 const string sharedSignal = @"Local\ZhihuDeskPet.Show";
                 if (!first)
                 {
-                    if (!RecallRunningVersion(signal, sharedSignal))
+                    if (!RecallRunningVersion(signal, sharedSignal, openChat))
                     {
                         MessageBox.Show("另一个版本正在运行。右击桌面上的人物，点「退出桌宠」，再打开 v" +
                             ReleaseInfo.Version + "。", "知乎娘 · 版本切换", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -71,11 +84,13 @@ namespace ZhihuPet
                     return;
                 }
                 // Earlier builds also signal the legacy name when the user starts them twice.
+                using (var chat = new EventWaitHandle(false, EventResetMode.AutoReset, signal + ".Chat"))
                 using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, signal))
                 using (var legacy = new EventWaitHandle(false, EventResetMode.AutoReset, sharedSignal))
                 {
                     RegisteredWaitHandle listener = null;
                     RegisteredWaitHandle legacyListener = null;
+                    RegisteredWaitHandle chatListener = null;
                     ZhihuAccountService zhihu = null;
                     CompanionService service = null;
                     try
@@ -94,16 +109,17 @@ namespace ZhihuPet
                         JournalFeedback.Install(panel.DesktopPrefs);
                         var pet = new PetWindow(panel, service.DataDirectory);
                         app.MainWindow = pet;
-                        WaitOrTimerCallback recall = delegate
-                        {
-                            if (!app.Dispatcher.HasShutdownStarted)
-                                app.Dispatcher.BeginInvoke(new Action(pet.Recall));
+                        Action showChat = delegate {
+                            if (!pet.IsVisible) pet.Recall();
+                            pet.OpenPage("history");
                         };
-                        listener = ThreadPool.RegisterWaitForSingleObject(wake, recall, null, Timeout.Infinite, false);
-                        legacyListener = ThreadPool.RegisterWaitForSingleObject(legacy, recall, null, Timeout.Infinite, false);
+                        listener = Listen(wake, app, pet.Recall);
+                        legacyListener = Listen(legacy, app, pet.Recall);
+                        chatListener = Listen(chat, app, showChat);
                         app.SessionEnding += delegate { pet.ExitApp(); };
                         app.Exit += delegate { pet.Cleanup(); };
                         pet.Show();
+                        if (openChat) showChat();
                         zhihu.StartFavoritesSync();
                         service.StartMemoryLearning();
                         app.Run();
@@ -119,6 +135,7 @@ namespace ZhihuPet
                         if (zhihu != null) zhihu.StopFavoritesSync();
                         if (listener != null) listener.Unregister(null);
                         if (legacyListener != null) legacyListener.Unregister(null);
+                        if (chatListener != null) chatListener.Unregister(null);
                         mutex.ReleaseMutex();
                     }
                 }

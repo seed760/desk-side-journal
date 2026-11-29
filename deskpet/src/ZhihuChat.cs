@@ -22,6 +22,7 @@ namespace ZhihuPet
         internal ZhihuChatAction Action;
         internal string Query;
         internal bool Refresh;
+        internal const string ChooseProfileSection = "?";
         private const string Folder = @"(?:我(?:的)?(?:在?知乎(?:上)?(?:的)?)?|知乎(?:上)?(?:的)?)?(?:公开)?收藏(?:夹)?";
         private const string Seek = @"(?:找找|找一下|查找|搜搜|搜索|搜一下|查查|找|搜|查)";
         private const string Read = @"(?:看不看得到|看得到|看见|看到|查看|看一下|看看|读取|读到|浏览|翻开|翻翻|翻看|访问|打开|看|读|翻)";
@@ -73,7 +74,35 @@ namespace ZhihuPet
             var recommendation = Regex.Match(text, @"^推荐(?:给我)?(?:一(?:篇|条|个|些)|几(?:篇|条|个)|个|篇|条)?(?:关于)?(?<q>.*?)(?:的)?(?:知乎(?:上)?(?:的)?)?(?:帖子|文章|回答|知乎原帖|知乎内容|知乎好文|原帖)(?:给我|吧|吗|看看)?$");
             if (recommendation.Success) return Create(ZhihuChatAction.Recommend, recommendation.Groups["q"].Value);
             recommendation = Regex.Match(text, @"^(?:推荐(?:一篇|一条|一些)?知乎(?:帖子|文章|回答)|知乎推荐)(?:\s*[：:]\s*|\s+)(?<q>.+)$");
-            return recommendation.Success ? Create(ZhihuChatAction.Recommend, recommendation.Groups["q"].Value) : null;
+            if (recommendation.Success) return Create(ZhihuChatAction.Recommend, recommendation.Groups["q"].Value);
+            return AsksAboutProfileAccess(input) ? Create(ZhihuChatAction.Profile, ChooseProfileSection) : null;
+        }
+
+        // A question can clearly be about access without saying which supported section to read.
+        // This fallback may only describe local permissions. It must never select data to fetch.
+        private static bool AsksAboutProfileAccess(string input)
+        {
+            if (String.IsNullOrWhiteSpace(input) || input.Length > 180) return false;
+            string text = ProfileText(input);
+            if (!Regex.IsMatch(text, @"我(?:的)?(?:知乎|(?:个人)?主页)|我在知乎(?:上)?的?(?:主页|账号|账户)|知乎(?:上)?我的")) return false;
+            if (Regex.IsMatch(text, @"[「」『』“”‘’""'：:]|不要|不想|不许|不希望|不用|别(?:人|看|读|查|去|再|打开|访问)|禁止|拒绝|不同意|" +
+                @"朋友|同事|同学|大家|路人|对方|其[他它]人|所有人|陌生人|(?<!其)他|她|翻译|转述|举例|设计|开发|写代码|假设|假如")) return false;
+            if (!Regex.IsMatch(text, @"^(?:我|你|知乎|能|可以|可否|请|麻烦|嗯|好|到底|所以|那|现在|如今|这|刚|还|想|确认|试|怎么|为什|为啥|结果)")) return false;
+            bool question = Regex.IsMatch(input.Trim(), @"[?？]$") ||
+                Regex.IsMatch(text, @"(?:吗|么|了没|可见不)$|能否|可否|能不能|可不可以|有没有|是不是|是否|为什么|为啥");
+            return question && Regex.IsMatch(text, @"你|能否|可否|可以|能|无法|没法|可见|可读|权限") &&
+                Regex.IsMatch(text, @"看(?:[不得]?到|[得不]?见|得了)|读(?:[不得]?到|得?出|不了)|" +
+                @"可见|可读|访问|查(?:看|到)|调(?:取|出)|获取|拿到|打(?:不?开|得开)|读取|权限");
+        }
+
+        internal static bool IsUnverifiedProfileAnswer(ChatEntry question, ChatEntry reply)
+        {
+            if (reply.ProfileRequestKey != null || reply.ProfilePermissions != null || reply.Sources != null && reply.Sources.Count > 0 ||
+                question.PictureId != null || question.DiscussionExcerpt != null || String.IsNullOrWhiteSpace(question.Content)) return false;
+            if (ProfileSubject(question.Content, false) != null || AsksAboutProfileAccess(question.Content)) return true;
+            string answer = reply.Content ?? "";
+            return ProfileRetry(question.Content) && Regex.IsMatch(answer, @"主页|知乎账号|赞同|收藏夹|关注列表") &&
+                Regex.IsMatch(answer, @"接口|入口|权限|授权|(?:看|读|查|访问)(?:到|得到|不到|不了)|没有(?:办法)?(?:看|读|查)");
         }
 
         private static bool IsZhihuConversation(List<ChatEntry> history, bool connected)
@@ -102,7 +131,28 @@ namespace ZhihuPet
         private async Task<ChatEntry> LookupZhihuAsync(ZhihuChatRequest request, StoredApi api, int revision, CancellationToken token)
         {
             if (request.Action == ZhihuChatAction.Profile)
+            {
+                if (request.Query == ZhihuChatRequest.ChooseProfileSection)
+                {
+                    string hint;
+                    if (!Zhihu.IsConnected || Zhihu.ReadingScope == null)
+                        hint = "这次还没有读取主页。可以在「设置 → 知乎」连接账号，再选允许查看的栏目。";
+                    else
+                    {
+                        var labels = ZhihuAccountService.ProfileSources.Where(s => Zhihu.ProfileAccess(s.Key)).Select(s => s.Label).ToList();
+                        hint = labels.Count == 0 ? "这次还没有读取主页。查看权限都关着，可以在「设置 → 知乎」打开想看的栏目。" :
+                            "这次还没有读取主页。你允许我看的栏目有" + String.Join("、",labels) + "。想先看哪栏？可以直接回「" + labels[0] + "」。";
+                    }
+                    CheckZhihuAccount(revision, token);
+                    var clarification = ZhihuAnswer(hint);
+                    clarification.ProfileRequestKey = request.Query;
+                    // Permission choices are current settings. Expired suggestions remain in the
+                    // journal and can be answered by the router, without becoming model evidence.
+                    clarification.ExcludeFromContext = true;
+                    return clarification;
+                }
                 return await LookupProfileAsync(request.Query, revision, token).ConfigureAwait(false);
+            }
             if (request.Action == ZhihuChatAction.Capabilities)
             {
                 if (!Zhihu.IsConnected)

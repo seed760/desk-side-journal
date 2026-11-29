@@ -79,24 +79,30 @@ namespace ZhihuPet
             try
             {
                 var json = await view.ExecuteScriptAsync(DiscussionScript);
-                if (closed || generation != atClick || view.CoreWebView2.Source != address) return;
-                if (DiscussionBinding != null && binding != DiscussionBinding())
-                { status.Text = "连接或人设已变更，请重新选择这篇帖子。"; return; }
                 var post = new JavaScriptSerializer().Deserialize<ZhihuPost>(json);
-                if (post == null || !IsDiscussionPost(post.Url) || ZhihuOfficialClient.PostKey(post.Url) != ZhihuOfficialClient.PostKey(address) ||
-                    String.IsNullOrWhiteSpace(post.Title) || String.IsNullOrWhiteSpace(post.Summary))
-                {
-                    status.Text = "还没读到这篇帖子的文字。可以展开正文，或打开具体回答再试。"; return;
-                }
-                await handler(post);
+                // A WebView2 script can complete outside WPF's synchronization context.
+                // Check the current page and stage the draft on the owning window's dispatcher.
+                await Dispatcher.InvokeAsync(async delegate {
+                    if (closed || generation != atClick || view.CoreWebView2.Source != address) return;
+                    if (DiscussionBinding != null && binding != DiscussionBinding())
+                    { status.Text = "连接或人设已变更，请重新选择这篇帖子。"; return; }
+                    if (post == null || !IsDiscussionPost(post.Url) || ZhihuOfficialClient.PostKey(post.Url) != ZhihuOfficialClient.PostKey(address) ||
+                        String.IsNullOrWhiteSpace(post.Title) || String.IsNullOrWhiteSpace(post.Summary))
+                    {
+                        status.Text = "还没读到这篇帖子的文字。可以展开正文，或打开具体回答再试。"; return;
+                    }
+                    await handler(post);
+                }).Task.Unwrap();
             }
             catch (Exception e)
             {
                 if (!(e is COMException || e is IOException || e is UnauthorizedAccessException ||
                     e is InvalidOperationException || e is ArgumentException || e is OperationCanceledException)) throw;
-                if (!closed && generation == atClick) status.Text = "这次没能开始共读，可以稍后再试。";
+                Dispatcher.Invoke(delegate {
+                    if (!closed && generation == atClick) status.Text = "这次没能开始共读，可以稍后再试。";
+                });
             }
-            finally { discussing = false; }
+            finally { Dispatcher.Invoke(delegate { discussing = false; }); }
         }
     }
 }

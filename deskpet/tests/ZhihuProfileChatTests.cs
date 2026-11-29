@@ -48,14 +48,21 @@ namespace ZhihuPet
             foreach (var example in new Dictionary<string,string> {
                 {"我在知乎点过的赞，你这边能看见了没","votes"}, {"那能帮我看看自己知乎主页都有什么吗",ZhihuChatRequest.Overview},
                 {"还是看不到我赞过的那些回答吗","votes"}, {"我的知乎动态，这次可以读到了吗","activities"},
-                {"你那边能看到我知乎的关注列表了没","followees"} })
+                {"你那边能看到我知乎的关注列表了没","followees"},
+                {"怎么样 现在能看到我的主页了吗",ZhihuChatRequest.Overview}, {"现在能看到我的主页了吗",ZhihuChatRequest.Overview},
+                {"我的个人主页，你那边已经能打开了没有？",ZhihuChatRequest.Overview},
+                {"目前我在知乎的提问有哪些？","question"},
+                {"嗯，那么这回你能不能读取我的知乎主页里的赞同了呀？","votes"},
+                {"怎么样，你这边现在可以看到我知乎主页的关注的话题了吗？","followedTopics"} })
             {
                 var route = ZhihuChatRequest.Parse(example.Key);
                 Check(route != null && route.Action == ZhihuChatAction.Profile && route.Query == example.Value,
                     "Natural prefix and suffix with the same owner and source: " + example.Key);
             }
             foreach (var example in new[] {"我在知乎点过的赞其实很少","我现在不想让你读我的知乎主页","她那边能看到我赞过的回答吗",
-                "帮朋友看看自己知乎主页都有什么吗","帮我看看他在知乎赞过什么","我不赞同你的这个判断"})
+                "帮朋友看看自己知乎主页都有什么吗","帮我看看他在知乎赞过什么","我不赞同你的这个判断",
+                "我的主页怎么样？","你觉得我的主页好看吗","朋友现在能看到我的主页了吗","解释“我的主页能打开吗”是什么意思",
+                "先别看我的主页","我想把我的主页改个名字","打开她的主页看看我的评论"})
                 Check(ZhihuChatRequest.Parse(example,history) == null, "A statement, a refusal or a third party cannot initiate a lookup: " + example);
         }
 
@@ -114,6 +121,12 @@ namespace ZhihuPet
             Check(vote.Content.Contains("样本2") && vote.Sources.Single().Url.EndsWith("/19") &&
                 vote.ProfilePermissions.Single()=="votes","Actual source/title/excerpt without an API model key");
             acc.SetAllProfileAccess(true);
+            const string reportedQuestion = "怎么样 现在能看到我的主页了吗";
+            var reported = await send(reportedQuestion);
+            var saved = pet.Transcript.Last();
+            Check(apiReads == 1 && reported.ProfileRequestKey == ZhihuChatRequest.Overview &&
+                saved.ProfileRequestKey == ZhihuChatRequest.Overview && saved.Sources.Single().Url.EndsWith("/99") &&
+                saved.Content.Contains("本人回答样本"), "The reported wording reaches the authorized endpoint on a cold cache and keeps the source in the chat");
             var list = await send(overview);
             Check(list.Content.Contains("本人回答样本") && ZhihuAccountService.ProfileSources.All(s=>list.Content.Contains(s.Label)) &&
                 apiReads==1 && votes==2, "Overview distinguishes the full grant list from a short, real read");

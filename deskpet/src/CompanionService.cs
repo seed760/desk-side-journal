@@ -517,6 +517,9 @@ namespace ZhihuPet
             {
                 if (history[i].ExcludeFromContext || history[i+1].ExcludeFromContext ||
                     !CanUseProfileEntry(history[i+1],scope) || HiddenReadingEvidence(persona,history[i+1])) continue;
+                // Earlier versions let the model guess at account access. Keep the journal as
+                // written, but do not use an unverified access answer as evidence in later chat.
+                if (ZhihuChatRequest.IsUnverifiedProfileAnswer(history[i], history[i+1])) continue;
                 if (history[i+1].ProfilePermissions != null &&
                     !ContinuesProfileDiscussion(input, inputTerms, history[i+1], i >= history.Count - 4)) continue;
                 string question = history[i].Content;

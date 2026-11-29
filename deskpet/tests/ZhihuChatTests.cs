@@ -57,6 +57,56 @@ namespace ZhihuPet
                 ZhihuChatRequest.Parse("知乎收藏夹里都有哪些文章？").Query == "", "Word order and category variations");
             Check(ZhihuChatRequest.Parse("我刚收藏了一篇新文章，你现在能看到了吗").Refresh &&
                 ZhihuChatRequest.Parse("麻烦帮我同步一下我的知乎收藏夹").Refresh, "New favorite or explicit refresh");
+            foreach (var text in new[] { "你知道别人能访问我的知乎账号资料吗", "我不想让你看到我的知乎主页资料，可以吗",
+                "我朋友问我知乎主页的资料是不是可见", "我在知乎看到的那个帖子是什么", "帮我解释“我的知乎账号可见吗”" })
+                Check(ZhihuChatRequest.Parse(text) == null, "Privacy, reported speech and post discussions stay ordinary: " + text);
+        }
+
+        static void ClarifyProfile(string directory)
+        {
+            const string ambiguous = "我的知乎账号里那些资料，你这边是不是都可见？";
+            var ct = CancellationToken.None;
+            int official = 0, web = 0;
+            var account = new ZhihuAccountService(directory,new ZhihuOfficialClient((uri,key,cancel) => {
+                official++;
+                return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
+            }));
+            account.ProfileWebRead = (dir,key,cursor,enabled,owner,sample,cancel) => {
+                Check(key == "votes","Only fetch the section named by the user");
+                web++;
+                return Task.FromResult(new ProfileWebPage { Owner = "https://www.zhihu.com/people/fixture",
+                    Items = new List<ZhihuPost> { new ZhihuPost { Title = "测试赞同", Url = "https://www.zhihu.com/question/50/answer/75" } } });
+            };
+            var pet = new CompanionService("伙伴",directory,account);
+            Func<string,ChatEntry> send = input => pet.SendTurnAsync(input,ct,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            Check(send(ambiguous).Content.Contains("连接账号") && official == 0 && web == 0,"Offline ambiguous access question stays local");
+            account.ConnectAsync(TestKey,ct).GetAwaiter().GetResult();
+            account.SetAllProfileAccess(false);
+            int baseline = official;
+            Check(send(ambiguous).Content.Contains("都关着"),"No enabled sections are described as open");
+            account.SetProfileAccess("votes",true);
+            var clarification = send(ambiguous);
+            Check(clarification.Sources == null && clarification.Content.Contains("「赞同」") && !clarification.Content.Contains("收藏") &&
+                send("现在呢").ProfileRequestKey == ZhihuChatRequest.ChooseProfileSection && official == baseline && web == 0,
+                "Clarification and a further nudge only inspect local permissions, with no model key or source reads");
+            var selected = send("赞同");
+            Check(web == 1 && official == baseline && selected.ProfileRequestKey == "votes" && selected.Sources.Single().Title == "测试赞同",
+                "A section-only answer after clarification actually reads that section");
+            var history = new StoredPersona { Id = "test", Turns = new List<ChatEntry>() };
+            history.Turns.Add(new ChatEntry {Role="user",Content=ambiguous});
+            history.Turns.Add(new ChatEntry {Role="assistant",Content="未经查询的旧答复"});
+            history.Turns.Add(new ChatEntry {Role="user",Content="现在呢"});
+            history.Turns.Add(new ChatEntry {Role="assistant",Content="旧猜测：我没有主页入口。"});
+            history.Turns.Add(new ChatEntry {Role="user",Content="这本书叫什么"});
+            history.Turns.Add(new ChatEntry {Role="assistant",Content="普通书名"});
+            history.Turns.Add(new ChatEntry {Role="user",Content="这次呢"});
+            history.Turns.Add(new ChatEntry {Role="assistant",Content="我赞同你的看法。"});
+            bool scoped;
+            var context = pet.Context(history,"那接着聊吧",true,account.ReadingScope,new List<MemoryNode>(),out scoped);
+            Check(!context.Any(m => m["content"].Contains("旧答复") || m["content"].Contains("旧猜测")) &&
+                context.Any(m => m["content"].Contains("普通书名")) && context.Any(m => m["content"].Contains("我赞同你的看法")) &&
+                history.Turns.Count == 8,
+                "Old unsupported access claims are omitted from model context without deleting journal entries or normal conversation");
         }
 
         // This fixture is intentionally limited to a single local Chat Completions request.
@@ -137,8 +187,16 @@ namespace ZhihuPet
 
         static void RetryProfileInJournal(string directory)
         {
-            var account = new ZhihuAccountService(directory,new ZhihuOfficialClient((uri,key,ct) =>
-                Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+            const string authorUrl = "https://www.zhihu.com/people/field-notes";
+            int followeesReads = 0;
+            var authorPage = new TaskCompletionSource<string>();
+            var account = new ZhihuAccountService(directory,new ZhihuOfficialClient((uri,key,ct) => {
+                if (uri.AbsolutePath.EndsWith("/followees")) {
+                    followeesReads++;
+                    return authorPage.Task;
+                }
+                return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
+            }));
             var service = new CompanionService("伙伴",directory,account);
             account.ConnectAsync(TestKey,CancellationToken.None).GetAwaiter().GetResult();
             account.SetAllProfileAccess(false);
@@ -174,6 +232,27 @@ namespace ZhihuPet
                 }, "Retrying the real legacy chat through the Send button shows the actual profile result and link");
                 Check(reads == 1 && service.History.Last().Sources.Single().Url.EndsWith("/52"),
                     "One profile read supplies the source that appears in the journal, without a model credential");
+
+                account.SetProfileAccess("followees",true);
+                const string overview = "怎么样 现在能看到我的主页了吗";
+                const string authorButton = "打开知乎用户主页：田野笔记";
+                ((TextBox)field.GetValue(panel)).Text = overview;
+                Buttons(panel).Single(b => Equals(b.Content,"发送")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(panel.WaitingForReply, "The journal waits for the authorized page to come back");
+                Task.Run(() => authorPage.SetResult(new JavaScriptSerializer().Serialize(new { Code = 0, Data = new {
+                    Items = new[] { new { Fullname = "田野笔记", Headline = "记录田间观察", Url = authorUrl } }
+                } }))).GetAwaiter().GetResult();
+                WaitFor(() => {
+                    panel.UpdateLayout();
+                    return !panel.WaitingForReply && Buttons(panel).Any(b => AutomationProperties.GetName(b) == authorButton);
+                }, "The actual screenshot question sent in the journal must show a user profile link from the official followees response");
+                var answer = service.History.Last();
+                Check(followeesReads == 1 && reads == 1 && answer.ProfileRequestKey == ZhihuChatRequest.Overview &&
+                    answer.ProfilePermissions.Contains("followees") && answer.Sources.Single().Url == authorUrl &&
+                    answer.Content.Contains("记录田间观察"),
+                    "A broad new question uses authorized profile data, even when previous chat was about upvotes");
+                var author = Buttons(panel).Single(b => AutomationProperties.GetName(b) == authorButton);
+                Check(((TextBlock)author.Content).Text.Contains("主页"), "The visible author link identifies a profile page");
             }
             finally { panel.ShutdownPanel(); SynchronizationContext.SetSynchronizationContext(prior); }
         }
@@ -473,6 +552,7 @@ namespace ZhihuPet
                 Check(pet.History.Count == savedCount, "Account switch during ranking discards stale result");
                 Replies(Path.Combine(data,"reply-flow"),server);
                 Together(Path.Combine(data,"together"),server,app);
+                ClarifyProfile(Path.Combine(data,"profile-clarify"));
                 RetryProfileInJournal(Path.Combine(data,"profile-retry"));
                 Console.WriteLine("Zhihu chat passed: search, rankings, source links, co-reading drafts and retries, reply visibility, natural closings and optional motions.");
             }

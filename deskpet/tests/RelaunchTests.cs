@@ -6,16 +6,26 @@ internal static class RelaunchTests
 {
     public static void Main()
     {
+        if (!AppEntry.ChatRequested(new[] { "--chat" }) || AppEntry.ChatRequested(new string[0]) ||
+            AppEntry.ChatRequested(new[] { "--chat", "请发送这句话" }) || AppEntry.ChatRequested(new[] { "--unknown" }))
+            throw new Exception("Only the page-opening argument activates the full chat.");
         string shared = @"Local\ZhihuDeskPet-test-" + Guid.NewGuid().ToString("N");
         string current = shared + ".current";
         using (var old = new EventWaitHandle(false, EventResetMode.AutoReset, shared))
         {
             if (AppEntry.RecallRunningVersion(current, shared) || !old.WaitOne(0))
                 throw new Exception("Starting a new version must bring back an older hidden pet before explaining the switch.");
+            if (AppEntry.RecallRunningVersion(current, shared, true) || !old.WaitOne(0))
+                throw new Exception("A chat launch with an older instance must recall that version and report the mismatch.");
             using (var same = new EventWaitHandle(false, EventResetMode.AutoReset, current))
-                if (!AppEntry.RecallRunningVersion(current, shared) || !same.WaitOne(0) || old.WaitOne(0))
+            using (var chat = new EventWaitHandle(false, EventResetMode.AutoReset, current + ".Chat"))
+            {
+                if (!AppEntry.RecallRunningVersion(current, shared) || !same.WaitOne(0) || old.WaitOne(0) || chat.WaitOne(0))
                     throw new Exception("A second launch of the same version must recall it only once.");
+                if (!AppEntry.RecallRunningVersion(current, shared, true) || !chat.WaitOne(0) || same.WaitOne(0) || old.WaitOne(0))
+                    throw new Exception("A chat launch must target only the current version's chat listener.");
+            }
         }
-        Console.WriteLine("Relaunch signals passed for a hidden older version and the current version.");
+        Console.WriteLine("Relaunch signals passed for normal launches, full chat and version switches.");
     }
 }
