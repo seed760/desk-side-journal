@@ -22,7 +22,8 @@ namespace ZhihuPet
     internal sealed class CharacterAffect
     {
         internal const int RestJoy = 52, RestEnergy = 50, RestCuriosity = 45, RestBoredom = 25, RestConcern = 12;
-        internal bool Enabled, CanClear;
+        internal bool Enabled, CanClear, HasActiveContribution;
+        internal DateTime? LatestContributionUtc;
         internal int Joy = RestJoy, Energy = RestEnergy, Curiosity = RestCuriosity, Boredom = RestBoredom, Concern = RestConcern;
         internal string First, Second, Status = "";
 
@@ -66,18 +67,18 @@ namespace ZhihuPet
                 First = f.First, Second = f.Second, Strength = f.Strength };
         }
 
-        private static IEnumerable<AffectEvent> Events(StoredPersona owner, DateTime now)
+        private static IEnumerable<AffectEvent> RecordedEvents(StoredPersona owner)
         {
             // 0.17 saves only the last verified reaction. Read it immediately after upgrade;
             // it is transferred into the ledger on the next change, preserving its original age.
             if (owner.AffectEvents == null) {
                 var f = owner.Feeling;
-                if (f != null && !String.IsNullOrWhiteSpace(f.Quote) && Active(f.AtUtc,now) && f.AtUtc > owner.FeelingClearedUtc.GetValueOrDefault())
+                if (f != null && !String.IsNullOrWhiteSpace(f.Quote) && f.AtUtc > owner.FeelingClearedUtc.GetValueOrDefault())
                     yield return FromFeeling(f);
                 yield break;
             }
             foreach (var e in owner.AffectEvents)
-                if (e != null && Active(e.AtUtc,now)) yield return e;
+                if (e != null) yield return e;
         }
 
         private static void Add(double[] totals, int[] shift, double weight)
@@ -99,17 +100,25 @@ namespace ZhihuPet
             if (!result.Enabled) return result;
             var totals = new double[5];
             AffectEvent gift = null;
-            foreach (var e in Events(owner,now)) {
+            foreach (var e in RecordedEvents(owner)) {
+                int[] shift;
+                if (e.AtUtc == default(DateTime) || e.AtUtc > now) continue;
+                if (e.Gift != null) {
+                    if (!Gifts.TryGetValue(e.Gift,out shift)) continue;
+                }
+                else if (e.First == null || !Reactions.TryGetValue(e.First,out shift)) continue;
+                if (!result.LatestContributionUtc.HasValue || result.LatestContributionUtc.Value < e.AtUtc)
+                    result.LatestContributionUtc = e.AtUtc;
+                if (!Active(e.AtUtc,now)) continue;
+                result.HasActiveContribution = true;
                 double age = (now-e.AtUtc).TotalMinutes;
                 // The early reaction is distinct; older influences continuously meet baseline at 4h.
                 double fade = Math.Exp(-age / 100) * (1 - age / Lifetime.TotalMinutes);
-                int[] shift;
                 if (e.Gift != null) {
-                    if (!Gifts.TryGetValue(e.Gift,out shift)) continue;
                     Add(totals,shift,fade);
                     if (gift == null || e.AtUtc > gift.AtUtc) gift = e;
                 }
-                else if (e.First != null && Reactions.TryGetValue(e.First,out shift)) {
+                else {
                     double weight = Weight(e.Strength)*fade;
                     Add(totals,shift,weight);
                     if (e.Second != null && e.Second != e.First && Reactions.TryGetValue(e.Second,out shift))
@@ -133,7 +142,7 @@ namespace ZhihuPet
                 string effect = gift.Gift == "novelty" ? "添了点新鲜感" : gift.Gift == "rest" ? "松快了一些" : "添了点好心情";
                 result.Status += (result.Status.Length == 0 ? "" : "\n") + "收到的小礼物" + effect + "。";
             }
-            result.CanClear = result.Status.Length > 0 || totals.Any(x => Math.Abs(x) >= .5);
+            result.CanClear = result.LatestContributionUtc.HasValue || result.Status.Length > 0;
             return result;
         }
 
@@ -142,7 +151,7 @@ namespace ZhihuPet
             if (owner.PauseEmotionalContinuity || !Active(entry.AtUtc,now) ||
                 entry.AtUtc <= owner.FeelingClearedUtc.GetValueOrDefault() ||
                 entry.AtUtc <= owner.AffectTrimmedThroughUtc.GetValueOrDefault()) return false;
-            var events = Events(owner,now).OrderBy(e => e.AtUtc).ToList();
+            var events = RecordedEvents(owner).Where(e => Active(e.AtUtc,now)).OrderBy(e => e.AtUtc).ToList();
             if (events.Any(e => entry.Id != null && e.Id == entry.Id ||
                 entry.MessageKey != null && e.MessageKey == entry.MessageKey)) return false;
             if (events.Count >= MaxEvents && entry.AtUtc <= events[events.Count-MaxEvents].AtUtc) return false;
@@ -172,7 +181,7 @@ namespace ZhihuPet
         internal static void Retract(StoredPersona owner, DateTime now)
         {
             var recent = owner.Feeling;
-            var events = Events(owner,now).ToList();
+            var events = RecordedEvents(owner).Where(e => Active(e.AtUtc,now)).ToList();
             var target = recent == null ? events.Where(e => e.Gift == null).OrderByDescending(e => e.AtUtc).FirstOrDefault() :
                 events.FirstOrDefault(e => e.Gift == null && e.AtUtc == recent.AtUtc);
             if (target != null) events.Remove(target);

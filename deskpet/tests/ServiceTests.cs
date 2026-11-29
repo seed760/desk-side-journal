@@ -50,6 +50,7 @@ internal static class ServiceTests
         private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
         public string Status = "200 OK";
         public string Body;
+        public Func<string,string> Respond;
         public Action BeforeReply;
         public string Url { get; private set; }
         public string LastRequest { get; private set; }
@@ -91,9 +92,10 @@ internal static class ServiceTests
                         if (count < 1) throw new EndOfStreamException();
                         pos += count;
                     }
-                    LastRequest = Encoding.UTF8.GetString(body);
+                    string request = Encoding.UTF8.GetString(body);
+                    LastRequest = request;
                     if (BeforeReply != null) BeforeReply();
-                    byte[] payload = Encoding.UTF8.GetBytes(Body);
+                    byte[] payload = Encoding.UTF8.GetBytes(Respond == null ? Body : Respond(request));
                     Write(stream, "HTTP/1.1 " + Status + "\r\nContent-Type: application/json; charset=utf-8\r\n" +
                         "Connection: close\r\nContent-Length: " + payload.Length + "\r\n\r\n");
                     stream.Write(payload, 0, payload.Length);
@@ -634,6 +636,106 @@ internal static class ServiceTests
         }
     }
 
+    private static void EverydayFeelingAfterReading(string dir)
+    {
+        const string oldPrivateAnswer = "旧阅读资料中才有的细节：薄荷糖系在围巾上。";
+        const string ordinary = "椅子还摆在这里，过来一起晒太阳吧。";
+        const string overlap = "薄荷糖分你一半，围巾也留给你。";
+        const string reply = "那我坐靠窗这边。";
+        var ct = CancellationToken.None;
+        var json = new JavaScriptSerializer();
+        var account = new ZhihuAccountService(dir,new ZhihuOfficialClient((u,k,t) => Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+        account.ConnectAsync("synthetic-reading-account",ct).GetAwaiter().GetResult();
+        var pet = new CompanionService("沉静的同桌",dir,account);
+        string path = Path.Combine(dir,"companion.json");
+        string id = pet.ActivePersona.Id;
+        Func<StoredPersona> read = () => CompanionService.ReadState(path).Character(id);
+        using (var api = new LocalApi()) {
+            pet.SaveProfile(null,"日常聊天",api.Url,"loopback","",true);
+            var state = CompanionService.ReadState(path);
+            state.LearningDay = DateTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+            state.LearningAttempts = 6;
+            var owner = state.Character(id);
+            owner.OpenTopic = new OpenConversation { Id="old-topic",Quote="之前约了回头讲",
+                FromUtc=DateTime.UtcNow.AddHours(1),UntilUtc=DateTime.UtcNow.AddDays(1) };
+            owner.Turns.Add(new ChatEntry {Role="user",Content="看看刚才的阅读记录。"});
+            owner.Turns.Add(new ChatEntry {Role="assistant",Content=oldPrivateAnswer,ReadingScope=account.ReadingScope});
+            File.WriteAllText(path,json.Serialize(state),Encoding.UTF8);
+            Func<string,string> response = s => json.Serialize(new {choices=new[]{new {message=new {content=s}}}});
+            api.Body = response(reply+"\n[[feeling:安心||一起晒太阳吧|轻]]");
+            Check(Send(api,pet,ordinary)==reply && !api.LastRequest.Contains(oldPrivateAnswer) &&
+                read().Turns.Last().ReadingScope == null && read().AffectEvents.Count == 1 &&
+                new CompanionService("沉静的同桌",dir,account).AffectFor(id,DateTime.UtcNow).Joy > CharacterAffect.RestJoy,
+                "ordinary invitation after a scoped chat updates a reopened old save even after the six learning calls are spent");
+
+            api.Body = response("那段还提到了围巾。");
+            foreach (var followup in new[]{"薄荷糖和围巾各是什么颜色的？","还记得那段是怎么叙述的吗？"}) {
+                Check(Send(api,pet,followup)=="那段还提到了围巾。" && !api.LastRequest.Contains("本轮原话的心情判读") &&
+                    read().AffectEvents.Count == 1, "a factual or referential question needs no independent affect inference");
+            }
+            var isolated = new List<string>();
+            var spoken = new List<string>();
+            bool malformed = false;
+            api.Respond = request => {
+                var payload = json.Deserialize<Dictionary<string,object>>(request);
+                var messages = ((System.Collections.IList)payload["messages"]).Cast<Dictionary<string,object>>().ToList();
+                if (((string)messages[0]["content"]).Contains("本轮原话的心情判读")) {
+                    lock (isolated) isolated.Add(request);
+                    if (malformed) return response("无有效回执");
+                    return WrapModel(new { feeling=new {first="感动",quote="薄荷糖分你一半",strength="轻"} });
+                }
+                lock (spoken) spoken.Add(request);
+                return response("我收下这一半了。");
+            };
+            Func<string,string> sendPair = s => {
+                var servers = new[] { api.AcceptOne(),api.AcceptOne() };
+                string answer = pet.SendAsync(s,ct).GetAwaiter().GetResult();
+                Check(Task.WaitAll(servers,5000),"both independent requests completed");
+                return answer;
+            };
+            Check(sendPair(overlap) == "我收下这一半了。" && spoken.Single().Contains(oldPrivateAnswer) &&
+                read().Turns.Last().ReadingScope == account.ReadingScope, "actual source-dependent reply stays account-bound");
+            var probe = json.Deserialize<Dictionary<string,object>>(isolated.Single());
+            var two = ((System.Collections.IList)probe["messages"]).Cast<Dictionary<string,object>>().ToArray();
+            Check(two.Length == 2 && ((string)two[0]["content"]).Contains("沉静的同桌") && (string)two[1]["content"] == overlap &&
+                !isolated[0].Contains(oldPrivateAnswer) && !isolated[0].Contains(ordinary) &&
+                read().AffectEvents.Count == 2 && read().Feeling.First == "感动" && read().Feeling.Quote == "薄荷糖分你一半",
+                "isolated judgment contains only persona and current words; scoped answer and prior questions cannot feed its saved affect");
+            malformed = true;
+            Check(sendPair("薄荷糖明天再分给你，今天先把围巾留给你。") == "我收下这一半了。" && read().AffectEvents.Count == 2,
+                "invalid optional metadata preserves the spoken reply and existing mood");
+            var beforeNeutral = read().AffectEvents.Count;
+            api.Respond = null;
+            api.Body = response("摆好了。\n[[feeling:none]]");
+            Check(Send(api,pet,"陶盆摆回窗台了。")=="摆好了。" && read().AffectEvents.Count==beforeNeutral,
+                "a neutral everyday update may receive no new reaction");
+            api.Body = response("嗯，那就放下。");
+            Send(api,pet,"你刚才理解反了，薄荷糖和围巾那件事别再提。");
+            Check(read().Turns.Last().ReadingScope != null && read().Feeling == null && read().AffectEvents.Count == beforeNeutral-1 &&
+                read().OpenTopic == null, "a direct correction in scoped context withdraws the isolated reaction and lets a topic go");
+            api.Body = response("我看到了。");
+            const string late = "阳台那朵花向西转了一点。";
+            Send(api,pet,late);
+            state = CompanionService.ReadState(path);
+            state.LearningAttempts = 0;
+            File.WriteAllText(path,json.Serialize(state),Encoding.UTF8);
+            api.Respond = request => {
+                var payload = json.Deserialize<Dictionary<string,object>>(request);
+                var messages = ((System.Collections.IList)payload["messages"]).Cast<Dictionary<string,object>>();
+                var input = json.Deserialize<Dictionary<string,object>>((string)messages.Last()["content"]);
+                var rows = ((System.Collections.IList)input["dialogue"]).Cast<Dictionary<string,object>>().ToList();
+                int turn = Convert.ToInt32(rows.Single(t => (string)t["user"] == late)["turn"]);
+                Check(rows.Any(t => (string)t["user"] == overlap),"the background batch contains account-bound material from another row");
+                return WrapModel(new {notes=new object[0],feeling=new {turn=turn,quote=late,first="好奇",strength="轻"}});
+            };
+            var worker = api.AcceptOne();
+            pet.LearnPendingMemoriesAsync(ct).GetAwaiter().GetResult();
+            Check(worker.Wait(5000) && read().Turns[read().Turns.Count-2].LearningReviewed && read().Feeling == null &&
+                read().AffectEvents.Count == beforeNeutral-1,
+                "background learning completes but cannot store an unscoped feeling from a mixed-source batch, even with an exact quote");
+        }
+    }
+
     private static void ModelLearning(string dir)
     {
         var pet = new CompanionService("不应发送给记忆提取器的人设", dir);
@@ -777,7 +879,7 @@ internal static class ServiceTests
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
+        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); EverydayFeelingAfterReading(Path.Combine(dir,"everyday")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

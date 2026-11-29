@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using ZhihuPet;
 
@@ -31,6 +33,7 @@ internal static class CharacterAffectTests
     public static void Main()
     {
         StructuredChat();
+        StructuredFallback();
         var neutral = CharacterAffect.At(new StoredPersona(),Start);
         Check(neutral.Enabled && !neutral.CanClear && neutral.Status.Length == 0 && neutral.First == null &&
             Levels(neutral).SequenceEqual(new[]{52,50,45,25,12}),"initial baseline");
@@ -93,12 +96,12 @@ internal static class CharacterAffectTests
             !CompanionService.CanOfferFeeling("我朋友终于拿到了第一张奖状。") &&
             !CompanionService.CanOfferFeeling("我想把你的无聊值调到零。") &&
             !CompanionService.CanOfferFeeling("请逐字引用我昨天的回答。"),"first-person, third-party, score commands and verbatim examples");
-        Check(CompanionService.WantsFreshAffect("我折了第一只纸船，居然漂到了桥那边！") &&
-            CompanionService.WantsFreshAffect("看山那颗扣子终于缝好了。") &&
-            CompanionService.WantsFreshAffect("我刚收到姐姐寄的照片，看着突然有点想哭。") &&
-            !CompanionService.WantsFreshAffect("嗯，我把那只小碗放在窗台上了。") &&
-            !CompanionService.WantsFreshAffect("后来我把那只杯子放回茶盘上了。你看到它会先想到什么？") &&
-            !CompanionService.WantsFreshAffect("我想看看你现在是什么心情？"),"new personal experience requests structured affect; small updates keep the previous mood");
+        Check(CompanionService.CanOfferFeeling("旁边的椅子给你留着。") && CompanionService.CanOfferFeeling("抱抱") &&
+            CompanionService.CanOfferFeeling("窗台晒得暖暖的，来这边坐一会儿？") &&
+            CompanionService.CanOfferFeeling("看山那颗扣子终于缝好了。") &&
+            !CompanionService.CanOfferFeeling("嗯。") && !CompanionService.CanOfferFeeling("你最近读了哪些帖子？") &&
+            !CompanionService.CanOfferFeeling("这篇回答里的做法靠谱吗？") &&
+            !CompanionService.CanOfferFeeling("我想看看你现在是什么心情？"),"everyday warmth can be evaluated without an ownership or emotion keyword; lookups and empty acknowledgments remain neutral");
         Console.WriteLine("Character affect passed: all reactions, intensity, mixed independent axes, decay, restart, corrections, gift idempotence and bounds.");
     }
 
@@ -115,6 +118,14 @@ internal static class CharacterAffectTests
         var validated = CompanionService.TakeStructuredFeeling(ref body,user);
         Check(body == spoken && validated != null && validated.First == "欣慰" && validated.Quote == "我印完了第一本画册" &&
             validated.Strength == "轻" && validated.TurnId == user.LearningId, "one envelope gives speech plus verified metadata");
+        foreach (string detail in new[]{"抱抱","抱抱。" }) {
+            string shortBody = json.Serialize(new {reply="嗯。",feeling=new {first="安心",quote=detail,strength="轻"}});
+            var small = CompanionService.TakeStructuredFeeling(ref shortBody,new ChatEntry { Content="抱抱。",SentAtUtc=Start });
+            Check(small != null && small.Quote == detail,"a short affectionate utterance may be cited in full");
+            shortBody = json.Serialize(new {reply="嗯。",feeling=new {first="安心",quote="抱抱",strength="轻"}});
+            Check(CompanionService.TakeStructuredFeeling(ref shortBody,new ChatEntry {Content="抱抱只是个词语",SentAtUtc=Start}) == null,
+                "a short substring cannot stand for a longer statement");
+        }
         foreach (object idea in new object[]{null, new {first="开心",quote="我已经出了一本旅行杂志"},new{first="开心",quote="我印完了第一本画册",strength="超高"}, "开心"}) {
             body = json.Serialize(new {reply="嗯，听着呢。",feeling=idea});
             Check(CompanionService.TakeStructuredFeeling(ref body,user) == null && body == "嗯，听着呢。","bad or empty metadata leaves ordinary speech");
@@ -128,10 +139,48 @@ internal static class CharacterAffectTests
             throw new Exception("metadata-only/malformed envelope must not be displayed as speech");
         }
         try { CompanionService.ReadAnswer("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"\"}}]}",true); }
-        catch (InvalidDataException e) {
+        catch (CompanionService.MissingChatTextException e) {
             Check(e.Message.Contains("没有返回可显示的正文") && e.Message.Contains("重新发送"),"helpful message for an empty provider reply");
             return;
         }
         throw new Exception("an empty successful provider response must not create a blank bubble");
+    }
+
+    private static void StructuredFallback()
+    {
+        var q = new ChatEntry {Content="给你留了半张车票",Role="user",SentAtUtc=Start,LearningId="fixture"};
+        foreach (var unusable in new[]{"", "{\"feeling\":null}", "{\"reply\":", "[[next]]"}) {
+            var calls = new List<bool>();
+            var speech = CompanionService.RequestSpokenReactionAsync(json => {
+                calls.Add(json);
+                if (json && unusable == "") throw new CompanionService.MissingChatTextException();
+                return Task.FromResult(json ? unusable : "那我收好了。\n[[feeling:感动||留了半张车票|轻]]");
+            },true,q,CancellationToken.None).GetAwaiter().GetResult();
+            Check(calls.SequenceEqual(new[]{true,false}) && speech.Text == "那我收好了。" && speech.Feeling.First == "感动",
+                "a single fallback recovers missing speech and preserves one grounded feeling");
+        }
+        foreach (Exception failure in new Exception[]{new TimeoutException(),new InvalidOperationException("401"),new OperationCanceledException(),
+            new InvalidDataException("invalid transport envelope")}) {
+            int calls = 0;
+            try { CompanionService.RequestSpokenReactionAsync(json => { calls++; throw failure; },true,q,CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (Exception e) { Check(e == failure && calls == 1,"auth, transport, timeouts and cancellation cannot retry"); continue; }
+            throw new Exception("expected request failure");
+        }
+        using (var stop = new CancellationTokenSource()) {
+            int calls = 0;
+            try { CompanionService.RequestSpokenReactionAsync(json => {
+                calls++; stop.Cancel(); throw new CompanionService.MissingChatTextException();
+            },true,q,stop.Token).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { Check(calls == 1,"cancellation prevents the fallback"); }
+            Check(calls == 1 && stop.IsCancellationRequested,"fallback test reached cancelled state");
+        }
+        foreach (string lastReply in new[] { "[[pet:think]]", "[[next]]", "[[feeling:none]]" }) {
+            int attempts = 0;
+            try { CompanionService.RequestSpokenReactionAsync(json => {
+                attempts++; return Task.FromResult(json ? "{\"reply\":null}" : lastReply);
+            },true,q,CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (InvalidDataException) { Check(attempts==2,"two failures exhaust fallback"); continue; }
+            throw new Exception("a fallback containing only internal markers cannot be shown as speech");
+        }
     }
 }

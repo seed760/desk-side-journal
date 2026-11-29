@@ -516,6 +516,23 @@ namespace ZhihuPet
                 string followUp = reply.GetAwaiter().GetResult();
                 Check(followUp.Contains("阅读方法 2") && followUp.Contains("收藏摘要2") && !followUp.Contains("收藏摘要4"),
                     "Follow-up can discuss displayed summaries without sending undisplayed favorites");
+                Check(!server.Pending() && !followUp.Contains("本轮原话的心情判读"),
+                    "ordinal question asks for the source once without launching another model request");
+                foreach (var prompt in new[]{"还有呢？","那然后呢","看看第十则。","第4条的作者写了什么？"}) {
+                    reply = Answer(server,"还可以接着看。");
+                    pet.SendAsync(prompt,none).GetAwaiter().GetResult();
+                    var wire = reply.GetAwaiter().GetResult();
+                    Check(pet.History.Last().ReadingScope == account.ReadingScope && !wire.Contains("本轮原话的心情判读") &&
+                        !wire.Contains("【此刻的反应】") && !server.Pending(), "source-only follow-up uses one spoken request: " + prompt);
+                }
+                foreach (var prompt in new[]{"第一次独自上台，灯照得眼睛都睁不开。","第二天给你捎了两颗杏子。"}) {
+                    Check(CompanionService.CanOfferFeeling(prompt),"an ordinal personal experience remains assessable");
+                    reply = Answer(server,"我想把这一句记下来。");
+                    pet.SendAsync(prompt,none).GetAwaiter().GetResult();
+                    var wire = reply.GetAwaiter().GetResult();
+                    Check(wire.Contains("【此刻的反应】") && pet.History.Last().ReadingScope == null && !server.Pending(),
+                        "an independent ordinal experience releases old source scope and reaches the usual mood pathway");
+                }
                 pet.ClearHistory();
                 reply = Answer(server, "咱们聊聊散步吧。");
                 pet.SendAsync("我们聊聊散步吧", none).GetAwaiter().GetResult();

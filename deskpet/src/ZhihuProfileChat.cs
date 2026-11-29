@@ -141,7 +141,8 @@ namespace ZhihuPet
         // ordinary reply would inherit its predecessor's permissions indefinitely.
         private static bool ContinuesProfileDiscussion(string input, HashSet<string> terms, ChatEntry answer, bool recent)
         {
-            if (recent && Regex.IsMatch(input, @"刚才|上面|其中|第[一二三两123]|这[几篇条个些]|那[几篇条个些]|(?:你|怎么看|你怎么)觉得|继续|详细|具体|总结|说说|讲讲|为什么|然后呢")) return true;
+            if (recent && (NumberedSourceQuestion.IsMatch(input) || EmptyFollowup.IsMatch(input) ||
+                Regex.IsMatch(input, @"刚才|上面|其中|这[几篇条个些]|那[几篇条个些]|(?:你|怎么看|你怎么)觉得|继续|接着(?:说|聊|讲)|详细|具体|总结|说说|讲讲|为什么|然后呢|还有呢"))) return true;
             return terms.Intersect(Terms(answer.Content), StringComparer.OrdinalIgnoreCase).Take(2).Count() == 2;
         }
 

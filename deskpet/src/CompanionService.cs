@@ -408,20 +408,34 @@ namespace ZhihuPet
                     if (allowExpression) context[0]["content"] += ReplyExpression.Instruction;
                     var usedIds = recalled.Select(n => n.Id).ToList();
                     if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
-                    bool nativeFeeling = SupportsStructuredFeeling(endpoint,api.Model);
+                    bool accountContext = usesScopedHistory || requestedProfilePermissions.Count != 0 || recalled.Any(n => n.Binding != null);
                     bool offerFeeling = !persona.PauseEmotionalContinuity && image == null && discussion == null &&
-                        !usesScopedHistory && requestedProfilePermissions.Count == 0 &&
-                        !recalled.Any(n => n.Binding != null) && (nativeFeeling ? WantsFreshAffect(userText) : CanOfferFeeling(userText));
-                    bool structuredFeeling = offerFeeling && nativeFeeling;
-                    if (offerFeeling) context[0]["content"] += structuredFeeling ? StructuredFeeling : InTurnFeeling;
-                    if (discussion != null || usesScopedHistory || requestedProfilePermissions.Count != 0 ||
-                        recalled.Any(n => n.Binding != null)) CheckZhihuAccount(accountRevision, cancellation);
-                    string reply = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey),
-                        context, cancellation, image: image, jsonReply: structuredFeeling).ConfigureAwait(false);
-                    if (offerFeeling)
-                    {
-                        question.LearningId = Guid.NewGuid().ToString("N");
-                        replyFeeling = structuredFeeling ? TakeStructuredFeeling(ref reply,question) : TakeReplyFeeling(ref reply,question);
+                        !readingScoped && CanOfferFeeling(userText) && (!accountContext || CanAssessIsolatedFeeling(userText));
+                    bool inChat = offerFeeling && !accountContext;
+                    if (discussion != null || accountContext) CheckZhihuAccount(accountRevision, cancellation);
+                    if (offerFeeling) question.LearningId = Guid.NewGuid().ToString("N");
+                    string key = UnprotectKey(api.ProtectedKey);
+                    string reply;
+                    if (inChat) {
+                        string system = context[0]["content"];
+                        var spoken = await RequestSpokenReactionAsync(json => {
+                            context[0]["content"] = system + (json ? StructuredFeeling : InTurnFeeling);
+                            return RequestReply(endpoint,api.Model,key,context,cancellation,jsonReply:json);
+                        },SupportsStructuredFeeling(endpoint,api.Model),question,cancellation).ConfigureAwait(false);
+                        reply = spoken.Text;
+                        replyFeeling = spoken.Feeling;
+                    }
+                    else {
+                        using (var auxiliary = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
+                            try {
+                                var spoken = RequestReply(endpoint,api.Model,key,context,cancellation,image:image);
+                                var isolated = offerFeeling
+                                    ? AssessCurrentWordsAsync(endpoint,api.Model,key,persona.Prompt,question,auxiliary.Token) : null;
+                                reply = await spoken.ConfigureAwait(false);
+                                if (isolated != null) replyFeeling = await isolated.ConfigureAwait(false);
+                            }
+                            finally { auxiliary.Cancel(); }
+                        }
                     }
                     answer = new ChatEntry { Role = "assistant",
                         ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
@@ -457,12 +471,11 @@ namespace ZhihuPet
                     }
                     else if (lookup == null && image == null && answer.ProfilePermissions == null) {
                         CaptureConversationMemory(owner, question);
-                        if (answer.ReadingScope == null) {
-                            OnUserExperience(owner, userText, question.SentAtUtc.Value);
-                            KeepFeeling(owner,replyFeeling,DateTime.UtcNow);
-                        }
                     }
                     else question.LearningReviewed = true;
+                    if (lookup == null && image == null && discussion == null)
+                        OnUserExperience(owner,userText,question.SentAtUtc.Value,answer.ReadingScope != null || answer.ProfilePermissions != null);
+                    KeepFeeling(owner,replyFeeling,DateTime.UtcNow);
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
                     return question;
@@ -525,7 +538,7 @@ namespace ZhihuPet
                 // Earlier versions let the model guess at account access. Keep the journal as
                 // written, but do not use an unverified access answer as evidence in later chat.
                 if (ZhihuChatRequest.IsUnverifiedProfileAnswer(history[i], history[i+1])) continue;
-                if (history[i+1].ProfilePermissions != null &&
+                if ((history[i+1].ReadingScope != null || history[i+1].ProfilePermissions != null) &&
                     !ContinuesProfileDiscussion(input, inputTerms, history[i+1], i >= history.Count - 4)) continue;
                 string question = history[i].Content;
                 if (!String.IsNullOrEmpty(history[i].DiscussionExcerpt))
@@ -683,6 +696,11 @@ namespace ZhihuPet
             public string content { get; set; }
         }
 
+        internal sealed class MissingChatTextException : IOException
+        {
+            internal MissingChatTextException() : base("模型收到了请求，这次没有返回可显示的正文。可以重新发送。") {}
+        }
+
         internal static string ReadAnswer(string text, bool jsonReply = false)
         {
             Reply parsed;
@@ -691,9 +709,12 @@ namespace ZhihuPet
             catch (InvalidOperationException) { parsed = null; }
             string answer = parsed == null || parsed.choices == null || parsed.choices.Length == 0 ||
                 parsed.choices[0] == null || parsed.choices[0].message == null ? null : parsed.choices[0].message.content;
-            if (String.IsNullOrWhiteSpace(answer))
-                throw new InvalidDataException(jsonReply ? "模型收到了请求，这次没有返回可显示的正文。可以重新发送。"
-                    : "服务没有返回有效的聊天文本，请确认接口兼容 Chat Completions。");
+            if (String.IsNullOrWhiteSpace(answer)) {
+                if (jsonReply && parsed != null && parsed.choices != null && parsed.choices.Length > 0 &&
+                    parsed.choices[0] != null && parsed.choices[0].message != null)
+                    throw new MissingChatTextException();
+                throw new InvalidDataException("服务没有返回有效的聊天文本，请确认接口兼容 Chat Completions。");
+            }
             if (answer.Length > 64000) throw new InvalidDataException("回复过长，请把问题拆小后重试。");
             return answer.Trim();
         }

@@ -377,7 +377,7 @@ namespace ZhihuPet
             int preferenceMatches = -1;
             bool asksInterest = Regex.IsMatch(input, @"兴趣|爱好|喜欢什么|我喜欢");
             bool asksLetter = Regex.IsMatch(input, @"来信|写给我|寄给我");
-            bool asksReading = Regex.IsMatch(input, @"读过|读了|看过|读到|阅读笔记");
+            bool asksReading = ReadingQuestion.AboutReadingNotes(input);
             bool asksMemory = Regex.IsMatch(input, @"还记得|记不记得|以前说过|上次|回忆|记得我");
             bool asksName = Regex.IsMatch(input, @"我是谁|我叫什么|我的(?:名字|昵称|小名)|怎么称呼我|叫我什么|怎么叫我");
             foreach (var note in owner.Memories.Where(n => VisibleMemory(n, binding, now, account)))

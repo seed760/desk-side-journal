@@ -616,6 +616,8 @@ namespace ZhihuPet
             catch (Exception ex) { throw new Exception("Reading experience chat failed for " + question + " / " + ex.Message, ex); }
             var request = new JavaScriptSerializer().Deserialize<WireRequest>(await intercepted);
             Check(request.messages.Last().Role == "user", "Expected a real user question");
+            Check(!server.Pending() && !request.messages[0].Content.Contains("本轮原话的心情判读"),
+                "A reading, recall or informational question launched an unrelated mood request: " + question);
             return request.messages.Last().Content;
         }
 
@@ -689,7 +691,9 @@ namespace ZhihuPet
                     string other = f.Companion.SavePersona(null,"另一个人","你喜欢绘画。"); f.Companion.SelectPersona(other);
                     Check(!(await ExperiencePayload(f.Companion,server,report)).Contains(marker), "One persona saw another persona's reading");
                     f.Companion.SelectPersona(who);
-                    Check(!(await ExperiencePayload(f.Companion,server,unrelated)).Contains(marker), "Unrelated title received the latest Zhihu entry");
+                    var filmQuestion = await ExperiencePayload(f.Companion,server,unrelated);
+                    Check(!filmQuestion.Contains(marker) && !filmQuestion.Contains(original) && !filmQuestion.Contains(thought),
+                        "Asking whether the companion has seen a named movie cannot select all Zhihu reading notes by category");
                     payload = await ExperiencePayload(f.Companion,server,"这就是你读过的那篇吗？",sibling);
                     Check(!payload.Contains(marker) && payload.Contains(siblingText) && !payload.Contains(thought),
                         "A different answer ID in the same question inherited the first answer's reflection");

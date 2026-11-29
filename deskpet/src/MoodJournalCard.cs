@@ -74,6 +74,9 @@ namespace ZhihuPet
 
         internal void Refresh()
         {
+            // Another running copy can update this portable store without raising this window's events.
+            // Recheck even while the visible card is still at its initial values.
+            if (IsVisible && IsLoaded) clock.Start(); else clock.Stop();
             CharacterAffect state;
             try { state = service.AffectFor(personaId, DateTime.UtcNow); }
             catch (Exception error) {
@@ -85,8 +88,12 @@ namespace ZhihuPet
             }
             enabled.IsEnabled = true;
             enabled.IsChecked = state.Enabled;
-            feeling.Text = !state.Enabled ? "心情延续已关闭" : String.IsNullOrEmpty(state.First) ?
-                (state.CanClear ? "此刻" : "平常") : state.First + (String.IsNullOrEmpty(state.Second) ? "" : " · " + state.Second);
+            if (!state.Enabled) feeling.Text = "心情延续已关闭";
+            else if (!String.IsNullOrEmpty(state.First))
+                feeling.Text = state.First + (String.IsNullOrEmpty(state.Second) ? "" : " · " + state.Second);
+            else if (state.HasActiveContribution) feeling.Text = "最近的心情还有余温";
+            else if (state.LatestContributionUtc.HasValue) feeling.Text = "平常 · 上次的心情已平复";
+            else feeling.Text = "平常 · 暂无已记录的心情";
             meters.Children.Clear();
             if (state.Enabled) {
                 AddMeter("愉快", state.Joy, "#81A78E");
@@ -97,9 +104,11 @@ namespace ZhihuPet
             }
             meters.Visibility = state.Enabled ? Visibility.Visible : Visibility.Collapsed;
             evidence.Text = state.Status ?? "";
+            if (state.LatestContributionUtc.HasValue)
+                evidence.Text += (evidence.Text.Length == 0 ? "" : "\n") + "最近一次变化  " +
+                    state.LatestContributionUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
             evidence.Visibility = state.Enabled && evidence.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             clear.Visibility = state.Enabled && state.CanClear ? Visibility.Visible : Visibility.Collapsed;
-            if (state.Enabled && state.CanClear && IsVisible && IsLoaded) clock.Start(); else clock.Stop();
         }
 
         private void AddMeter(string label, int value, string color)
