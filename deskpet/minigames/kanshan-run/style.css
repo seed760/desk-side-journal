@@ -148,3 +148,10 @@ kbd {
   .screen { aspect-ratio: 3.2; }
   .controls { padding: 4px 10px; min-height: 30px; }
 }
+
+.version {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 13px;
+  margin: 14px 4px 0; color: #50636a; font-size: 12px; line-height: 1.5;
+}
+.version span { white-space: nowrap; }
+.version code { font: 1em Consolas, monospace; }

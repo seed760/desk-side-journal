@@ -161,3 +161,17 @@ test("random courses can be cleared and their token trails collected from start 
         assert.ok(game.obstacles.length < 6 && game.tokens.length < 18);
     }
 });
+
+test("the offline page identifies the game version, desktop base and development branch", () => {
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const page = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+    const title = page.match(/<title>看山快跑 (v\d+\.\d+\.\d+)<\/title>/);
+    assert.ok(title, "show the game version in the browser tab");
+    const footer = page.match(/<footer\b[^>]*>([\s\S]*?)<\/footer>/);
+    assert.ok(footer, "render the provenance without requiring a running game or script");
+    const visible = footer[1].replace(/<[^>]*>/g, "");
+    assert.ok(visible.includes("看山快跑 " + title[1]));
+    assert.ok(visible.includes("基于桌宠 v0.19.0（be2a54d）"));
+    assert.ok(visible.includes("开发分支 codex/kanshan-run"));
+});
