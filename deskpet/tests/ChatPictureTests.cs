@@ -93,7 +93,7 @@ namespace ZhihuPet
                 owner.CompletedRounds = 1;
                 const string letterText = "刚翻到昨晚那页。那颗小星星，还在呢。";
                 owner.Letters = new List<ChatLetter> { new ChatLetter { Body = letterText, AfterRound = 1,
-                    Receipt = new QuietLetterSeed().Receipt(letterText), SentAtUtc = now.AddMinutes(25) } };
+                    Receipt = "moment:" + Guid.NewGuid().ToString("N"), SentAtUtc = now.AddMinutes(25) } };
                 File.WriteAllText(statePath,new JavaScriptSerializer().Serialize(state));
                 panel = new DeskPanel(service) { ShowActivated = false, ShowInTaskbar = false, Width=806, Height=596 };
                 panel.Show(); Layout(panel);

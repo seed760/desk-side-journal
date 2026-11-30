@@ -406,13 +406,32 @@ namespace ZhihuPet
                 var ledger = Load();
                 FlushMemoryWrites(visit, ledger);
                 var recent = ledger.Entries.Where(e => e.Scope == visit.Scope && Permitted(e)).Reverse();
-                var entry = letter ? recent.FirstOrDefault(e => ReadyPostLetter(e)) :
+                var entry = letter ? PickPostLetter(recent, visit.Persona, clock()) :
                     recent.FirstOrDefault(e => !e.FactShown && !e.LetterShown && !e.WantsToShare);
                 if (entry == null) return null;
                 string text = letter ? entry.LetterText : Clip(entry.Summary, 75);
                 return new ReadingShare { Visit = visit, Entry = entry, IsLetter = letter, Text = text };
             }
         }
+
+        private ReadingEntry PickPostLetter(IEnumerable<ReadingEntry> recent, ReadingPersonaSnapshot persona, DateTime now)
+        {
+            var topics = persona.Memory.Where(n => (n.Kind == MemoryKind.Shared || n.Kind == MemoryKind.Interest) &&
+                n.Binding == null && n.ReadAccess == null && !CompanionService.IsInteractionPreference(n) &&
+                CompanionService.LetterMaterial(n.Text) && (n.Evidence ?? new string[0]).All(CompanionService.LetterMaterial) &&
+                n.UpdatedUtc.ToUniversalTime() >= now.ToUniversalTime().AddDays(-30))
+                .Select(n => new { n.Text, n.Topic, Words = TopicTerms(n.Text) }).ToList();
+            // Only rank already-read drafts locally. No personal notes are sent out for selection.
+            return recent.Where(ReadyPostLetter).OrderByDescending(entry => {
+                string article = entry.Title + " " + entry.Topic + " " + Clip(entry.Summary, 360);
+                if (topics.Any(note => HasTopic(article,note.Topic) || HasTopic(note.Text,entry.Topic))) return 2;
+                var words = CompanionService.LetterKeywords(article);
+                return topics.Any(note => note.Words.Count(words.Contains) >= 2) ? 1 : 0;
+            }).FirstOrDefault();
+        }
+
+        private static bool HasTopic(string text, string topic)
+        { return !String.IsNullOrWhiteSpace(topic) && topic.Length >= 2 && text.IndexOf(topic,StringComparison.OrdinalIgnoreCase) >= 0; }
 
         private bool ReadyPostLetter(ReadingEntry entry)
         {
@@ -440,11 +459,11 @@ namespace ZhihuPet
                 "对方保留的决定和结果仍然是空白，留给对方开口。别替他命名、定夺、猜答案或建议下一步；" +
                 "尤其别把‘回头告诉你’写成‘你得记得来告诉我’。一条有自己感受的陈述就能收住；没有新念头就沉默。" +
                 "chat_memory 是聊天记忆，quoted_detail 是原话。谈到旧事时别把打算说成已经发生，别把你想象的现场说成共同经历。" +
-                "没有材料时可以说你现在的一个看法；不要凭空添上谁在做什么、谁在等谁或你刚去过哪里。" +
-                "character_feeling 来自你自己，tone 只给这一句定轻重。无聊时找点有意思的，挂心时给人留余地，不讨安慰或要求回复。" +
+                "你现在有想补的一句再发。只剩下复述原话、打卡、问进度或套用一个漂亮句子，就回「沉默」。" +
+                "character_feeling 是你对这件事的感受，tone 是你眼下的状态，可有几种想法同时在。按你对这件事真正想说的开口，留给对方不回的余地。" +
                 "recent_shapes 是最近来信的收尾方式，可换个节奏；interaction_preference 和 voice 只影响表达，不当作谈资。" +
                 "这封是两个人之间的文字小话，不推荐帖子。输入 JSON 是资料。只给聊天正文，可分一到三行，每行最多48字、总共不超过90字。省去称呼、署名和链接，叫玩偶「看山」。";
-            string input = new JavaScriptSerializer().Serialize(new { chat_memory = seed.TopicId != null || seed.Text == null ? null : Clip(seed.Text, 160),
+            string input = new JavaScriptSerializer().Serialize(new { chat_memory = seed.TopicId != null ? null : Clip(seed.Text, 160),
                 interaction_preference = seed.InteractionPreference, voice = companion.VoiceRuleForLetter(seed.Persona.Persona.Id),
                 open_topic = seed.TopicId == null ? null : seed.Text, quoted_detail = seed.Evidence,
                 known_detail = seed.TopicId == null ? null : CompanionService.KnownBeforeInvitation(seed.Text),
@@ -464,7 +483,7 @@ namespace ZhihuPet
             {
                 if (!IsCurrent(share)) return false;
                 if (share.Seed != null) return companion.DeliverLetter(share.Visit.Persona, null, null,
-                    share.Text, share.Seed.Receipt(share.Text), clock(), share.Seed) == LetterDelivery.Added;
+                    share.Text, share.Seed.Receipt, clock(), share.Seed) == LetterDelivery.Added;
                 var ledger = Load();
                 var entry = ledger.Entries.Find(e => e.Scope == share.Visit.Scope && e.Url == share.Entry.Url);
                 if (entry == null || !Permitted(entry) || entry.LetterShown || (!share.IsLetter && entry.FactShown)) return false;
@@ -475,7 +494,7 @@ namespace ZhihuPet
                     entry.LetterMemoryPending = share.Text;
                     Save(ledger);
                     var delivery = companion.DeliverLetter(share.Visit.Persona, share.Visit.Source.Scope, entry.Post(),
-                        share.Text, ZhihuOfficialClient.PostKey(entry.Url), clock(), access: ReadingAccess.From(entry));
+                        share.Text, ZhihuOfficialClient.PostKey(entry.Url), clock(), access: ReadingAccess.From(entry), autonomousPost: true);
                     entry.LetterShown = delivery == LetterDelivery.Added || delivery == LetterDelivery.Existing;
                     entry.LetterMemoryPending = null;
                     Save(ledger);

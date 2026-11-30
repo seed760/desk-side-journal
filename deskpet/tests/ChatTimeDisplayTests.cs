@@ -109,7 +109,7 @@ namespace ZhihuPet
                 AddRound(owner, "二问", "二答", first.AddMinutes(5));
                 const string body = "月亮出来了。";
                 owner.Letters = new List<ChatLetter> { new ChatLetter { Body = body, AfterRound = 3,
-                    Receipt = new QuietLetterSeed().Receipt(body), SentAtUtc = first.AddMinutes(22) } };
+                    Receipt = "moment:" + Guid.NewGuid().ToString("N"), SentAtUtc = first.AddMinutes(22) } };
                 File.WriteAllText(path, new JavaScriptSerializer().Serialize(state));
                 panel = new DeskPanel(service) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
                 panel.Show();

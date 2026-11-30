@@ -43,12 +43,12 @@ namespace ZhihuPet
             return value;
         }
 
-        // Only the user's own unquoted words choose a context. Web excerpts and memories are added later.
+        // Only offer a saved habit in a plausible scene. The chat model can leave it unused.
         private static readonly Regex Quotes = new Regex("「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|\"[^\"\r\n]*\"");
+        private static readonly Regex LiteralOutput = new Regex(@"原样|原封不动|逐字|(?:只|仅)(?:回|说|给|输出|列出|要答案)|一字不改|代码块|`{3}|~{3}|严格按|固定格式|JSON", RegexOptions.IgnoreCase);
         private static string SceneFor(string input, bool sharedPost)
         {
             string text = Quotes.Replace(input ?? "", "");
-            if (Regex.IsMatch(text, @"原样|原封不动|逐字|(?:只|仅)(?:回|说|给|输出|列出|要答案)|一字不改|代码块|`{3}|~{3}|严格按|固定格式|JSON", RegexOptions.IgnoreCase)) return null;
             if (Regex.IsMatch(text, "你(?:刚才)?(?:说反|理解反|听错|理解错|搞错|搞反|说错)|我(?:刚才)?(?:指的|说的)是|我不是那个意思|不是.{0,12}是我|刚才.{1,16}是我[，, ]+不是|你弄反")) return "correction";
             if (Regex.IsMatch(text, "不想复盘|先不复盘|晚安|不想再聊|今天不想聊|改天再聊|先说到这|先聊到这|想静一静")) return "closing";
             if (Regex.IsMatch(text, "怎么(?:做|弄|改|办|写|修|提交|准备|排查|解决|算|用)|(?:帮我|教我)(?:看|排|写|算|改|分析|做|整理|准备)|步骤|给.{0,3}(?:做法|建议)|先做什么|讲讲原理|(?:什么|哪些|列出|说说|给我)(?:证据|依据)")) return "help";
@@ -58,8 +58,17 @@ namespace ZhihuPet
             return null;
         }
 
-        internal static string ForChat(StoredPersona owner, string input, bool sharedPost)
-        { return Hint(owner, SceneFor(input, sharedPost)); }
+        internal static string ForChat(StoredPersona owner, string input, bool sharedPost, string lastOwnMessage)
+        {
+            if (owner.VoiceRules == null || owner.VoiceRules.Count == 0 || LiteralOutput.IsMatch(input)) return "";
+            string scene = SceneFor(input,sharedPost);
+            // A short follow-up can continue a request made one turn ago. Supply only
+            // the approved habit, never the rehearsal or private material as evidence.
+            if (scene == null && input.Length <= 24 && !String.IsNullOrEmpty(lastOwnMessage) &&
+                !Quotes.IsMatch(input) && !Quotes.IsMatch(lastOwnMessage) && !LiteralOutput.IsMatch(lastOwnMessage))
+                scene = SceneFor(lastOwnMessage,false);
+            return Hint(owner,scene);
+        }
 
         internal sealed class Suggestion
         {
@@ -84,8 +93,8 @@ namespace ZhihuPet
             {
                 var entry = turns[i]; var answer = turns[i+1];
                 string text = entry.Content ?? "";
-                if (text.Length > 140 || entry.ExcludeFromContext || answer.ExcludeFromContext ||
-                    entry.PictureId != null || entry.DiscussionExcerpt != null || answer.ReadingScope != null ||
+                if (text.Length > 140 || entry.ForwardedQuote || entry.ExcludeFromContext || answer.ExcludeFromContext ||
+                    entry.PictureId != null || entry.DiscussionExcerpt != null || answer.ReadingScope != null || answer.ProfilePermissions != null ||
                     (answer.Sources != null && answer.Sources.Count > 0)) continue;
                 string own = Quotes.Replace(text,"");
                 if (Regex.IsMatch(own, @"今天|这次|现在|暂时|这一次|今晚|这回|别人|作者|朋友说|同学说|比如|如果|假设|以后|今后|密码|密钥|验证码|https?://|[？?]")) continue;
@@ -99,9 +108,8 @@ namespace ZhihuPet
             WorkshopRule rule;
             if (sceneKey == null || owner.VoiceRules == null || !owner.VoiceRules.TryGetValue(sceneKey, out rule) ||
                 rule == null || !rule.Enabled || String.IsNullOrWhiteSpace(rule.Guidance)) return "";
-            return "\n【本场景已确认的表达习惯】只在适合这句话时借用这条说话习惯，以用户本次的要求为先。" +
-                "样句只用来体会节奏，其中人物和经历是虚构试演材料。\n" +
-                new JavaScriptSerializer().Serialize(new { scene = Scene(sceneKey).Label, source = rule.Origin, style = rule.Guidance, sample = rule.Sample });
+            return "\n【本场景已确认的表达习惯】前后文仍属于这个场景、也合对方这句话的意思时，才可以用这条习惯。换了话题或换了要求就放下。\n" +
+                new JavaScriptSerializer().Serialize(new { scene = Scene(sceneKey).Label, style = rule.Guidance });
         }
 
         internal sealed class Option

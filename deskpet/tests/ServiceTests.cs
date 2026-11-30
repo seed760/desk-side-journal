@@ -538,15 +538,17 @@ internal static class ServiceTests
             Check(later != null && later.Id == topic.Id && later.FromUtc > topic.FromUtc && !later.Asked &&
                 later.Quote == topic.Quote && later.NewPlan.Contains("后天"), "reschedule preserves the invitation and moves its earliest time");
             var early = pet.ReserveQuietLetter(topic.FromUtc);
-            Check(early != null && early.TopicId == null, "old date cannot prompt an early follow-up");
+            Check(early == null || early.TopicId == null, "old date cannot prompt an early follow-up");
             DateTime due = later.FromUtc.AddMinutes(1);
             var missed = pet.ReserveQuietLetter(due);
             var delivered = pet.ReserveQuietLetter(due.AddMinutes(12));
             Check(missed.TopicId == topic.Id && !read().OpenTopic.Asked && delivered.TopicId == topic.Id && !pet.IsQuietLetterCurrent(missed),
                 "silent and superseded attempts do not consume a topic");
             const string note = "答辩那段，想说的时候我在。";
-            Check(pet.DeliverLetter(delivered.Persona,null,null,note,delivered.Receipt(note),due.AddMinutes(12),delivered) == LetterDelivery.Added &&
-                read().OpenTopic.Asked && pet.ReserveQuietLetter(due.AddMinutes(24)).TopicId == null, "only an actual delivery consumes the one follow-up");
+            Check(pet.DeliverLetter(delivered.Persona,null,null,note,delivered.Receipt,due.AddMinutes(12),delivered) == LetterDelivery.Added &&
+                read().OpenTopic.Asked, "only an actual delivery consumes the one follow-up");
+            var afterDelivery = pet.ReserveQuietLetter(due.AddMinutes(24));
+            Check(afterDelivery == null || afterDelivery.TopicId == null,"A delivered invitation cannot be used twice");
             Send(api,pet,"电脑弄好了。");
             Check(read().OpenTopic != null, "finishing an unrelated task cannot close the agreed topic");
             Send(api,pet,"答辩过了。");
@@ -756,6 +758,43 @@ internal static class ServiceTests
         }
     }
 
+    private static void ForwardedQuoteDoesNotBelongToUser(string dir)
+    {
+        var ct = CancellationToken.None;
+        var json = new JavaScriptSerializer();
+        var account = new ZhihuAccountService(dir,new ZhihuOfficialClient((u,k,t) => Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+        account.ConnectAsync("synthetic-quoted-turn",ct).GetAwaiter().GetResult();
+        var pet = new CompanionService("我是知乎娘。",dir,account);
+        string id = pet.ActivePersona.Id;
+        string path = Path.Combine(dir,"companion.json");
+        using (var api = new LocalApi()) {
+            pet.SaveProfile(null,"转述测试",api.Url,"loopback","",true);
+            var state = CompanionService.ReadState(path);
+            var owner = state.Character(id);
+            state.LearningDay = DateTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+            state.LearningAttempts = 6;
+            owner.Turns.Add(new ChatEntry { Role="user",Content="下一条就是他发的那句。",LearningReviewed=true });
+            owner.Turns.Add(new ChatEntry { Role="assistant",Content="旧账号资料里有一盏瓷灯。",ReadingScope=account.ReadingScope });
+            File.WriteAllText(path,json.Serialize(state),Encoding.UTF8);
+            const string quote = "我喜欢拼纸船。明天答辩完再来跟你聊。";
+            const string answer = "这句是他在约你明天聊答辩。";
+            api.Body = json.Serialize(new {choices=new[] {new {message=new {content=answer}}}});
+            Check(Send(api,pet,quote) == answer && api.LastRequest.Contains(ConversationVoice.ForwardedQuoteHint.Trim()) &&
+                !api.LastRequest.Contains("本轮原话的心情判读") && !api.LastRequest.Contains("【此刻的反应】") &&
+                !api.LastRequest.Contains("瓷灯"), "Only a spoken request runs for an authorized forwarded quote; no isolated attribution is guessed.");
+            state = CompanionService.ReadState(path);
+            owner = state.Character(id);
+            var question = owner.Turns[owner.Turns.Count-2];
+            Check(question.Content == quote && question.ForwardedQuote && question.LearningReviewed && question.LearningId == null &&
+                owner.Turns.Last().MoodReview == "skipped" && owner.Feeling == null && owner.OpenTopic == null &&
+                !owner.Memories.Any(n => n.Text.Contains("纸船")), "A forwarded first-person statement remains intact and cannot become an interest, invitation or feeling.");
+            state.LearningAttempts = 0;
+            File.WriteAllText(path,json.Serialize(state),Encoding.UTF8);
+            Check(pet.LearnPendingMemoriesAsync(ct).GetAwaiter().GetResult() == 0,
+                "The forwarded words cannot later be harvested as this user's memory by background learning.");
+        }
+    }
+
     // A star recalled for every turn is sufficient to keep every answer account-bound.
     // An empty/irrelevant past conversation would miss the regression in existing saves.
     private static void EverydayFeelingWithRecall(string dir)
@@ -961,7 +1000,7 @@ internal static class ServiceTests
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); EverydayFeelingAfterReading(Path.Combine(dir,"everyday")); EverydayFeelingWithRecall(Path.Combine(dir,"recalled-mood")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
+        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); EverydayFeelingAfterReading(Path.Combine(dir,"everyday")); EverydayFeelingWithRecall(Path.Combine(dir,"recalled-mood")); ForwardedQuoteDoesNotBelongToUser(Path.Combine(dir,"forwarded-quote")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

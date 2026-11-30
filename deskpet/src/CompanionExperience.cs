@@ -17,6 +17,7 @@ namespace ZhihuPet
         public string TurnId { get; set; }
         public string MessageKey { get; set; }
         public string Strength { get; set; }
+        public bool FeelsCloser { get; set; }
     }
 
     internal sealed class OpenConversation
@@ -76,7 +77,9 @@ namespace ZhihuPet
             if (f != null && f.AtUtc > p.FeelingClearedUtc.GetValueOrDefault() && !String.IsNullOrWhiteSpace(f.Quote) &&
                 Feelings.Contains(f.First) && Fresh(f.AtUtc,now,TimeSpan.FromHours(2))) {
                 var feelings = String.Join("、",new[] {f.First,f.Second}.Where(Feelings.Contains));
-                lines.Add((Fresh(f.AtUtc,now,TimeSpan.FromMinutes(25)) ? "此刻" : "渐渐平复") + " · " + feelings + "　「"+f.Quote+"」");
+                bool recent = Fresh(f.AtUtc,now,TimeSpan.FromMinutes(25));
+                string closeness = recent && f.FeelsCloser ? "，这会儿想跟你亲近一点" : "";
+                lines.Add((recent ? "此刻" : "渐渐平复") + " · " + feelings + closeness + "　「"+f.Quote+"」");
             }
             if (p.OpenTopic != null && p.OpenTopic.UntilUtc > now)
                 lines.Add((p.OpenTopic.Asked ? "已经问候过" : "约好回头聊") + "　「" + p.OpenTopic.Quote + "」" +
@@ -131,7 +134,7 @@ namespace ZhihuPet
         private static readonly Regex AttributedSpeech = new Regex(@"[“”「」『』""]|(?:作者|原文|帖子|同事|朋友|有人|他|她)(?:在.{0,10})?(?:写道?|说|觉得)|假如|假设|举例|开玩笑|打个比方|台词|引用|转述");
         private static readonly Regex PrivateDetails = new Regex(@"https?://|密码|密钥|验证码|身份证|api.?key|sk-[\w-]+|[\w.+-]+@[\w.-]+|\d{8,}|[<>]",RegexOptions.IgnoreCase);
         private static readonly Regex DropTopic = new Regex(@"别(?:再)?(?:问|提|催)|不用(?:再)?(?:问|提|惦记|跟进)|不想(?:再)?(?:聊|说|提|复盘)|先不复盘|这事.{0,3}(?:算了|过去了)");
-        private static readonly Regex FinishedTopic = new Regex(@"已经(?:解决|取消|结束)|已经.{0,8}(?:完了|搞定了)|取消了|弄好了|搞定了|拿到结果了|评委问的是|(?:答辩|面试|汇报|考试)(?:结束了|过了|完了|通过了)|我(?:过了|通过了)");
+        private static readonly Regex FinishedTopic = new Regex(@"已经(?:解决|取消|结束)|已经.{0,8}(?:完了|搞定了)|取消了|弄好了|搞定了|拿到结果了|评委问的是|(?:答辩|面试|汇报|考试)(?:结束了|过了|完了|通过了|没(?:有)?(?:通过|过))|我(?:过了|通过了)");
         private static readonly Regex CorrectFeeling = new Regex(@"(?:你|刚才).{0,5}(?:误会|听错|理解错|理解反)|刚才.{0,6}(?:引用|转述|在开玩笑)|不是我.{0,6}(?:说的|经历)|我没(?:有)?(?:说|这个意思)|不用.{0,3}担心|别担心|别多想");
         private static readonly Regex ContinueLater = new Regex(@"(?:[再回]来|回头|晚点|稍后|到时候|之后|结束后|完了?|改天|下次).{0,12}(?:告诉你|找你(?:聊|说)|接着聊|再聊|再说给你|[跟和]你(?:细细|慢慢|接着|好好)?(?:聊|讲|说))|(?:回头|晚点|明天|下次|之后).{0,8}(?:再细说|继续聊)");
         private static readonly Regex ConcreteRequest = new Regex(@"帮我.{0,5}(?:写|算|查|改|列|分析|翻译|整理)|怎么(?:算|提交|写|修|做|办)|截止|几点|逐[字行]|只(?:给|回答|输出)|原[样文]|照抄|照录|一字不改|原封不动|(?:写|给|改|检查|审查|输出)代码|步骤|提醒我|Markdown|JSON|`{3}",RegexOptions.IgnoreCase);
@@ -153,29 +156,30 @@ namespace ZhihuPet
             @"(?:这|那|上)(?:一)?(?:段|几句|部分|句话).{0,20}(?:叙述|提到|写了|说了什么|内容|原话|是谁写|出自)|" +
             @"(?:各|分别)?是什么(?:颜色|型号|尺寸|价格|年代|版本|编号)|(?:哪个|哪位)(?:作者|答主)写的|" +
             @"你(?:以前|之前)?(?:看过|读过|听过).{1,30}(?:吗|没有)[？?。！!\s]*$");
-        private const string EverydayReaction = "平常聊天也可能碰到角色的兴趣：一句脑洞、一个新发现，或认真来听她自己的意见，都可以带来轻微好奇、被逗乐或别的感受。" +
-            "判读这句话带来的新变化：只报物品摆放、存放位置或操作已完成，没有说特别之处，维持平常。" +
-            "喜欢某种东西不等于每听见它的名字都会兴奋。不要补想礼物、告别或对方的用意。没有触动，或必须猜前文才说得通，就留空。";
+        private const string EverydayReaction = "对方说出的心情属于对方。回想这件事落到你自己身上有什么感觉，也可以只想听、没有变化。" +
+            "同一件事确实牵动两个方向，两种都可以留下。寻常的脑洞也可能让你好奇。只更新物品位置，又没说特别之处就维持平常。" +
+            "前文能把玩笑或反话说清时就照那层意思理解。要靠猜才能知道是谁的经历、对方的用意或话里有没有刺，就留空。";
+        private const string ClosenessRule = "只在本轮原话说的是对方和你之间的一次直接互动、而你确实因此想跟对方亲近一点时才标记亲近。开心、怜惜或对第三方的感动本身都不足以标记。";
         private const string QuoteRule = "quote 逐字抄本轮用户连续的一段具体细节（4到96字）；整句只有两三个字时可以完整照录这句。";
 
         // One optional machine-readable line rides on the normal chat response. The question,
         // display text and source of the feeling are kept separate in the local transaction.
-        private const string ReactionGuidance = "\n【此刻的反应】正文依照人设和本轮给出的口气。回执记你听到这句话时自己的反应，不需要在正文报出标签。" +
-            "对方只在分享时不诊断成因、不布置补救步骤。" + EverydayReaction;
+        private const string ReactionGuidance = "\n【此刻的反应】先听对方这一句想跟你做什么，按你的人设回这句话。你自己的心情合适时自然带出来。" +
+            "回执单独给程序看。对方只在分享时不诊断成因、不布置补救步骤。" + EverydayReaction;
         internal const string InTurnFeeling = ReactionGuidance +
             "\n【程序回执，不显示在气泡】上面的人设管你说出口的正文。正文写完后，最后一行必须另给程序一种回执：" +
             "有可延续的真实反应，写 [[feeling:主要感受|次要感受|用户原话|程度]]；平常应答、转述、依据薄或根本没有特别感受，写 [[feeling:none]]。" +
-            "主要感受与可留空的次要感受从" + FeelingNames + "选，指你自己的反应。程度只填轻、明显、强之一。" +
-            QuoteRule + "不添引号、改字或概括。只示范格式：若用户说「我终于修好了那架纸风车」，可写 [[feeling:欣慰||修好了那架纸风车|轻]]。" +
-            "纸风车是格式例子，不属于本轮。动作标记若有，放在回执上一行。";
+            "主要感受与可留空的次要感受从" + FeelingNames + "选，指你自己的反应。程度只填轻、明显、强之一。" + ClosenessRule +
+            "符合时可在程度后追加 |亲近，放在结束的 ]] 之前。其他时候只写原来四项。" +
+            QuoteRule + "不添引号、改字或概括。动作标记若有，放在回执上一行。";
 
         internal const string StructuredFeeling = ReactionGuidance +
             "\n本次是桌宠的 JSON 接口，消息里只有 reply 的内容会给对方看到。返回单个 JSON 对象，包含 reply 和 feeling。" +
             "reply 用字符串写人设会说的原话，正常分泡和动作记号可放在这个字符串里。" +
             "同一件事里确实动了心，feeling 填对象。first 是你自己的主要反应，second 是第二种反应或空字符串；" +
             "从" + FeelingNames + "里选。" + QuoteRule + "不加引号、不换叙述者。" +
-            "strength 为轻、明显、强之一。办事、只是在更新物品位置或没有可核对的触动，feeling 填 null。" +
-            "对象形如 {\"reply\":\"……\",\"feeling\":{\"first\":\"好奇\",\"second\":\"\",\"quote\":\"此处换成这次真实原话\",\"strength\":\"轻\"}}。";
+            "strength 为轻、明显、强之一。" + ClosenessRule + "符合时 feeling 里可带布尔值 close:true，其他时候省略 close。" +
+            "办事、只是在更新物品位置或没有可核对的触动，feeling 填 null。";
 
         internal static bool SupportsStructuredFeeling(Uri endpoint, string model)
         {
@@ -267,7 +271,9 @@ namespace ZhihuPet
             var note = field as Dictionary<string,object>;
             if (note == null) return FeelingReceipt.Unconfirmed;
             Func<string,string> get = key => { object value; return note.TryGetValue(key,out value) && value is string ? ((string)value).Trim() : null; };
-            return new FeelingReceipt(GroundFeeling(question,get("first"),get("second"),get("quote"),get("strength")));
+            object close;
+            bool feelsCloser = note.TryGetValue("close",out close) && close is bool && (bool)close;
+            return new FeelingReceipt(GroundFeeling(question,get("first"),get("second"),get("quote"),get("strength"),feelsCloser));
         }
 
         internal static bool CanOfferFeeling(string input)
@@ -289,7 +295,9 @@ namespace ZhihuPet
             string persona, ChatEntry question, CancellationToken cancellation)
         {
             const string instruction = "\n【本轮原话的心情判读】返回 JSON，不写聊天正文。只依据以下人设和用户当下说的一句话判断角色本人的反应。" +
-                EverydayReaction + "有触动时返回 {\"feeling\":{\"first\":\"主要感受\",\"second\":\"次要感受或空字符串\",\"quote\":\"用户原话\",\"strength\":\"轻、明显、强三选一\"}}。" +
+                EverydayReaction + "这里没有前文。连说话对象都拿不准时，返回 {\"feeling\":null}。" +
+                "有触动时返回 {\"feeling\":{\"first\":\"主要感受\",\"second\":\"次要感受或空字符串\",\"quote\":\"用户原话\",\"strength\":\"轻、明显、强三选一\"}}。" +
+                ClosenessRule + "符合时可以在 feeling 里另给 close:true。" +
                 "感受从" + FeelingNames + "中选。" + QuoteRule + "仅报告事物位置时直接返回 {\"feeling\":null}；意外的变化、亲手做的尝试、有意思的想象都可以按人设反应。";
             using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
                 budget.CancelAfter(TimeSpan.FromSeconds(12));
@@ -322,11 +330,12 @@ namespace ZhihuPet
             if (String.Equals(value.Trim(),"none]]",StringComparison.OrdinalIgnoreCase)) return FeelingReceipt.Settled;
             if (!value.EndsWith("]]",StringComparison.Ordinal)) return FeelingReceipt.Unconfirmed;
             var fields = value.Substring(0,value.Length-2).Split('|');
-            if (fields.Length != 3 && fields.Length != 4) return FeelingReceipt.Unconfirmed;
-            return new FeelingReceipt(GroundFeeling(question,fields[0].Trim(),fields[1].Trim(),fields[2].Trim(),fields.Length == 4 ? fields[3].Trim() : null));
+            if (fields.Length < 3 || fields.Length > 5) return FeelingReceipt.Unconfirmed;
+            return new FeelingReceipt(GroundFeeling(question,fields[0].Trim(),fields[1].Trim(),fields[2].Trim(),
+                fields.Length >= 4 ? fields[3].Trim() : null,fields.Length == 5 && fields[4].Trim() == "亲近"));
         }
 
-        private static CharacterFeeling GroundFeeling(ChatEntry question, string first, string second, string quote, string strength)
+        private static CharacterFeeling GroundFeeling(ChatEntry question, string first, string second, string quote, string strength, bool feelsCloser = false)
         {
             if (!question.SentAtUtc.HasValue || !Feelings.Contains(first) || String.IsNullOrWhiteSpace(quote) ||
                 (quote.Length < 4 && (quote.Length < 2 || (quote != question.Content.Trim() &&
@@ -334,7 +343,8 @@ namespace ZhihuPet
                 quote.Length > 96 || quote.Any(Char.IsControl) || !question.Content.Contains(quote) ||
                 strength != null && strength != "轻" && strength != "明显" && strength != "强") return null;
             return new CharacterFeeling { Quote = quote, First = first, Second = second != first && Feelings.Contains(second) ? second : null,
-                AtUtc = question.SentAtUtc.Value.ToUniversalTime(), TurnId = question.LearningId, Strength = strength, MessageKey = LearningTopicKey(question.Content) };
+                FeelsCloser = feelsCloser, AtUtc = question.SentAtUtc.Value.ToUniversalTime(), TurnId = question.LearningId,
+                Strength = strength, MessageKey = LearningTopicKey(question.Content) };
         }
 
         private static void KeepFeeling(StoredPersona owner, CharacterFeeling suggestion, DateTime now)
@@ -367,13 +377,12 @@ namespace ZhihuPet
             if (thread != null && utc >= thread.UntilUtc) p.OpenTopic = thread = null;
             if (input.Length > 300 || AttributedSpeech.IsMatch(input) || PrivateDetails.IsMatch(input)) return;
             if (thread != null && DropTopic.IsMatch(input)) { p.OpenTopic = null; return; }
-            if (withdrawalsOnly) return;
             bool sameTopic = thread != null && Terms(thread.Quote).Overlaps(Terms(input));
-            if (thread != null && FinishedTopic.IsMatch(input) && (sameTopic ||
-                thread.Asked && Regex.IsMatch(input, @"^(?:嗯[，, ]*)?(?:我(?:过了|通过了)|拿到结果了)[。！!～]*$"))) {
+            if (thread != null && FinishedInvitation(p,input,sameTopic,withdrawalsOnly)) {
                 p.OpenTopic = null;
                 return;
             }
+            if (withdrawalsOnly) return;
             bool rescheduled = sameTopic && Regex.IsMatch(input, @"改到|改期|推迟到|延期到|挪到|提前到");
             if ((!ContinueLater.IsMatch(input) && !rescheduled) || DropTopic.IsMatch(input) ||
                 Regex.IsMatch(input,@"提醒我|不要|不会|不用|不想|不打算|别再|[?？]")) return;
@@ -433,8 +442,10 @@ namespace ZhihuPet
         internal static string FeelingContext(StoredPersona owner, string input, DateTime now, bool forLetter = false)
         {
             var f = owner.Feeling;
-            if (owner.PauseEmotionalContinuity || f == null || !Feelings.Contains(f.First) || String.IsNullOrWhiteSpace(f.Quote) ||
+            if (owner.PauseEmotionalContinuity || f == null || f.AtUtc <= owner.FeelingClearedUtc.GetValueOrDefault() ||
+                !Feelings.Contains(f.First) || String.IsNullOrWhiteSpace(f.Quote) ||
                 !Fresh(f.AtUtc,now,TimeSpan.FromHours(2)) || CorrectFeeling.IsMatch(input) || ConcreteRequest.IsMatch(input)) return null;
+            if (!forLetter && (PracticalSpeech.IsMatch(input) || ConversationalPause.IsMatch(input) || DirectDistress.IsMatch(input))) return null;
             bool related = Terms(FeelingGlue.Replace(input," ")).Overlaps(Terms(FeelingGlue.Replace(f.Quote," "))) ||
                 (!forLetter && MoodQuestion.IsMatch(input));
             bool recent = Fresh(f.AtUtc,now,TimeSpan.FromMinutes(25));
@@ -451,7 +462,7 @@ namespace ZhihuPet
                     最后一手=p.LastGame.LastMove, 连线=p.LastGame.Line, 用户执子="叉", 知乎娘执子="圈",
                     终局时间=p.LastGame.AtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") })+"。只依据实际棋盘谈这局。";
             var feeling = FeelingContext(p,input,now);
-            if (feeling != null) return "【短时心情】"+feeling+"。这是你的感受。接着聊它，先说你自己留意到、喜欢或担心的那一点。除非主人亲口讲过，否则他为什么这么做、心里怎么想、接下来会怎样都仍是未知。";
+            if (feeling != null) return "【短时心情】"+feeling+"。这是你当时的反应。这句用得上就自然接下去。对方换了意思、需要具体帮助或只想让你听，就照他现在的意思回。他没讲过的感受和后续进展都还不知道。";
             if (!p.PauseEmotionalContinuity && MoodQuestion.IsMatch(input))
                 return "此刻没有留存中的特别心情，按人设如实回应当下，不杜撰以前发生的事。";
             if (!p.PauseEmotionalContinuity && p.OpenTopic != null && p.OpenTopic.UntilUtc > now && !ConcreteRequest.IsMatch(input) &&

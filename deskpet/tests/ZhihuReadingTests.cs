@@ -93,6 +93,36 @@ namespace ZhihuPet
 
         private static void Check(bool passed, string reason) { if (!passed) throw new Exception(reason); }
 
+        private static async Task VisibleUnansweredLetters(string dir)
+        {
+            var f = new Fixture(dir,false);
+            await f.Account.ConnectAsync("letter-pacing-first-account",CancellationToken.None);
+            var start = new DateTime(2026,11,30,23,52,0,DateTimeKind.Utc);
+            var persona = f.Companion.GetReadingPersona();
+            var fromFavorites = new ReadingAccess { Sources = new[]{"favorites"} };
+            for (int i = 0; i < 2; i++) {
+                var post = new ZhihuPost { Url="https://zhuanlan.zhihu.com/p/"+(5061+i), Title="折纸" };
+                Check(f.Companion.DeliverLetter(persona,f.Account.ReadingScope,post,"我喜欢那道折痕。",
+                    ZhihuOfficialClient.PostKey(post.Url),start.AddMinutes(11*i),access:fromFavorites) == LetterDelivery.Added,
+                    "two visible letters were delivered across midnight at month end");
+            }
+            DateTime later = start.AddMinutes(23);
+            var neutral = TimeSpan.FromMinutes(27.5);
+            Func<bool> slowed = () => f.Companion.NextLetterInterval(later,.5) > neutral &&
+                f.Companion.ChooseLetterOpening(later,.2) == LetterOpening.Quiet;
+            Func<bool> normal = () => f.Companion.NextLetterInterval(later,.5) == neutral &&
+                f.Companion.ChooseLetterOpening(later,.2) == LetterOpening.Either;
+            Check(f.Companion.CountUnreadLetters(false) == 2 && slowed(),"a visible pair with no new chat slows down new offers");
+            f.Companion.CountUnreadLetters(true);
+            Check(slowed(),"opening the journal clears its badge without pretending the user replied");
+            f.Account.SetProfileAccess("favorites",false);
+            Check(f.Companion.Transcript.Count == 0 && normal(),"revoked letters do not slow the next visible one");
+            f.Account.SetProfileAccess("favorites",true);
+            Check(f.Companion.Transcript.Count == 2 && slowed(),"only currently visible letters take part when access is restored");
+            await f.Account.ConnectAsync("letter-pacing-second-account",CancellationToken.None);
+            Check(f.Companion.Transcript.Count == 0 && normal(),"switching accounts cannot inherit another account's unanswered letters");
+        }
+
         private static async Task TopicsReadingAndLetters(string dir)
         {
             var f = new Fixture(dir);
@@ -160,6 +190,37 @@ namespace ZhihuPet
                 Check(recovered.Remembered && !recovered.ReadingMemoryPending && recovered.LetterShown && recovered.LetterMemoryPending == null &&
                     restoredCompanion.GetMemoryNodes(main).Count(n => n.Url == recovered.Url) == 2,
                     "Recovery acknowledges an already-delivered letter and reading exactly once");
+            }
+        }
+
+        private static async Task PersonalReasonToShare(string dir)
+        {
+            var f = new Fixture(dir);
+            f.Now = DateTime.UtcNow.AddMinutes(15);
+            var token = CancellationToken.None;
+            f.Search = q => Task.FromResult(Rows(q,q == "游戏" ? 100 : 200));
+            await f.Account.ConnectAsync("sharing-fixture",token);
+            await f.Account.SyncFavoritesNowAsync(token);
+            await f.Companion.SendAsync("记住：我喜欢拆解游戏里的关卡设计",token);
+            using (var reader = f.Reader()) {
+                reader.SetEnabled(true);
+                var related = await reader.ReadAsync(token);
+                var newest = await reader.ReadAsync(token);
+                var share = reader.PrepareShare(true);
+                Check(related.Entry.WantsToShare && newest.Entry.WantsToShare && newest.Entry.Url != related.Entry.Url &&
+                    share.Entry.Url == related.Entry.Url && f.ReflectionRequests == 2,
+                    "A real shared interest can put a related reading ahead of a newer draft without another paid call.");
+                // The user asked for space while this draft was waiting to appear.
+                string path = Path.Combine(dir,"companion.json");
+                var json = new JavaScriptSerializer();
+                var state = json.Deserialize<CompanionState>(File.ReadAllText(path));
+                var owner = state.Character(state.PersonaId);
+                owner.Turns.Add(new ChatEntry {Role="user",Content="今天先别打扰我。",SentAtUtc=f.Now.AddMinutes(-3)});
+                owner.Turns.Add(new ChatEntry {Role="assistant",Content="好。",SentAtUtc=f.Now.AddMinutes(-3)});
+                owner.CompletedRounds++;
+                File.WriteAllText(path,json.Serialize(state));
+                Check(!reader.MarkShown(share) && !reader.Recent().Any(e => e.LetterShown) &&
+                    !f.Companion.Transcript.Any(t => t.Role == "letter"),"A pending article respects a later request for quiet at delivery.");
             }
         }
 
@@ -615,7 +676,8 @@ namespace ZhihuPet
             try { await pet.SendTurnAsync(question, CancellationToken.None, DateTime.UtcNow, null, discussion); }
             catch (Exception ex) { throw new Exception("Reading experience chat failed for " + question + " / " + ex.Message, ex); }
             var request = new JavaScriptSerializer().Deserialize<WireRequest>(await intercepted);
-            Check(request.messages.Last().Role == "user", "Expected a real user question");
+            Check(request.messages.Last().Role == "user" && request.messages.Last().Content.EndsWith(question,StringComparison.Ordinal),
+                "Put the actual question last, after the separately attributed reading material");
             Check(!server.Pending() && !request.messages[0].Content.Contains("本轮原话的心情判读"),
                 "A reading, recall or informational question launched an unrelated mood request: " + question);
             return request.messages.Last().Content;
@@ -660,6 +722,14 @@ namespace ZhihuPet
                     Check(read.Entry.Remembered && send != null && reader.MarkShown(send) &&
                         f.Companion.GetMemoryNodes(who).Count(n => n.Url == first.Url) == 2 && f.Companion.CountUnreadLetters(false) == 1,
                         "Both derived stars and the incoming letter should be visible before revocation");
+                    string statePath = Path.Combine(dir,"companion.json");
+                    var pending = CompanionService.ReadState(statePath);
+                    CompanionService.OnUserExperience(pending.Character(who),"面试结束后再来跟你说结果。",DateTime.UtcNow);
+                    File.WriteAllText(statePath,new JavaScriptSerializer().Serialize(pending));
+                    Check(CompanionService.ReadState(statePath).Character(who).OpenTopic != null,"Seed the owner's earlier open invitation.");
+                    await ExperiencePayload(f.Companion,server,"我的面试已经结束了。再帮我算一下一小时是多少分钟。");
+                    Check(f.Companion.History.Last().ReadingScope != null && CompanionService.ReadState(statePath).Character(who).OpenTopic == null,
+                        "The normal chat following a private reading letter can close the user's explicitly named, completed invitation.");
                     string payload = await ExperiencePayload(f.Companion,server,report);
                     int start = payload.IndexOf(marker,StringComparison.Ordinal) + marker.Length;
                     Check(start >= marker.Length,"A successful reading should reach ordinary chat");
@@ -804,7 +874,9 @@ namespace ZhihuPet
             string root = Path.Combine(Path.GetTempPath(), "Zhihu-reading-" + Guid.NewGuid().ToString("N"));
             try
             {
+                VisibleUnansweredLetters(Path.Combine(root, "unanswered-visibility")).GetAwaiter().GetResult();
                 TopicsReadingAndLetters(Path.Combine(root, "topics")).GetAwaiter().GetResult();
+                PersonalReasonToShare(Path.Combine(root, "share-reason")).GetAwaiter().GetResult();
                 MixedActivityAccess(Path.Combine(root,"mixed-access")).GetAwaiter().GetResult();
                 ReadingExperienceInConversation(Path.Combine(root,"chat-experience")).GetAwaiter().GetResult();
                 UnreadableReadingJournal(Path.Combine(root,"unreadable-journal")).GetAwaiter().GetResult();

@@ -36,11 +36,14 @@ namespace ZhihuPet
             });
             var initial = pet.NextLetterInterval(now,.5);
             Check(initial < TimeSpan.FromMinutes(27.5), "A bright recent reaction brings the same draw closer.");
+            Change(dir,p => p.Turns[0].ForwardedQuote=true);
+            Check(pet.ReserveQuietLetter(now) == null,"Forwarded words cannot be reused as the owner's personal letter material.");
+            Change(dir,p => p.Turns[0].ForwardedQuote=false);
             var moment = pet.ReserveQuietLetter(now);
             Check(moment.WitnessId == turnId && moment.Evidence == detail && moment.VoiceTexture.Length > 0 &&
                 moment.Text == detail && moment.Feeling.Contains("惊喜"), "A real personal remark can prompt a letter before a star exists.");
             const string reply = "我倒喜欢印章刚揭开那一下。海鸥好像是那时才飞起来的。";
-            Check(pet.DeliverLetter(moment.Persona,null,null,reply,moment.Receipt(reply),now,moment) == LetterDelivery.Added,
+            Check(pet.DeliverLetter(moment.Persona,null,null,reply,moment.Receipt,now,moment) == LetterDelivery.Added,
                 "A real observed moment delivers one note.");
             var later = now.AddMinutes(12);
             var reopened = new CompanionService("不要覆盖人设",dir);
@@ -53,15 +56,18 @@ namespace ZhihuPet
                     Source="主人聊天原话 · 聊天里的经历", Evidence=new[] { detail }, UpdatedUtc=now });
                 p.Turns[0].MemoryIds = new System.Collections.Generic.List<string> { id };
             });
+            Check(reopened.ReserveQuietLetter(later) == null, "A retired moment and current feelings alone cannot start another letter.");
+            Change(dir,p => p.Memories.Add(new MemoryNode { Id=Guid.NewGuid().ToString("N"), Kind=MemoryKind.Interest,
+                Text="我喜欢薄荷巧克力", Source="主人在聊天中提起", UpdatedUtc=later }));
             var second = reopened.ReserveQuietLetter(later);
-            Check(second.WitnessId == null && second.NodeId == null && second.Evidence == null && second.Feeling == null &&
+            Check(second.NodeId != null && second.Text == "我喜欢薄荷巧克力" && second.Feeling == null &&
                 second.RecentNotes == "留了一句话" && !second.RecentNotes.Contains("海鸥"),
-                "The same detail stays retired after becoming a star; prior letters only supply their shape.");
-            Check(reopened.DeliverLetter(second.Persona,null,null,reply + "嗯。",second.Receipt(reply + "嗯。"),later,second) ==
-                LetterDelivery.Withheld, "A near-identical new aside cannot restate a previous delivery.");
+                "A new topic keeps the old observation out and only uses the prior letter's shape.");
+            Check(reopened.DeliverLetter(second.Persona,null,null,reply + "嗯。",second.Receipt,later,second) ==
+                LetterDelivery.Withheld, "A new reason cannot restate the previous delivery.");
             const string next = "薄荷和巧克力，我会选那个有点凉的。";
-            Check(reopened.DeliverLetter(second.Persona,null,null,next,second.Receipt(next),later,second) == LetterDelivery.Added,
-                "An independent thought remains possible.");
+            Check(reopened.DeliverLetter(second.Persona,null,null,next,second.Receipt,later,second) == LetterDelivery.Added,
+                "A different source supports a personal thought.");
             now = later.AddMinutes(11);
             Check(reopened.ChooseLetterOpening(now,.2) == LetterOpening.Quiet &&
                 reopened.ChooseLetterOpening(now,.95) == LetterOpening.Either, "Two unanswered notes allow an opportunity to pass locally.");
@@ -74,16 +80,19 @@ namespace ZhihuPet
             });
             Check(reopened.ChooseLetterOpening(now,.99) == LetterOpening.Quiet && reopened.ReserveQuietLetter(now) == null,
                 "A requested pause suppresses both personal and article proposals, including an eligible invitation.");
+            Change(dir,p => p.Turns[p.Turns.Count-2].ForwardedQuote=true);
+            Check(reopened.ChooseLetterOpening(now,.99) == LetterOpening.Personal,
+                "A forwarded request for quiet does not cancel the owner's invitation.");
             Change(dir,p => {
                 p.OpenTopic = null; p.Feeling.Quote = "不属于原话的片段"; p.Feeling.TurnId = Guid.NewGuid().ToString("N");
                 p.Turns.Add(new ChatEntry { Role = "user", Content = "聊聊吧。", SentAtUtc=now.AddMinutes(-3) });
                 p.Turns.Add(new ChatEntry { Role = "assistant", Content = "行。", SentAtUtc=now.AddMinutes(-3) });
             });
             var invalid = reopened.ReserveQuietLetter(now);
-            Check(invalid.WitnessId == null && invalid.Evidence == null && invalid.Feeling == null, "Unverified feeling text cannot become a topic.");
+            Check(invalid == null, "Unverified feeling text cannot become a topic.");
             reopened.SendAsync("记住：我的邮箱是 private@example.org",CancellationToken.None).GetAwaiter().GetResult();
             var privateSeed = reopened.ReserveQuietLetter(now.AddMinutes(11));
-            Check(privateSeed.Text == null && privateSeed.Evidence == null && privateSeed.NodeId == null,
+            Check(privateSeed == null,
                 "An explicitly stored private detail still cannot go into an unsolicited message.");
             var calm = new CharacterAffect { Enabled = true };
             var tired = new CharacterAffect { Enabled = true, Joy=30, Energy=20, Curiosity=32, Concern=45 };
@@ -102,12 +111,36 @@ namespace ZhihuPet
             var invitation = reopened.ReserveQuietLetter(invitedAt);
             Check(invitation.TopicId != null && CompanionService.KnownBeforeInvitation(bowl) == "刚捏了第二只碗，给碗底压了个浅浅的梅花印",
                 "The known detail and its future, user-owned outcome are separated.");
-            Check(reopened.DeliverLetter(invitation.Persona,null,null,takeover,invitation.Receipt(takeover),invitedAt,invitation) ==
+            Check(reopened.DeliverLetter(invitation.Persona,null,null,takeover,invitation.Receipt,invitedAt,invitation) ==
                 LetterDelivery.Withheld && CompanionService.TakesOverInvitation("你记得把面试的结果告诉我。","回头跟你讲讲面试") &&
                 !CompanionService.TakesOverInvitation("我还挺喜欢那朵藏在碗底的梅花。",bowl), "No naming the user's work or assigning follow-up homework.");
             const string appreciation = "梅花藏在碗底这点，我还挺喜欢。";
-            Check(reopened.DeliverLetter(invitation.Persona,null,null,appreciation,invitation.Receipt(appreciation),invitedAt,invitation) ==
+            Check(reopened.DeliverLetter(invitation.Persona,null,null,appreciation,invitation.Receipt,invitedAt,invitation) ==
                 LetterDelivery.Added, "A withheld intrusive draft leaves the real invitation available.");
+            const string exam = "晚点再跟你讲我的答辩。";
+            var student = new StoredPersona { Turns=new System.Collections.Generic.List<ChatEntry>(), OpenTopic=new OpenConversation { Quote=exam, Id=Guid.NewGuid().ToString("N"),
+                FromUtc=now.AddHours(1), UntilUtc=now.AddDays(3) } };
+            student.Turns.Add(new ChatEntry {Role="user", Content=exam});
+            student.Turns.Add(new ChatEntry {Role="assistant", Content="嗯。"});
+            CompanionService.OnUserExperience(student,"我同学的答辩过了。",now);
+            Check(student.OpenTopic != null,"Someone else's outcome cannot close the owner's invitation.");
+            student.Turns.Add(new ChatEntry {Role="user", Content="我刚开始打游戏，卡在第三关了。"});
+            student.Turns.Add(new ChatEntry {Role="assistant", Content="第三关呀。"});
+            CompanionService.OnUserExperience(student,"过了！",now);
+            Check(student.OpenTopic != null,"Passing a game level does not report an unrelated exam outcome.");
+            student.Turns.Add(new ChatEntry {Role="user", Content="刚才提到的答辩，老师发通知了。"});
+            student.Turns.Add(new ChatEntry {Role="assistant", Content="嗯？"});
+            CompanionService.OnUserExperience(student,"过了！",now,true);
+            CompanionService.OnUserExperience(student,"我的面试已经结束了。",now,true);
+            CompanionService.OnUserExperience(student,"我室友的答辩过了。",now,true);
+            CompanionService.OnUserExperience(student,"我看文中那场答辩已经结束了。",now,true);
+            Check(student.OpenTopic != null,"A short, unrelated or attributed result with scoped history cannot cancel an invitation.");
+            student.Turns[student.Turns.Count-2].ForwardedQuote=true;
+            CompanionService.OnUserExperience(student,"过了！",now);
+            Check(student.OpenTopic != null,"A forwarded line cannot supply the subject of the owner's short result.");
+            student.Turns[student.Turns.Count-2].ForwardedQuote=false;
+            CompanionService.OnUserExperience(student,"过了！",now);
+            Check(student.OpenTopic == null,"A volunteered short result closes the matching invitation before it comes due.");
         }
 
         internal static void Main()

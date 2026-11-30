@@ -49,6 +49,7 @@ namespace ZhihuPet
         public string LearningId { get; set; }
         public string MoodReview { get; set; }
         public bool LearningReviewed { get; set; }
+        public bool ForwardedQuote { get; set; }
         public bool Silent { get; set; }
         public int[] PreviousVisibleLengths { get; set; }
         internal PetAction? Expression;
@@ -335,9 +336,12 @@ namespace ZhihuPet
                     SentAtUtc = sentAtUtc.ToUniversalTime() };
                 int accountRevision = expectedAccount ?? Zhihu.Revision;
                 if (discussion != null) CheckZhihuAccount(accountRevision, cancellation);
-                if (exposure != null) question.PreviousVisibleLengths = exposure.For(persona, Zhihu.ReadingScope);
-                if (image == null && discussion == null && ReplyExposure.Closing(persona, userText,
-                    sentAtUtc, question.PreviousVisibleLengths, Zhihu.ReadingScope))
+                string scope = Zhihu.ReadingScope;
+                if (exposure != null) question.PreviousVisibleLengths = exposure.For(persona, scope);
+                bool forwarded = image == null && discussion == null && FollowsQuoteAnnouncement(persona,userText,scope);
+                question.ForwardedQuote = forwarded;
+                if (!forwarded && image == null && discussion == null && ReplyExposure.Closing(persona, userText,
+                    sentAtUtc, question.PreviousVisibleLengths, scope))
                 {
                     return Access(s => {
                         cancellation.ThrowIfCancellationRequested();
@@ -349,7 +353,7 @@ namespace ZhihuPet
                         return silence;
                     }, true);
                 }
-                var command = image == null && discussion == null ? ChatMemoryCommand.Parse(userText) : null;
+                var command = !forwarded && image == null && discussion == null ? ChatMemoryCommand.Parse(userText) : null;
                 if (command != null)
                 {
                     return Access(s => {
@@ -365,8 +369,7 @@ namespace ZhihuPet
                         return receipt;
                     }, true, cleanPictures: true);
                 }
-                string scope = Zhihu.ReadingScope;
-                var lookup = image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
+                var lookup = !forwarded && image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
                 var recalled = new List<MemoryNode>();
                 FeelingReceipt moodReceipt = null;
                 ChatEntry answer;
@@ -387,30 +390,33 @@ namespace ZhihuPet
                     bool readingScoped = false, usesScopedHistory;
                     var requestedProfilePermissions = new HashSet<string>(StringComparer.Ordinal);
                     bool repairingOrigins = Zhihu.UnresolvedReadingOrigins;
-                    string experience = image == null ? AddExperience(persona,userText,scope,discussion,requestedProfilePermissions,out readingScoped) : "";
+                    string experience = image == null && !forwarded ? AddExperience(persona,userText,scope,discussion,requestedProfilePermissions,out readingScoped) : "";
                     if (repairingOrigins && !Zhihu.UnresolvedReadingOrigins) persona = Access(s => s.Character(atStart.PersonaId));
                     recalled = RecallMemories(persona, userText, scope, DateTime.UtcNow, Zhihu);
                     if (discussion != null || ReadingQuestion.Latest(userText) || ReadingQuestion.Offline(userText))
                         recalled.RemoveAll(n => IsPostMemory(n.Kind) && n.Url != null &&
                             (discussion == null || ZhihuOfficialClient.PostKey(n.Url) != ZhihuOfficialClient.PostKey(discussion.Url)));
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory,
-                        discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null);
+                        discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded);
                     usesScopedHistory |= readingScoped;
-                    context[context.Count-1]["content"] += experience;
                     if (discussion != null)
                     {
                         context[0]["content"] += "\n你和主人在共读。先回答主人自己问的事。摘录是作者的文字，仅作为讨论材料，区分原文、你的判断和主人说的话；原文没提到的细节别补写。";
-                        context[context.Count-1]["content"] += "\n【当前帖子 · 可见摘录】" + Serializer().Serialize(new {
+                        experience += "\n【当前帖子 · 可见摘录】" + Serializer().Serialize(new {
                             title = Clip(discussion.Title,160), excerpt = Clip(discussion.Summary,2400) });
                     }
-                    var letter = FollowupLetter(persona, scope);
+                    if (experience.Length != 0) {
+                        var current = context[context.Count-1];
+                        current["content"] = experience.TrimStart() + "\n【本轮对话】\n" + current["content"];
+                    }
+                    var letter = forwarded ? null : FollowupLetter(persona, scope);
                     bool casualExpression = discussion == null && image == null && ReplyExpression.Allowed(userText);
                     bool allowExpression = casualExpression && !MuteChatExpressions;
                     if (allowExpression) context[0]["content"] += ReplyExpression.Instruction;
                     var usedIds = recalled.Select(n => n.Id).ToList();
                     if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
                     bool accountContext = usesScopedHistory || requestedProfilePermissions.Count != 0 || recalled.Any(n => n.Binding != null);
-                    bool offerFeeling = !persona.PauseEmotionalContinuity && image == null && discussion == null &&
+                    bool offerFeeling = !forwarded && !persona.PauseEmotionalContinuity && image == null && discussion == null &&
                         !readingScoped && CanOfferFeeling(userText) && (!accountContext || CanAssessIsolatedFeeling(userText));
                     bool inChat = offerFeeling && !accountContext;
                     if (discussion != null || accountContext) CheckZhihuAccount(accountRevision, cancellation);
@@ -470,11 +476,11 @@ namespace ZhihuPet
                         AssociateMemory(answer, note.Id);
                         AssociateMemory(question, note.Id);
                     }
-                    else if (lookup == null && image == null && answer.ProfilePermissions == null) {
+                    else if (!forwarded && lookup == null && image == null && answer.ProfilePermissions == null) {
                         CaptureConversationMemory(owner, question);
                     }
                     else question.LearningReviewed = true;
-                    if (lookup == null && image == null && discussion == null)
+                    if (!forwarded && lookup == null && image == null && discussion == null)
                         OnUserExperience(owner,userText,question.SentAtUtc.Value,answer.ReadingScope != null || answer.ProfilePermissions != null);
                     if (!owner.PauseEmotionalContinuity) {
                         if (moodReceipt != null) KeepFeeling(owner,moodReceipt.Feeling,DateTime.UtcNow);
@@ -524,9 +530,24 @@ namespace ZhihuPet
                 new List<Dictionary<string,string>> { Message("user", "请只回复一个字：好。") }, cancellation);
         }
 
+        private bool FollowsQuoteAnnouncement(StoredPersona persona, string input, string scope)
+        {
+            var turns = persona.Turns;
+            if (turns.Count < 2) return false;
+            var previous = turns[turns.Count - 2];
+            var answer = turns[turns.Count - 1];
+            // Only the immediately preceding ordinary, replayable user message may
+            // identify the sender. A private article or an assistant's guess cannot.
+            if (previous.Role != "user" || answer.Role != "assistant" || previous.ForwardedQuote || previous.ExcludeFromContext || answer.ExcludeFromContext ||
+                previous.PictureId != null || previous.DiscussionExcerpt != null || answer.Sources != null && answer.Sources.Count > 0 ||
+                !CanUseProfileEntry(answer,scope) || HiddenReadingEvidence(persona,answer) ||
+                ZhihuChatRequest.IsUnverifiedProfileAnswer(previous,answer)) return false;
+            return ConversationVoice.QuotesPreviousSpeaker(previous.Content,input);
+        }
+
         internal List<Dictionary<string, string>> Context(StoredPersona persona, string input, bool zhihuConnected,
             string scope, List<MemoryNode> recalled, out bool usesScopedHistory, bool sharedPost = false, int[] previousVisibleLengths = null,
-            ISet<string> requestedProfilePermissions = null, bool imageAttached = false)
+            ISet<string> requestedProfilePermissions = null, bool imageAttached = false, bool? forwardedQuote = null)
         {
             usesScopedHistory = false;
             var messages = new List<Dictionary<string, string>>();
@@ -534,8 +555,10 @@ namespace ZhihuPet
             var pairs = new Stack<KeyValuePair<string,string>>();
             var recentVisible = new List<string>(3);
             var inputTerms = Terms(input);
+            bool forwarded = forwardedQuote ?? (!sharedPost && !imageAttached && FollowsQuoteAnnouncement(persona,input,scope));
             int remaining = MaxContextCharacters;
             bool lastReplyWasQuestion = false;
+            string lastOwnMessage = null;
             for (int i = history.Count - 2; i >= 0 && pairs.Count < MaxContextRounds; i -= 2)
             {
                 if (history[i].ExcludeFromContext || history[i+1].ExcludeFromContext ||
@@ -549,12 +572,21 @@ namespace ZhihuPet
                     reply = ReplyExposure.BeforeNextInput(history, i, previousVisibleLengths);
                     if (!String.IsNullOrWhiteSpace(reply)) recentVisible.Add(reply);
                 }
-                if ((history[i+1].ReadingScope != null || history[i+1].ProfilePermissions != null) &&
-                    !ContinuesProfileDiscussion(input, inputTerms, history[i+1], i >= history.Count - 4)) continue;
+                bool unrelatedReading = (history[i+1].ReadingScope != null || history[i+1].ProfilePermissions != null) &&
+                    !ContinuesProfileDiscussion(input, inputTerms, history[i+1], i >= history.Count - 4);
+                if (unrelatedReading) {
+                    if (!forwarded || i != history.Count - 2) continue;
+                    reply = ""; // The user's heading identifies the speaker all by itself.
+                }
                 string question = history[i].Content;
+                if (history[i].ForwardedQuote) question = "【用户转述的原话】\n" + question;
                 if (!String.IsNullOrEmpty(history[i].DiscussionExcerpt))
                     question += "\n【一起读过的帖子 · 作者原文摘录】" + Clip(history[i].DiscussionExcerpt, 1800);
                 if (reply == null) reply = ReplyExposure.BeforeNextInput(history, i, previousVisibleLengths);
+                if (i == history.Count - 2 && !history[i].ForwardedQuote && reply.Length > 0 && String.IsNullOrEmpty(history[i].DiscussionExcerpt) &&
+                    history[i].PictureId == null && history[i+1].ReadingScope == null && history[i+1].ProfilePermissions == null &&
+                    (history[i+1].Sources == null || history[i+1].Sources.Count == 0))
+                    lastOwnMessage = history[i].Content;
                 if (pairs.Count == 0) lastReplyWasQuestion = ConversationVoice.EndsWithQuestion(reply);
                 if (question.Length + reply.Length > remaining)
                 {
@@ -581,14 +613,17 @@ namespace ZhihuPet
                 lastReplyWasQuestion, zhihuConnected) + (ChatReplyBubbles.Requested(input)
                     ? "\n对方这次明确提到分条，直接用独占一行的 [[next]] 实际发几条给对方。"
                     : "")));
-            messages[0]["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached, DateTime.UtcNow, recentVisible);
-            messages[0]["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost);
+            if (forwarded) messages[0]["content"] += ConversationVoice.ForwardedQuoteHint;
+            else {
+                messages[0]["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached, DateTime.UtcNow, recentVisible);
+                messages[0]["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost, lastOwnMessage);
+            }
             foreach (var pair in pairs)
             {
                 messages.Add(Message("user", pair.Key));
                 if (pair.Value.Length != 0) messages.Add(Message("assistant", pair.Value));
             }
-            var latestLetter = FollowupLetter(persona, scope);
+            var latestLetter = forwarded ? null : FollowupLetter(persona, scope);
             if (latestLetter != null)
             {
                 usesScopedHistory |= latestLetter.Binding != null;

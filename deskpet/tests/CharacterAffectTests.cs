@@ -34,6 +34,8 @@ internal static class CharacterAffectTests
     {
         StructuredChat();
         StructuredFallback();
+        MixedDisposition();
+        ClosenessReceipts();
         var neutral = CharacterAffect.At(new StoredPersona(),Start);
         Check(neutral.Enabled && !neutral.CanClear && neutral.Status.Length == 0 && neutral.First == null &&
             Levels(neutral).SequenceEqual(new[]{52,50,45,25,12}),"initial baseline");
@@ -116,6 +118,68 @@ internal static class CharacterAffectTests
             CompanionService.FeelingContext(sameDay,"然后呢？",Start) != null,
             "only a concrete shared detail or a standalone continuation recalls the previous quote");
         Console.WriteLine("Character affect passed: all reactions, intensity, mixed independent axes, decay, restart, corrections, gift idempotence and bounds.");
+    }
+
+    private static void MixedDisposition()
+    {
+        var cases = new[] { new[]{"欣慰","怅然","可惜"}, new[]{"雀跃","心疼","悬着"}, new[]{"感激","害羞","不好意思"},
+            new[]{"惋惜","惦念","惦记"}, new[]{"委屈","气恼","难受"}, new[]{"挂心","释然","松了口气"} };
+        foreach (var c in cases) {
+            var forward = After(new StoredPersona(),Reaction(c[0],0,c[1])).PresentDisposition(true);
+            var reverse = After(new StoredPersona(),Reaction(c[1],0,c[0])).PresentDisposition(true);
+            Check(forward.Contains(c[0]) && forward.Contains(c[1]) && forward.Contains(c[2]) && reverse.Contains(c[2]),
+                "both sides of a mixed reaction survive either primary/secondary order");
+        }
+        var owner = new StoredPersona();
+        var warm = Reaction("感动",0,"害羞");
+        warm.Quote = "我给你单独留了半张车票"; warm.FeelsCloser = true;
+        var mixed = After(owner,warm);
+        Check(mixed.PresentDisposition(true).Contains("亲近") && mixed.Status.Contains("亲近") &&
+            !mixed.PresentDisposition(true).Contains("车票") && !mixed.PresentDisposition(false).Contains("亲近"),
+            "only related material can carry a brief wish for closeness; no original words enter the tone hint");
+        var serializer = new JavaScriptSerializer();
+        var restored = serializer.Deserialize<StoredPersona>(serializer.Serialize(owner));
+        Check(CharacterAffect.At(restored,Start.AddMinutes(10)).FeelsCloser,"a brief feeling survives restarting without resetting its age");
+        var fading = CharacterAffect.At(restored,Start.AddMinutes(25));
+        Check(!fading.FeelsCloser && !fading.Status.Contains("亲近") && fading.PresentDisposition(true).Contains("淡了"),
+            "a past moment of closeness does not become the relationship");
+        Check(CharacterAffect.At(restored,Start.AddHours(2)).First == null &&
+            CharacterAffect.At(restored,Start.AddHours(4)).PresentDisposition(true) == "", "expired events leave no ghost stance");
+        Check(CompanionService.FeelingContext(restored,"先别再问那半张车票了",Start) == null &&
+            CompanionService.FeelingContext(restored,"车票的价格有什么区别？",Start) == null,
+            "needing space or facts suppresses a stored feeling even on precisely the same subject");
+        restored.FeelingClearedUtc = Start;
+        Check(CompanionService.FeelingContext(restored,"那半张车票",Start) == null, "a cleared legacy quote cannot slip through the user context");
+        var fromSeparateEvents = After(owner,Reaction("害羞",1));
+        Check(fromSeparateEvents.Second == null && !fromSeparateEvents.FeelsCloser && !fromSeparateEvents.PresentDisposition(true).Contains("感动"),
+            "two separate experiences do not invent a shared cause or inherit a wish for closeness");
+        CharacterAffect.Retract(owner,Start.AddMinutes(2));
+        Check(!CharacterAffect.At(owner,Start.AddMinutes(2)).PresentDisposition(true).Contains("亲近"), "correction cannot revive a prior closeness cue");
+        var gifts = new StoredPersona();
+        CharacterAffect.ApplyGift(gifts,Guid.NewGuid(),GiftAffect.Cheer,Start,Start);
+        Check(!CharacterAffect.At(gifts,Start).PresentDisposition(true).Contains("亲近"), "a gift receipt alone cannot change the relationship");
+        gifts.PauseEmotionalContinuity = true;
+        Check(CharacterAffect.At(gifts,Start).PresentDisposition(true) == "", "paused character contributes no disposition");
+    }
+
+    private static void ClosenessReceipts()
+    {
+        var user = new ChatEntry { Content="我单独给你留了半张车票", Role="user", SentAtUtc=Start };
+        var json = new JavaScriptSerializer();
+        foreach (object cue in new object[] { true,false,"true",null }) {
+            string body = json.Serialize(new { reply="那我收好。",feeling=new { first="感激",second="害羞",quote=user.Content,close=cue } });
+            var receipt = CompanionService.TakeStructuredFeeling(ref body,user);
+            Check(body == "那我收好。" && receipt.Feeling != null && receipt.Feeling.FeelsCloser == (cue is bool && (bool)cue),
+                "only an explicit boolean conveys the optional closeness observation");
+        }
+        string invented = json.Serialize(new { reply="嗯。", feeling=new { first="开心",quote="下午带我去见朋友",close=true } });
+        Check(CompanionService.TakeStructuredFeeling(ref invented,user).Feeling == null,"closeness without a verified reaction is discarded");
+        foreach (var suffix in new[] {"|亲近", "", "|未知"}) {
+            var response = CompanionService.RequestSpokenReactionAsync(_ => Task.FromResult("那我收好。\n[[feeling:感激|害羞|"+
+                user.Content+"|轻"+suffix+"]]"),false,user,CancellationToken.None).GetAwaiter().GetResult();
+            Check(response.Text == "那我收好。" && response.Receipt.Feeling.FeelsCloser == (suffix == "|亲近"),
+                "compatible endpoints support explicit closeness and preserve old four-field receipts");
+        }
     }
 
     private static void StructuredChat()

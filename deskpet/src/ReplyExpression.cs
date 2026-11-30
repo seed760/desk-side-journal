@@ -12,7 +12,7 @@ namespace ZhihuPet
         internal static bool Allowed(string input)
         { return input != null && !Work.IsMatch(input) && Casual.IsMatch(input); }
 
-        internal const string Instruction = "\n这次是轻松的闲聊。如果一个小动作恰好能回应她的心意，可在正文之后另起一行写 [[pet:thanks]]（感谢）或 [[pet:think]]（想事情）。默认只说话。";
+        internal const string Instruction = "\n默认只说话。如果你听懂了前后文，也确实想做个动作，可以在正文后另起一行写 [[pet:thanks]]（感谢）或 [[pet:think]]（想事情）。对方可能在说反话或转述，先弄清是谁对谁说。";
 
         internal static PetAction? Extract(ref string reply)
         {

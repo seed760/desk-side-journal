@@ -312,10 +312,12 @@ namespace ZhihuPet
                         "No shell balloon: show a time-limited, nonactivating reminder while the pet stays hidden.");
                     CheckNativeBadge(TaskbarEntry(pet), 1);
                     reminder.Close();
+                    service.SendAsync("记住：上次我们给看山折了一把小纸伞",System.Threading.CancellationToken.None).GetAwaiter().GetResult();
                     service.SaveProfile(null,"本地测试","http://127.0.0.1:10101/v1","test-model","",true);
-                    var seed = service.ReserveQuietLetter(DateTime.UtcNow);
-                    string body = "看山来了。\n嗯。";
-                    Check(service.DeliverLetter(seed.Persona, null, null, body, seed.Receipt(body), DateTime.UtcNow, seed) == LetterDelivery.Added,
+                    var letterTime = DateTime.UtcNow.AddMinutes(3);
+                    var seed = service.ReserveQuietLetter(letterTime);
+                    string body = "看山那把纸伞。\n我还记得。";
+                    Check(service.DeliverLetter(seed.Persona, null, null, body, seed.Receipt, letterTime, seed) == LetterDelivery.Added,
                         "One durable multi-part letter delivered with a real receipt");
                     Pump(pet);
                     Check(TaskbarEntry(pet).Icon == UnreadBadge.WindowIcon(2) &&

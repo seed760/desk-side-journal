@@ -140,6 +140,11 @@ internal static class VoiceWorkshopTests
             Check(restarted.WorkshopRuleFor(persona,"choice").Sample == sample.Text &&
                 restarted.WorkshopRuleFor(second,"choice") == null, "Confirmed rule survives restart under its own persona");
             string hint = habit.Text;
+            var savedOwner = CompanionService.ReadState(Path.Combine(service.ChatDataDirectory,"companion.json")).Character(persona);
+            Check(VoiceWorkshop.ForChat(savedOwner,"那你呢？",false,"这两张替我选一个。").Contains(hint) &&
+                !VoiceWorkshop.ForChat(savedOwner,"请逐字复述",false,"这两张替我选一个。").Contains(hint) &&
+                !VoiceWorkshop.ForChat(savedOwner,"那你呢？",false,"同学问“这两张替我选一个”").Contains(hint) &&
+                !SystemFor(service,persona,"挑一个").Contains(sample.Text), "A saved habit can follow a short reply, without playacting sample dialogue or quoted requests");
             Check(SystemFor(service, persona,"如果你自己用，选哪个？").Contains(hint) &&
                 !SystemFor(service, persona,"她说“如果你自己用，选哪个？”").Contains(hint) &&
                 !SystemFor(service, persona,"原样复述：你选哪个？").Contains(hint) &&
@@ -176,6 +181,10 @@ internal static class VoiceWorkshopTests
     static void ReviewFeedback(CompanionService service, string persona, string directory, TcpListener server)
     {
         var candidate = VoiceWorkshop.Suggestions.Single(s => s.SceneKey == "listen");
+        var quotesOnly = new StoredPersona { Turns = new List<ChatEntry> {
+            new ChatEntry { Role="user", Content="你老是追问呢。", ForwardedQuote=true }, new ChatEntry { Role="assistant", Content="原来他这样说。" }
+        } };
+        Check(VoiceWorkshop.FeedbackSources(quotesOnly,candidate).Length == 0, "A forwarded complaint belongs to its original speaker");
         var rounds = new[] { "朋友说“你又连续追问了”。", "这次你别再追问了。", "这张图不错，可你又连问了三个问题。", "你老是追问呢。" };
         for (int i = 0; i < rounds.Length; i++)
         {

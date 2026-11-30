@@ -23,6 +23,7 @@ namespace ZhihuPet
     {
         internal const int RestJoy = 52, RestEnergy = 50, RestCuriosity = 45, RestBoredom = 25, RestConcern = 12;
         internal bool Enabled, CanClear, HasActiveContribution;
+        internal bool FeelsCloser, FeelingIsFading;
         internal DateTime? LatestContributionUtc;
         internal int Joy = RestJoy, Energy = RestEnergy, Curiosity = RestCuriosity, Boredom = RestBoredom, Concern = RestConcern;
         internal string First, Second, Status = "", LastChatReview;
@@ -51,6 +52,66 @@ namespace ZhihuPet
         private static readonly Dictionary<string,int[]> Gifts = new Dictionary<string,int[]> {
             {"cheer",new[]{7,2,0,-4,-2}}, {"novelty",new[]{3,2,6,-9,0}}, {"rest",new[]{3,5,0,-2,-6}}
         };
+
+        private enum FeelingFamily { Other, Glad, Concerned, Sad, Shy, Angry, Settled }
+
+        private static FeelingFamily Family(string label)
+        {
+            switch (label) {
+                case "雀跃": case "开心": case "欣慰": case "感激": case "感动": case "期待":
+                case "满足": case "兴奋": case "得意": case "惊喜": case "被逗乐": return FeelingFamily.Glad;
+                case "挂心": case "惦念": case "紧张": case "心疼": return FeelingFamily.Concerned;
+                case "失落": case "委屈": case "惋惜": case "沮丧": case "怅然": return FeelingFamily.Sad;
+                case "害羞": case "不好意思": return FeelingFamily.Shy;
+                case "气恼": case "烦躁": return FeelingFamily.Angry;
+                case "安心": case "释然": case "放心": return FeelingFamily.Settled;
+                default: return FeelingFamily.Other;
+            }
+        }
+
+        // Two feelings in one receipt share the same piece of evidence. The order still
+        // affects the five levels, but does not make the smaller feeling disappear in speech.
+        private static string MixedDisposition(string first, string second)
+        {
+            var a = Family(first);
+            var b = Family(second);
+            if (a > b) { var swap = a; a = b; b = swap; }
+            if (a == FeelingFamily.Glad && b == FeelingFamily.Sad) return "高兴的那部分是真的，可惜的地方也还在。";
+            if (a == FeelingFamily.Glad && b == FeelingFamily.Concerned) return "有件事让她高兴，心里也还悬着一点。";
+            if (a == FeelingFamily.Glad && b == FeelingFamily.Shy) return "她心里高兴，真要说出口又有点不好意思。";
+            if (a == FeelingFamily.Concerned && b == FeelingFamily.Sad) return "她替这件事难过，也还在惦记。";
+            if (a == FeelingFamily.Sad && b == FeelingFamily.Angry) return "在意到有些生气，心里也难受。";
+            if (a == FeelingFamily.Concerned && b == FeelingFamily.Settled) return "她松了口气，还有一点挂念。";
+            return "";
+        }
+
+        // Only authored descriptions cross into the system message. The actual cause is
+        // supplied in user context only where the topic and the original access both match.
+        internal string PresentDisposition(bool related)
+        {
+            if (!Enabled) return "";
+            if (related && First != null && Reactions.ContainsKey(First)) {
+                bool mixed = Second != null && Second != First && Reactions.ContainsKey(Second);
+                string note = "她当时的感受是" + First + (mixed ? "和" + Second : "") + "。";
+                if (mixed) note += MixedDisposition(First,Second);
+                if (FeelingIsFading) return note + "现在已经淡了。";
+                return FeelsCloser ? note + "这次相处让她愿意稍微亲近一点。" : note;
+            }
+            if (!HasActiveContribution) return "";
+            int[] changes = { Joy-RestJoy,Energy-RestEnergy,Curiosity-RestCuriosity,Boredom-RestBoredom,Concern-RestConcern };
+            int strongest = 0;
+            for (int i = 1; i < changes.Length; i++)
+                if (Math.Abs(changes[i]) > Math.Abs(changes[strongest])) strongest = i;
+            int change = changes[strongest];
+            if (Math.Abs(change) < 3) return "";
+            switch (strongest) {
+                case 0: return change > 0 ? "她现在心情轻快些。" : "她现在心情有些低。";
+                case 1: return change > 0 ? "她现在挺有精神。" : "她现在精神稍差。";
+                case 2: return change > 0 ? "她现在好奇心多了一点。" : "她现在兴致稍淡。";
+                case 3: return change > 0 ? "她现在有点百无聊赖。" : "她现在不怎么觉得无聊。";
+                default: return change > 0 ? "她心里还有些挂念。" : "她现在放松了些。";
+            }
+        }
 
         private static bool Active(DateTime at, DateTime now)
         {
@@ -136,6 +197,8 @@ namespace ZhihuPet
                 (now-current.AtUtc).TotalHours < 2 && current.AtUtc > owner.FeelingClearedUtc.GetValueOrDefault()) {
                 result.First = current.First;
                 if (current.Second != null && current.Second != current.First && Reactions.ContainsKey(current.Second)) result.Second = current.Second;
+                result.FeelingIsFading = (now-current.AtUtc).TotalMinutes >= 25;
+                result.FeelsCloser = current.FeelsCloser && !result.FeelingIsFading;
             }
             result.Status = CompanionService.ExperienceStatus(owner,now);
             if (gift != null && (now-gift.AtUtc).TotalHours < 2) {

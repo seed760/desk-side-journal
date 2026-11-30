@@ -79,7 +79,7 @@ namespace ZhihuPet
                     !service.GetMemoryNodes(persona.Persona.Id).Any(n => n.Kind == MemoryKind.Letter), "Scope revoked");
                 LetterDuringLookup(Path.Combine(dir, "overlap")).GetAwaiter().GetResult();
                 QuietLetters(Path.Combine(dir, "quiet")).GetAwaiter().GetResult();
-                Console.WriteLine("Letter timeline passed: legacy, same-day letters, 10-minute bounds, silence, persona notes and receipts.");
+                Console.WriteLine("Letter timeline passed: legacy, same-day letters, 10-minute bounds, silence, grounded letters and receipts.");
             }
             catch (Exception ex)
             {
@@ -125,7 +125,7 @@ namespace ZhihuPet
                 Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
             var service = new CompanionService("人设保持沉默", dir, account);
             string persona = service.ActivePersona.Id;
-            DateTime now = DateTime.Today.AddHours(10).ToUniversalTime();
+            DateTime now = DateTime.UtcNow.Date.AddDays(1).AddHours(10);
             int calls = 0;
             string output = "沉默";
             Dictionary<string,string> inputSeen = null;
@@ -140,21 +140,22 @@ namespace ZhihuPet
             {
                 Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 0, "Keyless service cannot generate text letters");
                 service.SaveProfile(null, "回环验证", "http://127.0.0.1:54991/v1", "quiet-fixture", "", true);
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 && inputSeen["chat_memory"] == null &&
-                    service.Transcript.Count == 0, "Without a memory the active persona can still choose silence");
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 0 &&
+                    service.Transcript.Count == 0, "Persona alone never triggers an unsolicited draft or model charge");
                 const string preference = "以后回复我时先说结论";
                 await service.SendAsync("记住：" + preference, token);
                 now = now.AddMinutes(10);
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 2 && inputSeen["chat_memory"] == null &&
-                    inputSeen["interaction_preference"] == preference, "A way of talking alone cannot become a letter topic");
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 0, "A way of talking alone cannot become a letter topic");
                 await service.SendAsync("记住：我们周末一起看海", token);
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 &&
+                    inputSeen["chat_memory"] == "我们周末一起看海", "With a real shared detail the model may still choose silence");
                 now = now.AddMinutes(10).AddTicks(-1);
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 2, "A declined attempt cannot charge again inside the cooldown");
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1, "A declined attempt cannot charge again inside the cooldown");
                 now = now.AddTicks(1);
                 var original = service.GetMemoryNodes(persona).Single(n => n.Text == "我们周末一起看海");
                 output = "还记得上次你说的海。那种蓝，我也想看看。";
                 var stale = await reader.PrepareQuietLetterAsync(token);
-                Check(stale != null && stale.Entry == null && service.Transcript.Count == 4 && calls == 3 &&
+                Check(stale != null && stale.Entry == null && service.Transcript.Count == 4 && calls == 2 &&
                     inputSeen["chat_memory"] == original.Text && inputSeen["interaction_preference"] == preference,
                     "A fresh opportunity can use the memory at 10 minutes and does not deliver during drafting");
                 service.EditMemory(persona, original.Id, "我们上周提起过夜里的海");
@@ -186,20 +187,29 @@ namespace ZhihuPet
             now = now.AddMinutes(10);
             using (var reader = new ZhihuReadingService(restart, () => now, model))
             {
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 3,
+                    "An exhausted memory, a speech preference and a persona do not trigger another draft");
+                // Existing releases generated source-free notes. Keep the old note and receipt readable.
+                string path = Path.Combine(dir,"companion.json");
+                var json = new JavaScriptSerializer();
+                var state = json.Deserialize<CompanionState>(File.ReadAllText(path));
+                var owner = state.Character(persona);
                 output = "我一直觉得，留白也算一种回答。";
-                var aside = await reader.PrepareQuietLetterAsync(token);
-                Check(aside != null && inputSeen["chat_memory"] == null && calls == 5 && reader.MarkShown(aside),
-                    "Used memories stay retired and the persona may send a different thought of her own");
+                string oldId = Guid.NewGuid().ToString("N");
+                owner.Letters.Add(new ChatLetter { Receipt="aside:" + new string('a',64), Body=output, MemoryId=oldId,
+                    SentAtUtc=now, AfterRound=owner.CompletedRounds });
+                owner.Memories.Add(new MemoryNode { Id=oldId, Kind=MemoryKind.Letter, Source="知乎娘来信 · 随想", Text=output,
+                    Pinned=true, UpdatedUtc=now });
+                File.WriteAllText(path,json.Serialize(state));
                 var reopened = new CompanionService("占位人设", dir, account);
                 Check(reopened.Transcript.Last().Content == output && reopened.Transcript.Last().Sources == null &&
                     reopened.GetMemoryNodes(persona).Any(n => n.Text == output && n.Source == "知乎娘来信 · 随想"),
-                    "A persona-only letter and its unscoped star survive reopening");
+                    "A legacy persona-only letter and its unscoped star survive reopening");
                 restart.ClearHistory();
                 now = now.AddMinutes(10);
-                output = "我一直觉得，留白也算一种回答！";
                 var repeat = await reader.PrepareQuietLetterAsync(token);
-                Check(repeat != null && !reader.MarkShown(repeat) && restart.Transcript.Count == 0 &&
-                    restart.CanDeliverLetter(now), "Clearing chat and changing punctuation cannot recycle a persona-only note or consume a send");
+                Check(repeat == null && calls == 3 && restart.Transcript.Count == 0 && restart.CanDeliverLetter(now),
+                    "Clearing chat cannot recycle old notes or consume an opportunity");
             }
         }
     }

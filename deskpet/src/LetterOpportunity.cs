@@ -21,10 +21,11 @@ namespace ZhihuPet
             return TimeSpan.FromMinutes(10 + 35 * position);
         }
 
-        private static int UnansweredLetters(StoredPersona owner)
+        private int UnansweredLetters(StoredPersona owner)
         {
             long round = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2);
-            return (owner.Letters ?? Enumerable.Empty<ChatLetter>()).Count(l => l.Body != null && l.AfterRound == round);
+            string scope = Zhihu.ReadingScope;
+            return (owner.Letters ?? Enumerable.Empty<ChatLetter>()).Count(l => l.AfterRound == round && VisibleLetter(l,scope));
         }
 
         internal TimeSpan NextLetterInterval(DateTime now, double sample)
@@ -42,6 +43,8 @@ namespace ZhihuPet
             if (owner.Turns.Count < 2) return false;
             var user = owner.Turns[owner.Turns.Count - 2];
             var answer = owner.Turns.Last();
+            if (user.ForwardedQuote)
+                return answer.SentAtUtc.HasValue && Fresh(answer.SentAtUtc.Value,now,TimeSpan.FromMinutes(2));
             if (user.ExcludeFromContext || user.PictureId != null || user.DiscussionExcerpt != null ||
                 !answer.SentAtUtc.HasValue || AttributedSpeech.IsMatch(user.Content)) return false;
             if (NeedQuiet.IsMatch(user.Content)) {
@@ -101,11 +104,54 @@ namespace ZhihuPet
 
         // A recollection only uses unscoped material belonging to this persona. A deleted or
         // corrected memory retires its user turns; a post citation or a model reply supplies no evidence.
-        private static bool LetterMaterial(string text)
+        internal static bool LetterMaterial(string text)
         {
             return !String.IsNullOrWhiteSpace(text) && !PrivateDetails.IsMatch(text) && !DropTopic.IsMatch(text) &&
                 !NeedQuiet.IsMatch(text) && !ContinueLater.IsMatch(text) &&
                 !Regex.IsMatch(text, @"自杀|自残|家暴|性侵|病危|去世|葬礼|不要再提|不想提起|\[\[");
+        }
+
+        internal static HashSet<string> LetterKeywords(string text)
+        {
+            var words = Terms(text);
+            words.ExceptWith(MemoryConnectives);
+            return words;
+        }
+
+        private static readonly Regex ShortResult = new Regex(@"^(?:嗯[，, ]*)?(?:我)?(?:终于|顺利|总算)?(?:过了|通过了|没过|没通过|结束了|搞定了|拿到结果了)[啦啊呀了。！!～\s]*$");
+        private static readonly Regex OtherPersonsResult = new Regex(@"(?:室友|同事|朋友|同学|同桌|[他她])(?:的)?(?:那[场个次])?(?:答辩|面试|汇报|考试|比赛)");
+        private static readonly Regex InvitationSubjects = new Regex(@"答辩|面试|汇报|考试|比赛|演出|作业|评审");
+
+        private static bool FinishedInvitation(StoredPersona owner, string input, bool sameTopic, bool withdrawalsOnly)
+        {
+            var topic = owner.OpenTopic;
+            if (input.Contains("？") || input.Contains("?") || OtherSubject.IsMatch(input) || OtherPersonsResult.IsMatch(input) ||
+                Regex.IsMatch(input, @"希望|要是|如果|还没(?:有)?(?:结束|搞定|解决|拿到结果)|不知道.{0,4}(?:过没过|通过)|没过(?:怎么|的话|之前)")) return false;
+            if (withdrawalsOnly) {
+                // A recent answer may inherit a Zhihu permission. The user's own explicit report
+                // can withdraw an existing invitation without consulting that article or its replies.
+                if (!sameTopic || !input.Contains("我") || ShortResult.IsMatch(input) || !FinishedTopic.IsMatch(input) ||
+                    Regex.IsMatch(input, @"帖子|文章|原文|文中|评论|作者|题主|书里|主角|主人公|他人|别人|有人")) return false;
+                var subjects = InvitationSubjects.Matches(topic.Quote).Cast<Match>().ToList();
+                if (subjects.Count > 0) return subjects.Any(m => input.Contains(m.Value));
+                var words = LetterKeywords(input);
+                return LetterKeywords(topic.Quote).Count(words.Contains) >= 2;
+            }
+            if (!ShortResult.IsMatch(input)) return sameTopic && FinishedTopic.IsMatch(input);
+
+            // A bare “过了！” has no subject. Resolve it only against the immediately preceding
+            // conversation or an actual letter about this invitation, never an unrelated future plan.
+            long round = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2);
+            var latest = (owner.Letters ?? Enumerable.Empty<ChatLetter>()).LastOrDefault(l => l.Body != null && l.AfterRound == round);
+            if (latest != null) return latest.Receipt == "topic:" + topic.Id;
+            if (owner.Turns.Count < 2) return false;
+            var user = owner.Turns[owner.Turns.Count - 2];
+            var answer = owner.Turns.Last();
+            if (user.ForwardedQuote || user.ExcludeFromContext || answer.ExcludeFromContext || user.DiscussionExcerpt != null || user.PictureId != null ||
+                answer.ReadingScope != null || answer.ProfilePermissions != null || AttributedSpeech.IsMatch(user.Content)) return false;
+            if (user.Content.StartsWith(topic.Quote, StringComparison.Ordinal) || user.Content == topic.NewPlan) return true;
+            return InvitationSubjects.Matches(topic.Quote)
+                .Cast<Match>().Any(m => user.Content.Contains(m.Value) && !OtherPersonsResult.IsMatch(user.Content));
         }
 
         private static ChatEntry FeelingWitness(StoredPersona owner, DateTime now, bool invited = false)
@@ -118,7 +164,7 @@ namespace ZhihuPet
             for (int i = owner.Turns.Count - 2; i >= 0; i -= 2) {
                 var user = owner.Turns[i]; var reply = owner.Turns[i + 1];
                 if (user.LearningId != feeling.TurnId) continue;
-                return user.Role == "user" && !user.ExcludeFromContext && !reply.ExcludeFromContext && user.PictureId == null &&
+                return user.Role == "user" && !user.ForwardedQuote && !user.ExcludeFromContext && !reply.ExcludeFromContext && user.PictureId == null &&
                     user.DiscussionExcerpt == null && reply.ReadingScope == null && reply.ProfileRequestKey == null &&
                     reply.ProfilePermissions == null && (reply.Sources == null || reply.Sources.Count == 0) &&
                     (LetterMaterial(user.Content) || invited && owner.OpenTopic != null && user.Content.StartsWith(owner.OpenTopic.Quote, StringComparison.Ordinal)) &&
