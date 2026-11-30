@@ -36,6 +36,7 @@ internal static class CharacterAffectTests
         StructuredFallback();
         MixedDisposition();
         ClosenessReceipts();
+        ConcernOverFourHours();
         var neutral = CharacterAffect.At(new StoredPersona(),Start);
         Check(neutral.Enabled && !neutral.CanClear && neutral.Status.Length == 0 && neutral.First == null &&
             Levels(neutral).SequenceEqual(new[]{52,50,45,25,12}),"initial baseline");
@@ -118,6 +119,26 @@ internal static class CharacterAffectTests
             CompanionService.FeelingContext(sameDay,"然后呢？",Start) != null,
             "only a concrete shared detail or a standalone continuation recalls the previous quote");
         Console.WriteLine("Character affect passed: all reactions, intensity, mixed independent axes, decay, restart, corrections, gift idempotence and bounds.");
+    }
+
+    private static void ConcernOverFourHours()
+    {
+        var owner = new StoredPersona();
+        After(owner,Reaction("挂心",0,null,"明显"));
+        var json = new JavaScriptSerializer();
+        string savedAtStart = json.Serialize(owner);
+        int[] minutes = {0,25,60,120,180,240};
+        int[] expected = {27,23,19,15,13,12};
+        for (int i = 0; i < minutes.Length; i++)
+        {
+            DateTime when = Start.AddMinutes(minutes[i]);
+            int observed = CharacterAffect.At(owner,when).Concern;
+            Check(observed == expected[i],"concern shown after " + minutes[i] + " minutes");
+            // Reopen the original save directly at this time without checking it in between.
+            var reopened = json.Deserialize<StoredPersona>(savedAtStart);
+            Check(CharacterAffect.At(reopened,when).Concern == observed,
+                "elapsed time while closed counts toward concern at minute " + minutes[i]);
+        }
     }
 
     private static void MixedDisposition()
