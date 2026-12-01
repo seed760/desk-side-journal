@@ -63,6 +63,42 @@ namespace ZhihuPet
             return result.GetAwaiter().GetResult();
         }
 
+        private static void CheckDotMotion(WebView2 view)
+        {
+            foreach (var preference in new[] { "no-preference", "reduce" })
+            {
+                var media = view.CoreWebView2.CallDevToolsProtocolMethodAsync("Emulation.setEmulatedMedia",
+                    "{\"features\":[{\"name\":\"prefers-reduced-motion\",\"value\":\"" + preference + "\"}]}");
+                Wait(() => media.IsCompleted, "Apply the motion preference.");
+                media.GetAwaiter().GetResult();
+                Check(Script(view, @"(() => {
+                    if (!matchMedia('(prefers-reduced-motion: " + preference + @")').matches) return false;
+                    const background = () => getComputedStyle(document.body, '::before');
+                    if (!background().backgroundImage.includes('radial-gradient')) return false;
+                    const drift = document.body.getAnimations({ subtree: true }).find(a => a.animationName === 'dot-drift');
+                    if (matchMedia('(prefers-reduced-motion: reduce)').matches)
+                        return !drift && background().transform === 'none';
+                    if (!drift) return false;
+
+                    drift.pause();
+                    const duration = drift.effect.getTiming().duration;
+                    const [tileX, tileY] = background().backgroundSize.split(' ').map(parseFloat);
+                    const panel = document.querySelector('.machine');
+                    const bounds = JSON.stringify(panel.getBoundingClientRect());
+                    function offset(fraction) {
+                        drift.currentTime = duration * fraction;
+                        return new DOMMatrixReadOnly(background().transform);
+                    }
+                    const start = offset(0), half = offset(.5), end = offset(1);
+                    return duration >= 4000 && Math.abs(half.m41 - start.m41) === tileX / 2 &&
+                        Math.abs(half.m42 - start.m42) === tileY / 2 &&
+                        start.m41 === end.m41 && start.m42 === end.m42 &&
+                        bounds === JSON.stringify(panel.getBoundingClientRect()) &&
+                        document.documentElement.scrollWidth === document.documentElement.clientWidth;
+                })()") == "true", "The dotted backdrop follows the system motion setting and loops behind a stationary game.");
+            }
+        }
+
         private static void CheckScenery(WebView2 view)
         {
             // Use the shipped renderer at the same position and clock so any differences
@@ -127,6 +163,7 @@ namespace ZhihuPet
                 Wait(() => Script(view, "!!document.querySelector('#action') && !document.querySelector('#action').disabled") == "true",
                     "The real sprite loaded and the start button is enabled.");
                 Check(view.CoreWebView2.Source == "https://kanshan-run.invalid/index.html", "The native window hosts the local bundle.");
+                CheckDotMotion(view);
                 CheckScenery(view);
                 // Send both presses between physics updates, as can happen on a 30 Hz display.
                 // Observe the page's live game so this covers the keyboard handler as well as physics.
