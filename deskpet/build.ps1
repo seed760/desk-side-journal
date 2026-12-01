@@ -69,6 +69,9 @@ if ($Release) {
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\maoken-zhuyuan\LICENSE.txt') -Destination (Join-Path $package 'MaokenZhuyuan-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\851mkpop\NOTICE.txt') -Destination (Join-Path $package '851MkPOP-NOTICE.txt')
         Copy-MotionClips (Join-Path $export "deskpet\art") $package
+        $games = Join-Path $package 'minigames'
+        $null = New-Item -ItemType Directory -Path $games
+        Copy-Item -LiteralPath (Join-Path $export 'deskpet\minigames\kanshan-run') -Destination $games -Recurse -Exclude '*.test.cjs'
         Copy-WebViewSdk $package
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\vendor\mood-tone\LICENSE.txt') -Destination (Join-Path $package 'mood-tone-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\naikai\LICENSE.txt') -Destination (Join-Path $package 'Naikai-LICENSE.txt')

@@ -111,12 +111,12 @@ namespace ZhihuPet
             actions.ColumnDefinitions.Add(Paper.Col()); actions.ColumnDefinitions.Add(Paper.Col(true)); actions.ColumnDefinitions.Add(Paper.Col());
             Paper.Put(actions, Paper.Text("原消息日期", 11, Paper.Soft));
             reference.Width = 112; reference.FontSize = 12; reference.Language = Language;
-            reference.SelectedDate = DateTime.Today;
-            reference.SelectedDateChanged += delegate { referenceIsToday = !reference.SelectedDate.HasValue || reference.SelectedDate.Value.Date == DateTime.Today; };
+            reference.SelectedDate = BeijingTime.Today;
+            reference.SelectedDateChanged += delegate { referenceIsToday = !reference.SelectedDate.HasValue || reference.SelectedDate.Value.Date == BeijingTime.Today; };
             reference.Margin = new Thickness(4, 0, 3, 0); reference.HorizontalAlignment = HorizontalAlignment.Left;
-            reference.ToolTip = "默认按今天理解“明天”和“下周一”";
+            reference.ToolTip = "默认按北京日期理解“明天”和“下周一”";
             AutomationProperties.SetName(reference, "原消息日期"); Paper.Put(actions, reference, 0, 1);
-            Action makeDraft = delegate { StartReview(source.Text, referenceIsToday ? DateTime.Today : reference.SelectedDate, null); };
+            Action makeDraft = delegate { StartReview(source.Text, referenceIsToday ? BeijingTime.Today : reference.SelectedDate, null); };
             var extract = SmallButton("整理成待办", makeDraft, true);
             Paper.Put(actions, extract, 0, 2);
             extract.IsEnabled = false;
@@ -131,7 +131,7 @@ namespace ZhihuPet
             content.Children.Add(actions);
             var card = Paper.Card(content, new Thickness(3), Paper.White, Paper.ColorOf("#B6C8C4"), 10);
             card.Margin = new Thickness(0, 8, 0, 0); composerPanel.Children.Add(card);
-            composerPanel.Loaded += delegate { if (referenceIsToday) reference.SelectedDate = DateTime.Today; };
+            composerPanel.Loaded += delegate { if (referenceIsToday) reference.SelectedDate = BeijingTime.Today; };
         }
 
         private void SwitchPage(bool showNotices)
@@ -294,7 +294,7 @@ namespace ZhihuPet
 
         private static string DueLabel(AgendaItem item)
         {
-            return item.DueUtc == null ? "截止未定" : AgendaStore.Parse(item.DueUtc).ToLocalTime().ToString("MM/dd HH:mm", CultureInfo.InvariantCulture);
+            return item.DueUtc == null ? "截止未定" : BeijingTime.At(AgendaStore.Parse(item.DueUtc)).ToString("MM/dd HH:mm", CultureInfo.InvariantCulture);
         }
 
         internal static string NoticeLabel(AgendaItem item)
@@ -358,7 +358,7 @@ namespace ZhihuPet
         internal void CheckReminders()
         {
             if (stopped) return;
-            DateTimeOffset now = DateTimeOffset.Now;
+            DateTimeOffset now = BeijingTime.Now;
             if (PocketStorageIssue == null && !items.Any(i => AgendaStore.NeedsAdvance(i, now, retentionHours))) return;
             var changes = new List<AgendaItem>();
             if (!TryUpdate(() => store.Advance(now, changes), true) || changes.Count == 0) return;

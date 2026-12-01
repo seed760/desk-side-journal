@@ -40,7 +40,7 @@ namespace ZhihuPet
             var calendar = Paper.Text("", 11, Paper.Soft, false);
             calendar.Margin = new Thickness(0, 0, 9, 0);
             Action setDate = delegate {
-                calendar.Text = DateTime.Now.ToString("M月d日  ddd", CultureInfo.GetCultureInfo("zh-CN"));
+                calendar.Text = BeijingTime.Now.ToString("M月d日  ddd", CultureInfo.GetCultureInfo("zh-CN"));
             };
             setDate(); Activated += delegate { setDate(); };
             tools.Children.Add(calendar);

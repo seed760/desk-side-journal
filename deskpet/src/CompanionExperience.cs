@@ -75,9 +75,9 @@ namespace ZhihuPet
             var f = p.Feeling;
             var lines = new List<string>();
             if (f != null && f.AtUtc > p.FeelingClearedUtc.GetValueOrDefault() && !String.IsNullOrWhiteSpace(f.Quote) &&
-                Feelings.Contains(f.First) && Fresh(f.AtUtc,now,TimeSpan.FromHours(2))) {
+                Feelings.Contains(f.First) && MoodClock.Fresh(p,f.AtUtc,now,TimeSpan.FromHours(2))) {
                 var feelings = String.Join("、",new[] {f.First,f.Second}.Where(Feelings.Contains));
-                bool recent = Fresh(f.AtUtc,now,TimeSpan.FromMinutes(25));
+                bool recent = MoodClock.Fresh(p,f.AtUtc,now,TimeSpan.FromMinutes(25));
                 string closeness = recent && f.FeelsCloser ? "，这会儿想跟你亲近一点" : "";
                 lines.Add((recent ? "此刻" : "渐渐平复") + " · " + feelings + closeness + "　「"+f.Quote+"」");
             }
@@ -113,7 +113,7 @@ namespace ZhihuPet
                 if (entry.ProfileSource != null) permissions.Add(entry.ProfileSource);
                 if (entry.ActivitySource != null) permissions.Add(entry.ActivitySource);
                 return "\n【知乎娘自己的阅读手帐】" + Serializer().Serialize(new {
-                    帖子 = Clip(entry.Title,160), 阅读本地时间 = entry.ReadUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+                    帖子 = Clip(entry.Title,160), 阅读北京时间 = BeijingTime.FromUtc(entry.ReadUtc).ToString("yyyy-MM-dd HH:mm"),
                     确实读过的摘录 = Clip(entry.Summary,460),
                     当时的个人看法 = String.IsNullOrWhiteSpace(entry.Reflection) ? null : Clip(entry.Reflection,180) }) +
                     "\n这项阅读已经结束。按记录时间、摘要和自己的心得回答，不补全全文，也不要说主人看过或同意。";
@@ -350,9 +350,9 @@ namespace ZhihuPet
         private static void KeepFeeling(StoredPersona owner, CharacterFeeling suggestion, DateTime now)
         {
             if (suggestion == null || owner.PauseEmotionalContinuity || suggestion.AtUtc <= owner.FeelingClearedUtc ||
-                !Fresh(suggestion.AtUtc,now,TimeSpan.FromHours(2))) return;
+                !MoodClock.Fresh(owner,suggestion.AtUtc,now,TimeSpan.FromHours(2))) return;
             if (owner.Feeling != null && (owner.Feeling.AtUtc >= suggestion.AtUtc ||
-                Fresh(owner.Feeling.AtUtc,now,TimeSpan.FromHours(2)) && owner.Feeling.Quote == suggestion.Quote)) return;
+                MoodClock.Fresh(owner,owner.Feeling.AtUtc,now,TimeSpan.FromHours(2)) && owner.Feeling.Quote == suggestion.Quote)) return;
             if (!CharacterAffect.Record(owner,suggestion,now)) return;
             owner.Feeling = suggestion;
         }
@@ -388,7 +388,7 @@ namespace ZhihuPet
                 Regex.IsMatch(input,@"提醒我|不要|不会|不用|不想|不打算|别再|[?？]")) return;
             var quote = Clip(input,160);
             DateTime from = utc.AddMinutes(45);
-            var local = new DateTimeOffset(utc.ToUniversalTime()).ToLocalTime();
+            var local = BeijingTime.FromWall(BeijingTime.FromUtc(utc));
             var planned = AgendaDates.Read(input,local);
             if (rescheduled && !planned.HasValue) { p.OpenTopic = null; return; }
             if (planned.HasValue) {
@@ -444,11 +444,11 @@ namespace ZhihuPet
             var f = owner.Feeling;
             if (owner.PauseEmotionalContinuity || f == null || f.AtUtc <= owner.FeelingClearedUtc.GetValueOrDefault() ||
                 !Feelings.Contains(f.First) || String.IsNullOrWhiteSpace(f.Quote) ||
-                !Fresh(f.AtUtc,now,TimeSpan.FromHours(2)) || CorrectFeeling.IsMatch(input) || ConcreteRequest.IsMatch(input)) return null;
+                !MoodClock.Fresh(owner,f.AtUtc,now,TimeSpan.FromHours(2)) || CorrectFeeling.IsMatch(input) || ConcreteRequest.IsMatch(input)) return null;
             if (!forLetter && (PracticalSpeech.IsMatch(input) || ConversationalPause.IsMatch(input) || DirectDistress.IsMatch(input))) return null;
             bool related = Terms(FeelingGlue.Replace(input," ")).Overlaps(Terms(FeelingGlue.Replace(f.Quote," "))) ||
                 (!forLetter && MoodQuestion.IsMatch(input));
-            bool recent = Fresh(f.AtUtc,now,TimeSpan.FromMinutes(25));
+            bool recent = MoodClock.Fresh(owner,f.AtUtc,now,TimeSpan.FromMinutes(25));
             if (!related && (!recent || !forLetter && !BareContinuation.IsMatch(input))) return null;
             return Serializer().Serialize(new { 主人的原话 = f.Quote, 知乎娘当时的感受 = String.Join("、",
                 new[] { f.First, f.Second }.Where(Feelings.Contains)), 此刻 = recent ? "还有些余味" : "已慢慢平复" });
@@ -460,7 +460,7 @@ namespace ZhihuPet
                 Regex.IsMatch(input,@"三子棋|井字棋|棋[盘局子]|下棋|[那这上刚]一?局|刚才.{0,8}[输赢]|哪[一条步手]+.{0,4}[赢输]|最后一[手子]"))
                 return "【最近结束的三子棋 · 程序记录】"+Serializer().Serialize(new { 胜负=p.LastGame.Result,
                     最后一手=p.LastGame.LastMove, 连线=p.LastGame.Line, 用户执子="叉", 知乎娘执子="圈",
-                    终局时间=p.LastGame.AtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") })+"。只依据实际棋盘谈这局。";
+                    终局时间=BeijingTime.FromUtc(p.LastGame.AtUtc).ToString("yyyy-MM-dd HH:mm") })+"。只依据实际棋盘谈这局。";
             var feeling = FeelingContext(p,input,now);
             if (feeling != null) return "【短时心情】"+feeling+"。这是你当时的反应。这句用得上就自然接下去。对方换了意思、需要具体帮助或只想让你听，就照他现在的意思回。他没讲过的感受和后续进展都还不知道。";
             if (!p.PauseEmotionalContinuity && MoodQuestion.IsMatch(input))
@@ -514,9 +514,9 @@ namespace ZhihuPet
             TimeSpan age = now.ToUniversalTime() - stamp.ToUniversalTime();
             if (age < TimeSpan.Zero) return false;
             if (Regex.IsMatch(input, "刚才|刚刚|正在|刚读|刚看")) return age < TimeSpan.FromHours(1);
-            var day = stamp.ToLocalTime().Date;
-            if (input.Contains("今天")) return day == now.ToLocalTime().Date;
-            if (input.Contains("昨天")) return day == now.ToLocalTime().Date.AddDays(-1);
+            var day = BeijingTime.FromUtc(stamp).Date;
+            if (input.Contains("今天")) return day == BeijingTime.FromUtc(now).Date;
+            if (input.Contains("昨天")) return day == BeijingTime.FromUtc(now).Date.AddDays(-1);
             return age <= TimeSpan.FromDays(7);
         }
     }

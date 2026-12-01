@@ -45,6 +45,7 @@ namespace ZhihuPet
         public string ReadingScope { get; set; }
         public string ProfileRequestKey { get; set; }
         public string[] ProfilePermissions { get; set; }
+        public string[] AgendaItemIds { get; set; }
         public string ProfileWebOwner { get; set; }
         public string LearningId { get; set; }
         public string MoodReview { get; set; }
@@ -72,6 +73,7 @@ namespace ZhihuPet
 
     internal sealed class StoredPersona : PersonaProfile
     {
+        internal MoodClock EmotionalClock;
         public CharacterFeeling Feeling { get; set; }
         public List<AffectEvent> AffectEvents { get; set; }
         public DateTime? AffectTrimmedThroughUtc { get; set; }
@@ -369,6 +371,21 @@ namespace ZhihuPet
                         return receipt;
                     }, true, cleanPictures: true);
                 }
+                var agenda = !forwarded && image == null && discussion == null ? AgendaChat.Parse(userText,persona.Turns) : null;
+                var agendaReply = agenda == null ? null : agenda.Answer(DataDirectory,question.SentAtUtc.Value);
+                if (agendaReply != null)
+                {
+                    return Access(s => {
+                        cancellation.ThrowIfCancellationRequested();
+                        if (s.ConversationRevision != atStart.ConversationRevision)
+                            throw new OperationCanceledException("会话已变更，请再试一次。");
+                        question.ExcludeFromContext = true; question.LearningReviewed = true;
+                        agendaReply.Role = "assistant"; agendaReply.ExcludeFromContext = true;
+                        AppendTurns(s.Character(persona.Id), question, agendaReply);
+                        s.ConversationRevision++;
+                        return agendaReply;
+                    }, true);
+                }
                 var lookup = !forwarded && image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
                 var recalled = new List<MemoryNode>();
                 FeelingReceipt moodReceipt = null;
@@ -398,6 +415,7 @@ namespace ZhihuPet
                             (discussion == null || ZhihuOfficialClient.PostKey(n.Url) != ZhihuOfficialClient.PostKey(discussion.Url)));
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory,
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded);
+                    context[0]["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
                     usesScopedHistory |= readingScoped;
                     if (discussion != null)
                     {
@@ -890,6 +908,9 @@ namespace ZhihuPet
                     bool upgraded = !state.DeepSeekDefaultsApplied;
                     if (upgraded) UpgradeProviderDefaults(state);
                     ChatDataDirectory = Path.GetDirectoryName(statePath);
+                    var clock = emotionalClock;
+                    if (clock == null && File.Exists(MoodClockPath)) clock = ReadMoodClock(false);
+                    foreach (var owner in state.Characters) owner.EmotionalClock = clock;
                     T result = action(state);
                     if (!exists || upgraded || (persist && (persistIf == null || persistIf(result))))
                     {

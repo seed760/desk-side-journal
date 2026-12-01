@@ -117,7 +117,7 @@ namespace ZhihuPet
             {
                 ReanchorTools();
                 RefreshFigureMotion();
-                ShowBubble(prefs.Sleeping ? "我再眯一会儿。点我就醒。" : "我在这儿。点我聊天，右键还有别的玩法。", 7);
+                ShowBubble(prefs.Sleeping ? "我再眯一会儿。点我就醒。" : "看这里", 7);
             };
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
             {

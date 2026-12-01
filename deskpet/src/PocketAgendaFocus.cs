@@ -147,8 +147,8 @@ namespace ZhihuPet
             Paper.Put(row, check);
             if (item.DueUtc != null && !item.Done)
             {
-                var due = AgendaStore.Parse(item.DueUtc).ToLocalTime();
-                string format = due.Date == DateTime.Today ? "HH:mm" : "M/d";
+                var due = BeijingTime.At(AgendaStore.Parse(item.DueUtc));
+                string format = due.Date == BeijingTime.Today ? "HH:mm" : "M/d";
                 var when = Paper.Text(due.ToString(format, CultureInfo.InvariantCulture), 11, Paper.Blue);
                 when.Margin = new Thickness(5, 0, 0, 0);
                 when.ToolTip = due.ToString("M 月 d 日 HH:mm", CultureInfo.InvariantCulture);

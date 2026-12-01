@@ -192,7 +192,7 @@ namespace ZhihuPet
             var node = selected;
             var meta = node.Kind == MemoryKind.Identity ? "常驻 · 每次聊天都会想起" :
                 (node.Pinned ? "已固定 · 长期保留" : "记忆强度 " + node.Strength.ToString("P0")) +
-                "  ·  " + node.UpdatedUtc.ToLocalTime().ToString("MM.dd");
+                "  ·  " + BeijingTime.FromUtc(node.UpdatedUtc).ToString("MM.dd");
             var heading = new WrapPanel();
             var kind = Paper.Text(NodeLabel(node), 15, Paper.Ink, true); kind.Margin = new Thickness(0,0,9,1); heading.Children.Add(kind);
             heading.Children.Add(Paper.Text(meta, 11, Paper.Soft)); detail.Children.Add(heading);

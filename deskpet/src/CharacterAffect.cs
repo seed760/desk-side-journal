@@ -113,12 +113,6 @@ namespace ZhihuPet
             }
         }
 
-        private static bool Active(DateTime at, DateTime now)
-        {
-            TimeSpan age = now - at;
-            return age >= TimeSpan.Zero && age < Lifetime;
-        }
-
         private static double Weight(string strength)
         { return strength == "轻" ? .55 : strength == "强" ? 1.25 : 1; }
 
@@ -170,10 +164,11 @@ namespace ZhihuPet
                 else if (e.First == null || !Reactions.TryGetValue(e.First,out shift)) continue;
                 if (!result.LatestContributionUtc.HasValue || result.LatestContributionUtc.Value < e.AtUtc)
                     result.LatestContributionUtc = e.AtUtc;
-                if (!Active(e.AtUtc,now)) continue;
+                var elapsed = MoodClock.Age(owner,e.AtUtc,now);
+                if (elapsed < TimeSpan.Zero || elapsed >= Lifetime) continue;
                 result.HasActiveContribution = true;
-                double age = (now-e.AtUtc).TotalMinutes;
-                // The early reaction is distinct; older influences continuously meet baseline at 4h.
+                double age = elapsed.TotalMinutes;
+                // A contribution reaches baseline at four effective hours.
                 double fade = Math.Exp(-age / 100) * (1 - age / Lifetime.TotalMinutes);
                 if (e.Gift != null) {
                     Add(totals,shift,fade);
@@ -193,15 +188,15 @@ namespace ZhihuPet
             result.Concern = Level(result.Concern,totals[4]);
             var current = owner.Feeling;
             if (current != null && current.First != null && Reactions.ContainsKey(current.First) &&
-                !String.IsNullOrWhiteSpace(current.Quote) && Active(current.AtUtc,now) &&
-                (now-current.AtUtc).TotalHours < 2 && current.AtUtc > owner.FeelingClearedUtc.GetValueOrDefault()) {
+                !String.IsNullOrWhiteSpace(current.Quote) && MoodClock.Fresh(owner,current.AtUtc,now,TimeSpan.FromHours(2)) &&
+                current.AtUtc > owner.FeelingClearedUtc.GetValueOrDefault()) {
                 result.First = current.First;
                 if (current.Second != null && current.Second != current.First && Reactions.ContainsKey(current.Second)) result.Second = current.Second;
-                result.FeelingIsFading = (now-current.AtUtc).TotalMinutes >= 25;
+                result.FeelingIsFading = !MoodClock.Fresh(owner,current.AtUtc,now,TimeSpan.FromMinutes(25));
                 result.FeelsCloser = current.FeelsCloser && !result.FeelingIsFading;
             }
             result.Status = CompanionService.ExperienceStatus(owner,now);
-            if (gift != null && (now-gift.AtUtc).TotalHours < 2) {
+            if (gift != null && MoodClock.Fresh(owner,gift.AtUtc,now,TimeSpan.FromHours(2))) {
                 string effect = gift.Gift == "novelty" ? "添了点新鲜感" : gift.Gift == "rest" ? "松快了一些" : "添了点好心情";
                 result.Status += (result.Status.Length == 0 ? "" : "\n") + "收到的小礼物" + effect + "。";
             }
@@ -211,10 +206,10 @@ namespace ZhihuPet
 
         private static bool AddEvent(StoredPersona owner, AffectEvent entry, DateTime now)
         {
-            if (owner.PauseEmotionalContinuity || !Active(entry.AtUtc,now) ||
+            if (owner.PauseEmotionalContinuity || !MoodClock.Fresh(owner,entry.AtUtc,now,Lifetime) ||
                 entry.AtUtc <= owner.FeelingClearedUtc.GetValueOrDefault() ||
                 entry.AtUtc <= owner.AffectTrimmedThroughUtc.GetValueOrDefault()) return false;
-            var events = RecordedEvents(owner).Where(e => Active(e.AtUtc,now)).OrderBy(e => e.AtUtc).ToList();
+            var events = RecordedEvents(owner).Where(e => MoodClock.Fresh(owner,e.AtUtc,now,Lifetime)).OrderBy(e => e.AtUtc).ToList();
             if (events.Any(e => entry.Id != null && e.Id == entry.Id ||
                 entry.MessageKey != null && e.MessageKey == entry.MessageKey)) return false;
             if (events.Count >= MaxEvents && entry.AtUtc <= events[events.Count-MaxEvents].AtUtc) return false;
@@ -244,7 +239,7 @@ namespace ZhihuPet
         internal static void Retract(StoredPersona owner, DateTime now)
         {
             var recent = owner.Feeling;
-            var events = RecordedEvents(owner).Where(e => Active(e.AtUtc,now)).ToList();
+            var events = RecordedEvents(owner).Where(e => MoodClock.Fresh(owner,e.AtUtc,now,Lifetime)).ToList();
             var target = recent == null ? events.Where(e => e.Gift == null).OrderByDescending(e => e.AtUtc).FirstOrDefault() :
                 events.FirstOrDefault(e => e.Gift == null && e.AtUtc == recent.AtUtc);
             if (target != null) events.Remove(target);

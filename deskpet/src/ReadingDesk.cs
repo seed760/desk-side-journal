@@ -191,7 +191,7 @@ namespace ZhihuPet
                     headingText.Margin = new Thickness(0,5,0,2); item.Children.Add(headingText);
                     item.Children.Add(Paper.Text(entry.Reflection, 14, Paper.Ink));
                 }
-                var why = Paper.Text(entry.ReadUtc.ToLocalTime().ToString("MM/dd HH:mm") + "  ·  " + entry.Reason +
+                var why = Paper.Text(BeijingTime.FromUtc(entry.ReadUtc).ToString("MM/dd HH:mm") + "  ·  " + entry.Reason +
                     "  ·  " + entry.ReflectionStatusLabel, 12, Paper.Soft);
                 why.Margin = new Thickness(0,4,0,2); item.Children.Add(why);
                 if (!String.IsNullOrWhiteSpace(entry.Summary))

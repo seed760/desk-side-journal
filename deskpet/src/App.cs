@@ -104,6 +104,7 @@ namespace ZhihuPet
                                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
                         if (data == null) return;
                         service = new CompanionService(Art.ReadPersona(), data);
+                        service.StartMoodClock();
                         zhihu = service.Zhihu;
                         var panel = new DeskPanel(service);
                         JournalFeedback.Install(panel.DesktopPrefs);
@@ -131,6 +132,7 @@ namespace ZhihuPet
                     }
                     finally
                     {
+                        if (service != null) service.StopMoodClock();
                         if (service != null) service.StopMemoryLearning();
                         if (zhihu != null) zhihu.StopFavoritesSync();
                         if (listener != null) listener.Unregister(null);

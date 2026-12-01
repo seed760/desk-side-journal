@@ -36,7 +36,7 @@ internal static class CharacterAffectTests
         StructuredFallback();
         MixedDisposition();
         ClosenessReceipts();
-        ConcernOverFourHours();
+        MoodClockTransitions();
         var neutral = CharacterAffect.At(new StoredPersona(),Start);
         Check(neutral.Enabled && !neutral.CanClear && neutral.Status.Length == 0 && neutral.First == null &&
             Levels(neutral).SequenceEqual(new[]{52,50,45,25,12}),"initial baseline");
@@ -57,7 +57,7 @@ internal static class CharacterAffectTests
         Check(!CharacterAffect.Record(mixedOwner,duplicateText,duplicateText.AtUtc),"same text with a new turn id cannot stack");
         var later = CharacterAffect.At(mixedOwner,Start.AddMinutes(55));
         Check(later.Joy < mixed.Joy && later.Joy > neutral.Joy && later.First == "雀跃","continuous decay");
-        Check(CharacterAffect.At(mixedOwner,Start.AddHours(2)).First == null &&
+        Check(CharacterAffect.At(mixedOwner,Start.AddHours(2.5)).First == null &&
             Levels(CharacterAffect.At(mixedOwner,Start.AddDays(1))).SequenceEqual(Levels(neutral)),"old feelings retire, absence incurs no debt");
 
         var old = new StoredPersona { Feeling = Reaction("好奇",0) };
@@ -121,24 +121,78 @@ internal static class CharacterAffectTests
         Console.WriteLine("Character affect passed: all reactions, intensity, mixed independent axes, decay, restart, corrections, gift idempotence and bounds.");
     }
 
-    private static void ConcernOverFourHours()
+    private static void MoodClockTransitions()
     {
         var owner = new StoredPersona();
         After(owner,Reaction("挂心",0,null,"明显"));
         var json = new JavaScriptSerializer();
-        string savedAtStart = json.Serialize(owner);
-        int[] minutes = {0,25,60,120,180,240};
+        var clock = new MoodClock();
+        owner.EmotionalClock = clock;
+        clock.Resume(Start);
+        double[] minutes = {0,31.25,75,150,225,300};
         int[] expected = {27,23,19,15,13,12};
+        var closed = new MoodClock();
+        closed.Resume(Start); closed.Checkpoint(Start,true);
+        var savedOwner = json.Deserialize<StoredPersona>(json.Serialize(owner));
+        savedOwner.EmotionalClock = json.Deserialize<MoodClock>(json.Serialize(closed));
         for (int i = 0; i < minutes.Length; i++)
         {
             DateTime when = Start.AddMinutes(minutes[i]);
-            int observed = CharacterAffect.At(owner,when).Concern;
-            Check(observed == expected[i],"concern shown after " + minutes[i] + " minutes");
-            // Reopen the original save directly at this time without checking it in between.
-            var reopened = json.Deserialize<StoredPersona>(savedAtStart);
-            Check(CharacterAffect.At(reopened,when).Concern == observed,
-                "elapsed time while closed counts toward concern at minute " + minutes[i]);
+            Check(CharacterAffect.At(owner,when).Concern == expected[i],"online concern at minute " + minutes[i]);
+            Check(CharacterAffect.At(savedOwner,Start.AddMinutes(minutes[i]*10)).Concern == expected[i],
+                "a saved feeling after ten times as many offline minutes");
         }
+
+        clock.Checkpoint(Start.AddMinutes(20),true);
+        clock.Resume(Start.AddMinutes(70)); clock.Resume(Start.AddMinutes(70));
+        DateTime last = Start.AddMinutes(80);
+        clock.Checkpoint(last,false);
+        Check(MoodClock.Age(owner,Start,last).TotalMinutes == 28,"20 online, 50 offline, 10 online; duplicate resume has no effect");
+        var recovered = json.Deserialize<MoodClock>(json.Serialize(clock));
+        savedOwner.EmotionalClock = recovered;
+        recovered.Resume(last.AddMinutes(100));
+        Check(MoodClock.Age(savedOwner,Start,last.AddMinutes(100)).TotalMinutes == 36,"unconfirmed time after the last saved heartbeat resumes as offline");
+        Check(MoodClock.Age(owner,Start.AddMinutes(10),last).TotalMinutes == 20,
+            "a delayed model judgment uses the originating message time, not the current session start");
+        clock.Resume(last.AddHours(1),true);
+        Check(MoodClock.Age(owner,Start,last.AddHours(1)) == TimeSpan.FromMinutes(32.8),
+            "a missed suspend with a resume notification charges the unconfirmed interval at the offline rate");
+        var legacy = new StoredPersona { EmotionalClock = new MoodClock() };
+        legacy.EmotionalClock.Resume(Start.AddHours(6));
+        Check(MoodClock.Age(legacy,Start,Start.AddHours(6)).TotalHours == 6,
+            "already-settled legacy feelings retain their full pre-upgrade age");
+        ClockOnDisk();
+    }
+
+    private static void ClockOnDisk()
+    {
+        var path = Path.Combine(Path.GetTempPath(),"ZhihuPet-mood-clock-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        try {
+            var service = new CompanionService("测试人设",path);
+            service.StartMoodClock();
+            string checkpoint = Path.Combine(path,"mood-clock.json");
+            var first = MoodClock.Load(checkpoint);
+            Check(first.Sessions.Count == 1,"opening the desktop writes a durable session start");
+            service.MoodPowerChanged(true);
+            long suspended = MoodClock.Load(checkpoint).Sessions.Last().End;
+            Thread.Sleep(30);
+            service.MoodPowerChanged(false);
+            service.StopMoodClock();
+            var again = new CompanionService("测试人设",path);
+            Thread.Sleep(30);
+            again.StartMoodClock(); again.StopMoodClock();
+            var persisted = MoodClock.Load(checkpoint);
+            Check(persisted.Sessions.Count == 3 && persisted.Sessions[0].End == suspended &&
+                persisted.Sessions[1].Start > suspended && persisted.Sessions[2].Start > persisted.Sessions[1].End,
+                "suspend and exit finish intervals; a second service resumes without counting the closed gaps as online");
+            File.WriteAllText(checkpoint,"{truncated");
+            var repaired = new CompanionService("测试人设",path);
+            repaired.StartMoodClock(); repaired.StopMoodClock();
+            Check(Directory.GetFiles(path,"mood-clock.json.invalid-*").Length == 1 && MoodClock.Load(checkpoint).Sessions.Count == 1,
+                "a damaged auxiliary clock preserves its bytes and the desktop can restart");
+        }
+        finally { Directory.Delete(path,true); }
     }
 
     private static void MixedDisposition()
@@ -161,11 +215,11 @@ internal static class CharacterAffectTests
         var serializer = new JavaScriptSerializer();
         var restored = serializer.Deserialize<StoredPersona>(serializer.Serialize(owner));
         Check(CharacterAffect.At(restored,Start.AddMinutes(10)).FeelsCloser,"a brief feeling survives restarting without resetting its age");
-        var fading = CharacterAffect.At(restored,Start.AddMinutes(25));
+        var fading = CharacterAffect.At(restored,Start.AddMinutes(31.25));
         Check(!fading.FeelsCloser && !fading.Status.Contains("亲近") && fading.PresentDisposition(true).Contains("淡了"),
             "a past moment of closeness does not become the relationship");
-        Check(CharacterAffect.At(restored,Start.AddHours(2)).First == null &&
-            CharacterAffect.At(restored,Start.AddHours(4)).PresentDisposition(true) == "", "expired events leave no ghost stance");
+        Check(CharacterAffect.At(restored,Start.AddHours(2.5)).First == null &&
+            CharacterAffect.At(restored,Start.AddHours(5)).PresentDisposition(true) == "", "expired events leave no ghost stance");
         Check(CompanionService.FeelingContext(restored,"先别再问那半张车票了",Start) == null &&
             CompanionService.FeelingContext(restored,"车票的价格有什么区别？",Start) == null,
             "needing space or facts suppresses a stored feeling even on precisely the same subject");

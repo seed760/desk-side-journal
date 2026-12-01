@@ -81,14 +81,16 @@ namespace ZhihuPet
                 seconds += amount * scale;
             }
             if (seconds <= 0 || seconds > (DateTimeOffset.MaxValue - reference).TotalSeconds - 86400) return false;
-            due = reference.AddSeconds(seconds);
-            if (reference.Offset == TimeZoneInfo.Local.GetUtcOffset(reference)) due = due.ToLocalTime();
+            due = BeijingTime.At(reference.AddSeconds(seconds));
             action = text.Trim().Substring(elapsed.Length).Trim(' ', '，', ',', '。', '！', '!');
             return true;
         }
 
         internal static bool MentionsTime(string text)
         { return Elapsed.IsMatch(text.Trim()) || Calendar.IsMatch(text) || Relative.IsMatch(text) || Clock.IsMatch(text) || text.Contains("下班前"); }
+
+        internal static bool MentionsDay(string text)
+        { return Calendar.IsMatch(text) || Relative.IsMatch(text); }
 
         internal static bool HasSingleCalendarDeadline(string text)
         {
@@ -113,7 +115,7 @@ namespace ZhihuPet
         {
             DateTimeOffset elapsed; string action;
             if (ElapsedReminder(text, reference, out elapsed, out action)) return elapsed;
-            DateTime day = reference.Date;
+            DateTime day = BeijingTime.At(reference).Date;
             var date = Calendar.Match(text);
             var relative = Relative.Match(text);
             if (date.Success)
@@ -155,10 +157,7 @@ namespace ZhihuPet
             else if (EndOfWork.IsMatch(text)) hour = 18;
             else if (!date.Success && !relative.Success) return null;
             DateTime wall = DateTime.SpecifyKind(day.AddHours(hour).AddMinutes(minute), DateTimeKind.Unspecified);
-            // User-entered reference dates are in the desktop's time zone. Fixtures may carry another fixed offset.
-            if (reference.Offset != TimeZoneInfo.Local.GetUtcOffset(reference)) return new DateTimeOffset(wall, reference.Offset);
-            if (TimeZoneInfo.Local.IsInvalidTime(wall)) return null;
-            return new DateTimeOffset(wall, TimeZoneInfo.Local.GetUtcOffset(wall));
+            return BeijingTime.FromWall(wall);
         }
     }
 }

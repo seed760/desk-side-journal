@@ -33,7 +33,7 @@ namespace ZhihuPet
                         case "unchanged": reason = "已核对，本轮未新增记录"; break;
                         default: continue;
                     }
-                    mood.LastChatReview = "聊天判读  " + question.SentAtUtc.Value.ToLocalTime().ToString("MM-dd HH:mm") + " · " + reason;
+                    mood.LastChatReview = "聊天判读  " + BeijingTime.FromUtc(question.SentAtUtc.Value).ToString("MM-dd HH:mm") + " · " + reason;
                     mood.CanClear = true;
                     break;
                 }
@@ -140,7 +140,7 @@ namespace ZhihuPet
             evidence.Text = state.Status ?? "";
             if (state.LatestContributionUtc.HasValue)
                 evidence.Text += (evidence.Text.Length == 0 ? "" : "\n") + "最近一次变化  " +
-                    state.LatestContributionUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+                    BeijingTime.FromUtc(state.LatestContributionUtc.Value).ToString("yyyy-MM-dd HH:mm");
             if (state.LastChatReview != null)
                 evidence.Text += (evidence.Text.Length == 0 ? "" : "\n") + state.LastChatReview;
             evidence.Visibility = state.Enabled && evidence.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

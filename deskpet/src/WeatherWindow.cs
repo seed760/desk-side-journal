@@ -47,6 +47,18 @@ namespace ZhihuPet
         public WeatherNow current { get; set; }
         public string timezone { get; set; }
         public string timezone_abbreviation { get; set; }
+        public int? utc_offset_seconds { get; set; }
+
+        internal DateTime? BeijingObservationTime()
+        {
+            DateTime wall;
+            if (current == null || !DateTime.TryParseExact(current.time, "yyyy-MM-dd'T'HH:mm",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out wall)) return null;
+            if (timezone == "Asia/Shanghai") return wall;
+            if (!utc_offset_seconds.HasValue || Math.Abs((long)utc_offset_seconds.Value) > 14 * 3600 ||
+                utc_offset_seconds.Value % 60 != 0) return null;
+            return BeijingTime.At(new DateTimeOffset(wall, TimeSpan.FromSeconds(utc_offset_seconds.Value))).DateTime;
+        }
     }
     internal sealed class WeatherReading
     {
@@ -265,7 +277,7 @@ namespace ZhihuPet
         private async Task ReadForecast(WeatherPlace place, CancellationToken token)
         {
             string uri = string.Format(CultureInfo.InvariantCulture,
-                "https://api.open-meteo.com/v1/forecast?latitude={0:R}&longitude={1:R}&current=temperature_2m,weather_code&temperature_unit=celsius&timezone=auto",
+                "https://api.open-meteo.com/v1/forecast?latitude={0:R}&longitude={1:R}&current=temperature_2m,weather_code&temperature_unit=celsius&timezone=Asia%2FShanghai",
                 place.latitude.Value, place.longitude.Value);
             var observation = await Get<WeatherResponse>(uri, token);
             token.ThrowIfCancellationRequested();
@@ -348,12 +360,13 @@ namespace ZhihuPet
             var condition = Paper.Text(Describe(current.weather_code.Value), 16, Paper.Ink);
             condition.Margin = new Thickness(12, 0, 0, 0); digits.Children.Add(condition);
             reading.Children.Add(digits);
-            reading.Children.Add(Paper.Text("数据时间  " + current.time.Replace("T", " ") + "  " +
-                (forecast.timezone_abbreviation ?? forecast.timezone), 12, Paper.Soft));
+            var observed = forecast.BeijingObservationTime();
+            if (observed.HasValue)
+                reading.Children.Add(Paper.Text("数据时间  " + observed.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + "（北京时间）", 12, Paper.Soft));
             if (cached)
             {
-                var saved = DateTimeOffset.Parse(latest.SavedUtc, CultureInfo.InvariantCulture).ToLocalTime();
-                reading.Children.Add(Paper.Text("上次查询  " + saved.ToString("yyyy-MM-dd HH:mm") + "（本机时间）", 12, Paper.Coral));
+                var saved = BeijingTime.At(DateTimeOffset.Parse(latest.SavedUtc, CultureInfo.InvariantCulture));
+                reading.Children.Add(Paper.Text("上次查询  " + saved.ToString("yyyy-MM-dd HH:mm") + "（北京时间）", 12, Paper.Coral));
             }
             card.Visibility = Visibility.Visible;
             ShowPocketReading(cached);

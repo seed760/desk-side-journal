@@ -468,7 +468,7 @@ namespace ZhihuPet
                 open_topic = seed.TopicId == null ? null : seed.Text, quoted_detail = seed.Evidence,
                 known_detail = seed.TopicId == null ? null : CompanionService.KnownBeforeInvitation(seed.Text),
                 character_feeling = seed.Feeling, tone = seed.VoiceTexture, recent_shapes = seed.RecentNotes });
-            string raw = await runModel(seed.Model, prompt, input, 96, token).ConfigureAwait(false);
+            string raw = await runModel(seed.Model, prompt + BeijingTime.ForConversation(clock()), input, 96, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             string body = CompanionService.LetterDraft(raw);
             if (body == null || body == seed.Text ||
@@ -574,7 +574,7 @@ namespace ZhihuPet
             }
             if (ledger.Seen == null)
                 ledger.Seen = ledger.Entries.Select(e => e.Scope + "|" + ZhihuOfficialClient.PostKey(e.Url)).ToList();
-            string today = clock().ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string today = BeijingTime.FromUtc(clock()).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             if (String.CompareOrdinal(ledger.Day, today) < 0)
             {
                 ledger.Day = today;

@@ -101,7 +101,7 @@ namespace ZhihuPet
             var model = ConfiguredModel(s);
             if (model == null) { learningStatus = "配置可用的聊天模型后，会继续整理旧聊天。"; return null; }
             DateTime now = DateTime.UtcNow;
-            string today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string today = BeijingTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             if (s.LearningDay == today && s.LearningAttempts >= DailyLearningLimit)
             { learningStatus = "今日记忆整理已达 6 次，剩余聊天明天继续。"; return null; }
             if (s.LearningRetryTicks > now.Ticks)

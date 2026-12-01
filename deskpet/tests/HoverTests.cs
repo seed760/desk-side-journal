@@ -69,6 +69,9 @@ namespace ZhihuPet
                 // WPF advances animation clocks on a presented visual tree.
                 pet.Opacity = 0; pet.IsHitTestVisible = false; pet.Topmost = false;
                 pet.Show();
+                RunDispatcher(TimeSpan.FromMilliseconds(20));
+                var reply = scene.Children.OfType<Border>().Single(b => b.Child is TextBlock);
+                Check(reply.IsVisible && ((TextBlock)reply.Child).Text == "看这里", "An awake launch shows just the short greeting");
                 double width = figure.Width, height = figure.Height;
                 Check(PetWindow.HitsKanshan(new Point(width * .16, height * .73), new Size(width, height)) &&
                     !PetWindow.HitsKanshan(new Point(width * .55, height * .36), new Size(width, height)),
@@ -116,7 +119,6 @@ namespace ZhihuPet
                     widgets.OfType<TextBlock>().Any(t => t.Text.Contains("羽")), "Clicking Kanshan shows a public hot topic before connecting or enabling autonomous reading");
 
                 var area = SystemParameters.WorkArea;
-                var reply = scene.Children.OfType<Border>().Single(b => b.Child is TextBlock);
                 ((TextBlock)reply.Child).Text = new String('聊', 34) + "…  ↗";
                 foreach (double x in new[] { area.Left - 90, area.Right - pet.Width + 90 })
                 foreach (double y in new[] { area.Top - 150, area.Bottom - pet.Height + 128 })

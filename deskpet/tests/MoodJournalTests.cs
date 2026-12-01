@@ -92,7 +92,7 @@ internal static class MoodJournalTests
             service.SaveProfile(null,"测试接口","http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port,"local-test","",true);
             string path = Path.Combine(directory,"companion.json");
             var state = CompanionService.ReadState(path);
-            state.LearningDay = DateTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+            state.LearningDay = BeijingTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
             state.LearningAttempts = 6;
             var turns = state.Character(state.PersonaId).Turns;
             turns.Add(new ChatEntry { Role="user",Content="读过的文章里写了什么？" });

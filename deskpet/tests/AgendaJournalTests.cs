@@ -72,7 +72,7 @@ namespace ZhihuPet
             Check(!store.Read().Single(i => i.Id == draft.Id).Done && store.Read().Single(i => i.Id == draft.Id).DueUtc == null,
                 "Invalid shortcut date keeps editor open and storage unchanged");
             Named<TextBox>(window, "截止时分").Text = "17:45"; Click(window, "保存时间");
-            Check(AgendaStore.Parse(store.Read().Single(i => i.Id == draft.Id).DueUtc).LocalDateTime == now.AddDays(2).Date.AddHours(17).AddMinutes(45),
+            Check(BeijingTime.At(AgendaStore.Parse(store.Read().Single(i => i.Id == draft.Id).DueUtc)).DateTime == now.AddDays(2).Date.AddHours(17).AddMinutes(45),
                 "Deadline chip saves calendar date and time");
             Click(window, "修改截止：整理错题"); Click(window, "设为未定");
             Check(store.Read().Single(i => i.Id == draft.Id).DueUtc == null, "Clearing the shortcut deadline persists");
@@ -140,14 +140,14 @@ namespace ZhihuPet
                 "Both dates and their common morning time are legible before saving");
             Click(window, "确认加入待办");
             var entries = new AgendaStore(directory).Read().Where(i => !previous.Contains(i.Id)).ToList();
-            Check(entries.Count == 2 && entries.Select(i => AgendaStore.Parse(i.DueUtc).LocalDateTime).OrderBy(t => t)
+            Check(entries.Count == 2 && entries.Select(i => BeijingTime.At(AgendaStore.Parse(i.DueUtc)).DateTime).OrderBy(t => t)
                 .SequenceEqual(new[] { day.AddDays(1).AddHours(10), day.AddDays(2).AddHours(10) }),
                 "Both calendar reminders survive a reload");
 
             previous.UnionWith(entries.Select(i => i.Id));
-            DateTimeOffset start = DateTimeOffset.Now;
-            CheckDrafts(window, "一分钟和两分钟后分别提醒我一次", start.LocalDateTime.Date, "relative-minutes");
-            DateTimeOffset finish = DateTimeOffset.Now;
+            DateTimeOffset start = BeijingTime.Now;
+            CheckDrafts(window, "一分钟和两分钟后分别提醒我一次", start.Date, "relative-minutes");
+            DateTimeOffset finish = BeijingTime.Now;
             Click(window, "确认加入待办");
             var times = new AgendaStore(directory).Read().Where(i => !previous.Contains(i.Id))
                 .Select(i => AgendaStore.Parse(i.DueUtc)).OrderBy(t => t).ToList();
@@ -175,7 +175,7 @@ namespace ZhihuPet
             try
             {
                 var store = new AgendaStore(dir);
-                var now = DateTimeOffset.Now;
+                var now = BeijingTime.Now;
                 store.AddRange(new[] {
                     new AgendaDraft { Title = "检查稿件", Category = "工作", Project = "海报", Notes = "先请小陈审核" },
                     new AgendaDraft { Title = "定稿", Category = "工作", Project = "海报", Due = now.AddMinutes(25) }
@@ -226,9 +226,9 @@ namespace ZhihuPet
                     Find<ScrollViewer>(window).All(s => s.ScrollableWidth < 1), "Review adds one task and keeps the narrow journal free of horizontal scroll");
                 CardActions(window, view, store, now);
                 Named<TextBox>(window, "待办原文").Text = "提醒我3分钟后看电脑";
-                DateTimeOffset earliest = DateTimeOffset.Now.AddMinutes(3);
+                DateTimeOffset earliest = BeijingTime.Now.AddMinutes(3);
                 Click(window, "整理成待办");
-                DateTimeOffset latest = DateTimeOffset.Now.AddMinutes(3);
+                DateTimeOffset latest = BeijingTime.Now.AddMinutes(3);
                 string draftDeadline = Named<TextBox>(window, "截止时间").Text;
                 Check(Named<TextBox>(window, "事件").Text == "看电脑" && store.Read().Count == 0,
                     "Short reminders show the action as a draft before saving");
@@ -236,7 +236,7 @@ namespace ZhihuPet
                 var reminder = new AgendaStore(dir).Read().Single();
                 var actualDue = AgendaStore.Parse(reminder.DueUtc);
                 Check(reminder.Title == "看电脑" && actualDue >= earliest && actualDue <= latest &&
-                    draftDeadline == actualDue.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                    draftDeadline == BeijingTime.At(actualDue).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
                     "Saving the minutes-only draft preserves the full three-minute deadline including seconds");
                 Click(window, "修改截止：看电脑"); Click(window, "保存时间");
                 Check(new AgendaStore(dir).Read().Single().DueUtc == reminder.DueUtc,

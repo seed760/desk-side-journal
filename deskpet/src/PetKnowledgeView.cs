@@ -108,6 +108,7 @@ namespace ZhihuPet
                 if (kind == 4 || kind == 6 || kind == 7 || kind == 18) // Suspend / resume broadcasts
                 {
                     systemSuspended = kind == 4;
+                    panel.MoodPowerChanged(systemSuspended);
                     UpdateSpeakingAvailability();
                     SyncReminderQueue();
                 }

@@ -325,6 +325,10 @@ internal static class ServiceTests
             Check(request.Count == 3 && (string)request["model"] == "local-model" &&
                 !(bool)request["stream"], "Zhihu documented fields only");
             Check(api.LastRequest.Contains("角色甲的提示词"), "source persona used");
+            string beijingTime = BeijingTime.FromUtc(service.History.First().SentAtUtc.Value)
+                .ToString("yyyy年M月d日 dddd HH:mm", System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
+            Check(api.LastRequest.Contains("当前北京时间（UTC+8）" + beijingTime),
+                "The real outgoing chat request uses the Beijing calendar, weekday and minute of this user turn");
             var restarted = new CompanionService("另一个初始提示词", dir);
             Check(restarted.History.Count == 2 && restarted.ActivePersona.Prompt == "角色甲的提示词", "restart history + persona");
             var turns = restarted.Transcript;
@@ -526,7 +530,7 @@ internal static class ServiceTests
             Send(api, pet, "后来排版又试了一遍。");
             Check(api.LastRequest.Contains("【短时心情】") && api.LastRequest.Contains("欣慰、挂心"), "a relevant later turn sees both persisted feelings");
             Send(api, pet, "帮我算下九点到十点有多久。");
-            Check(!api.LastRequest.Contains("【短时心情】") && CompanionService.FeelingContext(p,"后来排版又试了一遍",p.Feeling.AtUtc.AddHours(2)) == null,
+            Check(!api.LastRequest.Contains("【短时心情】") && CompanionService.FeelingContext(p,"后来排版又试了一遍",p.Feeling.AtUtc.AddHours(2.5)) == null,
                 "a practical request or expired feeling leaves the new prompt free of mood");
             Send(api, pet, "刚才是在引用别人。");
             Check(read().Feeling == null, "correction retires previous character reaction");
@@ -675,7 +679,7 @@ internal static class ServiceTests
         using (var api = new LocalApi()) {
             pet.SaveProfile(null,"日常聊天",api.Url,"loopback","",true);
             var state = CompanionService.ReadState(path);
-            state.LearningDay = DateTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+            state.LearningDay = BeijingTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
             state.LearningAttempts = 6;
             var owner = state.Character(id);
             owner.OpenTopic = new OpenConversation { Id="old-topic",Quote="之前约了回头讲",
@@ -771,7 +775,7 @@ internal static class ServiceTests
             pet.SaveProfile(null,"转述测试",api.Url,"loopback","",true);
             var state = CompanionService.ReadState(path);
             var owner = state.Character(id);
-            state.LearningDay = DateTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+            state.LearningDay = BeijingTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
             state.LearningAttempts = 6;
             owner.Turns.Add(new ChatEntry { Role="user",Content="下一条就是他发的那句。",LearningReviewed=true });
             owner.Turns.Add(new ChatEntry { Role="assistant",Content="旧账号资料里有一盏瓷灯。",ReadingScope=account.ReadingScope });
@@ -815,7 +819,7 @@ internal static class ServiceTests
             Check(pet.RecordPostMemory(id,MemoryKind.Reading,new ZhihuPost {Title="纸鲸鱼",Url="https://zhuanlan.zhihu.com/p/914"},marker),
                 "synthetic scoped memory ready");
             var state = CompanionService.ReadState(path);
-            state.LearningDay = DateTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            state.LearningDay = BeijingTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             state.LearningAttempts = 6;
             File.WriteAllText(path,json.Serialize(state),Encoding.UTF8);
 

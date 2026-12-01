@@ -57,6 +57,7 @@ namespace ZhihuPet
             token.ThrowIfCancellationRequested();
             if (String.IsNullOrWhiteSpace(text) || text.Trim().Length > MaxInput)
                 throw new ArgumentException("请输入 1 至 3000 字的原消息。");
+            reference = BeijingTime.At(reference);
             string source = text.Trim();
             string notice = "已在本机整理，可核对后加入。";
             var local = AgendaLocalParser.Extract(source, reference);
@@ -82,7 +83,7 @@ namespace ZhihuPet
             {
                 try
                 {
-                    string input = new JavaScriptSerializer().Serialize(new { reference_date = reference.ToString("yyyy-MM-dd dddd",
+                    string input = new JavaScriptSerializer().Serialize(new { time_zone = "北京时间 UTC+8", reference_date = reference.ToString("yyyy-MM-dd dddd",
                         CultureInfo.GetCultureInfo("zh-CN")), source = source });
                     string raw = await request(Prompt, input, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();

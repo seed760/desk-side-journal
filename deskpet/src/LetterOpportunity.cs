@@ -48,7 +48,7 @@ namespace ZhihuPet
             if (user.ExcludeFromContext || user.PictureId != null || user.DiscussionExcerpt != null ||
                 !answer.SentAtUtc.HasValue || AttributedSpeech.IsMatch(user.Content)) return false;
             if (NeedQuiet.IsMatch(user.Content)) {
-                if (user.Content.Contains("今天")) return answer.SentAtUtc.Value.ToLocalTime().Date == now.ToLocalTime().Date;
+                if (user.Content.Contains("今天")) return BeijingTime.FromUtc(answer.SentAtUtc.Value).Date == BeijingTime.FromUtc(now).Date;
                 if (Regex.IsMatch(user.Content, @"先|暂时|一会|静一静|独处"))
                     return Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromHours(2));
                 return true;
@@ -158,7 +158,7 @@ namespace ZhihuPet
         {
             var feeling = owner.Feeling;
             if (owner.PauseEmotionalContinuity || feeling == null || String.IsNullOrEmpty(feeling.TurnId) ||
-                !Fresh(feeling.AtUtc, now, TimeSpan.FromHours(2)) || !LetterMaterial(feeling.Quote)) return null;
+                !MoodClock.Fresh(owner,feeling.AtUtc,now,TimeSpan.FromHours(2)) || !LetterMaterial(feeling.Quote)) return null;
             Guid turnId;
             if (!Guid.TryParseExact(feeling.TurnId, "N", out turnId)) return null;
             for (int i = owner.Turns.Count - 2; i >= 0; i -= 2) {

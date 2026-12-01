@@ -198,7 +198,7 @@ namespace ZhihuPet
                                 .Select(g => g.First()).Take(120).ToList();
                         }
                         state.FreshUntil = DateTime.UtcNow.AddMinutes(5);
-                        state.Status = String.Format("{0:HH:mm} · {1} {2} 条",DateTime.Now,key == "votes" ? "抽看" : "已读",state.Rows.Count);
+                        state.Status = String.Format("{0:HH:mm} · {1} {2} 条",BeijingTime.Now,key == "votes" ? "抽看" : "已读",state.Rows.Count);
                         return state.Rows.ToList();
                     }
                 }

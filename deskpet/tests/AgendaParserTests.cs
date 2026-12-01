@@ -107,7 +107,8 @@ namespace ZhihuPet
             var result = await AgendaParser.ExtractAsync(Example, Wednesday, CancellationToken.None, (system, input, ct) => {
                 calls++;
                 var payload = serializer.Deserialize<System.Collections.Generic.Dictionary<string,string>>(input);
-                Check(payload.Count == 2 && payload["source"] == Example && payload["reference_date"].StartsWith("2026-11-25"), "Only source and reference date are submitted");
+                Check(payload.Count == 3 && payload["source"] == Example && payload["reference_date"].StartsWith("2026-11-25") &&
+                    payload["time_zone"] == "北京时间 UTC+8", "Only source, reference date and its explicit time zone are submitted");
                 return Task.FromResult(reply);
             });
             ForwardedMessage(result);
@@ -141,6 +142,17 @@ namespace ZhihuPet
             string directory = Path.Combine(Path.GetTempPath(), "ZhihuPet-elapsed-" + Guid.NewGuid().ToString("N"));
             try {
                 var store = new AgendaStore(directory);
+                var abroad = new DateTimeOffset(2026,11,30,8,20,0,TimeSpan.FromHours(-8));
+                var expected = new DateTimeOffset(2026,12,2,9,0,0,TimeSpan.FromHours(8));
+                Check(AgendaDates.Read("明天上午九点",abroad) == expected &&
+                    AgendaDates.Read("明天上午九点",abroad.ToUniversalTime()) == expected &&
+                    AgendaDates.Read("三分钟后",abroad).Value.Offset == TimeSpan.FromHours(8),
+                    "Relative calendar dates, durations and display offsets all use Beijing time regardless of caller's zone");
+                string requestDate = null;
+                var boundary = AgendaParser.ExtractAsync("明天上午九点整理资料",abroad,CancellationToken.None,
+                    (sys, input, ct) => { requestDate = input; return Task.FromResult("{}"); }).GetAwaiter().GetResult();
+                Check(requestDate != null && requestDate.Contains("2026-12-01") && requestDate.Contains("UTC+8") &&
+                    boundary.Items.Single().Due == expected, "Model and offline interpretations use the same reference date across month boundaries");
                 var draft = AgendaParser.ExtractAsync("提醒我3分钟后看电脑", instant, CancellationToken.None,
                     (s,u,c) => { throw new Exception("Direct countdown must work without using model tokens."); }).GetAwaiter().GetResult().Items.Single();
                 Check(draft.Title == "看电脑" && draft.Due == instant.AddMinutes(3), "Countdown keeps seconds and crosses midnight.");

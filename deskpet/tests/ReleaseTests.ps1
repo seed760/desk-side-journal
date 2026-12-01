@@ -36,6 +36,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $fixtureMotions $clip.Name), 'tagged ' + $clip.Name)
     }
     Copy-Item -LiteralPath (Join-Path $project 'vendor') -Destination $pet -Recurse
+    Copy-Item -LiteralPath (Join-Path $project 'minigames') -Destination $pet -Recurse
     $releaseInfo = Join-Path $project 'src\ReleaseInfo.cs'
     Copy-Item -LiteralPath $releaseInfo -Destination (Join-Path $pet 'src')
     $version = [regex]::Match([IO.File]::ReadAllText($releaseInfo), 'const string Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
@@ -92,6 +93,11 @@ try {
             $zip.GetEntry('local.key') -or $zip.GetEntry('deskpet/src/LocalOnly.cs')) { throw 'Incorrect Git archive contents.' }
     } finally { $zip.Dispose() }
     $checksums = Get-Content -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
+    foreach ($asset in @('index.html','engine.js','runner.js','scenery.js','style.css','assets/kanshan.png','assets/lettering.woff','assets/lettering-LICENSE.txt')) {
+        $gameAsset = 'minigames/kanshan-run/' + $asset
+        if (!(Test-Path -LiteralPath (Join-Path $released $gameAsset)) -or
+            !($checksums -match ([regex]::Escape($gameAsset) + '$'))) { throw "Missing packaged game asset: $asset" }
+    }
     foreach ($name in @('Microsoft.Web.WebView2.Wpf.dll','Microsoft.Web.WebView2.Core.dll','runtimes/win-x64/native/WebView2Loader.dll','runtimes/win-arm64/native/WebView2Loader.dll','runtimes/win-x86/native/WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $name)).Hash + '  ' + $name)) { throw "Missing WebView2 package asset $name" }
     }

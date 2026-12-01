@@ -151,7 +151,7 @@ namespace ZhihuPet
                 string scope = String.IsNullOrEmpty(account.SelectedFolderId) ? "近期公开收藏" :
                     (state.IsPartial ? "所选夹已读取" : "所选公开收藏夹");
                 string last = state.HasSnapshot ? String.Format("{0} {1} 条 · {2:HH:mm} 更新",
-                    scope, state.Count, state.UpdatedUtc.Value.ToLocalTime()) : "";
+                    scope, state.Count, BeijingTime.FromUtc(state.UpdatedUtc.Value)) : "";
                 if (state.IsSyncing)
                     label.Text = state.HasSnapshot ? last + " · 正在同步…" : "正在同步收藏…";
                 else if (!String.IsNullOrEmpty(state.Error))

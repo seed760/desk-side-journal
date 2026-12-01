@@ -26,9 +26,9 @@ namespace ZhihuPet
             var request = new CancellationTokenSource(); parsing = request;
             SwitchPage(false);
             try {
-                var now = DateTimeOffset.Now;
+                var now = BeijingTime.Now;
                 var stamp = referenceDate.HasValue
-                    ? new DateTimeOffset(DateTime.SpecifyKind(referenceDate.Value.Date + now.TimeOfDay, DateTimeKind.Unspecified))
+                    ? BeijingTime.FromWall(referenceDate.Value.Date + now.TimeOfDay)
                     : now;
                 var result = await AgendaParser.ParseAsync(service, raw, stamp, request.Token);
                 if (request.IsCancellationRequested || stopped) return;
@@ -69,7 +69,7 @@ namespace ZhihuPet
         {
             var draft = new AgendaDraft { Title = item.Title, People = item.People, Category = item.Category,
                 Project = item.Project, Location = item.Location, Notes = item.Notes,
-                Due = item.DueUtc == null ? (DateTimeOffset?)null : AgendaStore.Parse(item.DueUtc).ToLocalTime() };
+                Due = item.DueUtc == null ? (DateTimeOffset?)null : BeijingTime.At(AgendaStore.Parse(item.DueUtc)) };
             editors = new List<AgendaEditor> { new AgendaEditor(draft) };
             reviewing = true; editingId = item.Id; originalText = null; afterSave = null;
             reviewNotice = item.AutoClosed ? "调整为将来的截止时间，可以重新打开这项待办。" : null;
@@ -112,7 +112,7 @@ namespace ZhihuPet
                 original.Children.Add(Paper.Text(originalText, 12, Paper.Soft));
                 var dateLine = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
                 dateLine.Children.Add(Paper.Text("原消息日期", 12, Paper.Soft));
-                var date = new DatePicker { SelectedDate = messageDay ?? DateTime.Today, Margin = new Thickness(5, 0, 5, 0),
+                var date = new DatePicker { SelectedDate = messageDay ?? BeijingTime.Today, Margin = new Thickness(5, 0, 5, 0),
                     Width = 115, Language = Language };
                 AutomationProperties.SetName(date, "草稿原消息日期"); dateLine.Children.Add(date);
                 var again = SmallButton("按此日期重算", delegate { StartReview(originalText, date.SelectedDate, afterSave); });
@@ -156,12 +156,12 @@ namespace ZhihuPet
                 if (drafts.Count == 0) throw new ArgumentException("请至少选中一项待办。");
             }
             catch (ArgumentException ex) { SetError(ex.Message); return; }
-            var now = DateTimeOffset.Now;
+            var now = BeijingTime.Now;
             if (!TryUpdate(() => editingId == null ? store.AddRange(drafts, now) : store.Edit(editingId, drafts.Single(), now))) return;
             if (editingId == null)
             {
                 if (afterSave != null) afterSave();
-                else if (source.Text == originalText) { source.Clear(); reference.SelectedDate = DateTime.Today; }
+                else if (source.Text == originalText) { source.Clear(); reference.SelectedDate = BeijingTime.Today; }
             }
             EndReview(); CheckReminders();
         }
@@ -182,7 +182,7 @@ namespace ZhihuPet
                 category = Field("分类", draft.Category, 40); project = Field("子项目", draft.Project, 80);
                 people = Field("相关人物", draft.People, 240); location = Field("地点", draft.Location, 240);
                 notes = Field("说明与交付顺序", draft.Notes, 2000, true);
-                due = Field("截止时间", draft.Due.HasValue ? draft.Due.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "", 24);
+                due = Field("截止时间", draft.Due.HasValue ? BeijingTime.At(draft.Due.Value).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "", 24);
                 due.ToolTip = "格式 2026-11-26 18:00，留空表示未定";
                 body.Children.Add(WithLabel("事件", title));
                 body.Children.Add(Pair(WithLabel("分类", category), WithLabel("子项目", project)));
@@ -238,10 +238,10 @@ namespace ZhihuPet
                 {
                     DateTime wall;
                     if (!DateTime.TryParseExact(due.Text.Trim(), new[] { "yyyy-M-d H:mm", "yyyy/M/d H:mm" }, CultureInfo.InvariantCulture,
-                        DateTimeStyles.None, out wall) || TimeZoneInfo.Local.IsInvalidTime(wall))
+                        DateTimeStyles.None, out wall))
                         throw new ArgumentException("请检查「" + title.Text + "」的截止时间，例如 2026-11-26 18:00。");
-                    deadline = (initial.Due.HasValue && initial.Due.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) == due.Text)
-                        ? initial.Due : new DateTimeOffset(wall);
+                    deadline = (initial.Due.HasValue && BeijingTime.At(initial.Due.Value).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) == due.Text)
+                        ? initial.Due : BeijingTime.FromWall(wall);
                 }
                 return new AgendaDraft { Title = title.Text.Trim(), Category = category.Text.Trim(), Project = project.Text.Trim(),
                     People = people.Text.Trim(), Location = location.Text.Trim(), Notes = notes.Text.Trim(), Due = deadline };

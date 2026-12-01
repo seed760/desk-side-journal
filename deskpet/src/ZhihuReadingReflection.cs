@@ -100,7 +100,7 @@ namespace ZhihuPet
             bool share;
             try
             {
-                string response = await runModel(model, ReflectionPrompt, ReflectionInput(visit, entry),
+                string response = await runModel(model, ReflectionPrompt + BeijingTime.ForConversation(clock()), ReflectionInput(visit, entry),
                     ReflectionOutputTokens, token).ConfigureAwait(false);
                 DecodeReflection(response, entry, out reflection, out share, out letter);
             }

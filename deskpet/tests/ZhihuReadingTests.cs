@@ -233,7 +233,7 @@ namespace ZhihuPet
             string oldUrl = "https://zhuanlan.zhihu.com/p/9991";
             string oldScope = f.Account.ReadingScope + "." + f.Companion.ActivePersona.Id;
             var oldData = new {
-                Day = f.Now.ToLocalTime().ToString("yyyy-MM-dd"), Searches = 0, RetryAfterTicks = 0,
+                Day = BeijingTime.FromUtc(f.Now).ToString("yyyy-MM-dd"), Searches = 0, RetryAfterTicks = 0,
                 Entries = new[] { new { Scope = oldScope, Url = oldUrl, Title = "旧手帐", Summary = "旧版真实摘要",
                     Reason = "我的人设 · 游戏", Topic = "游戏", ReadUtc = f.Now.AddDays(-3), LetterShown = false } }
             };
@@ -736,7 +736,7 @@ namespace ZhihuPet
                     string item = payload.Substring(start).Split('\n')[0];
                     var material = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(item);
                     Check(Object.Equals(material["帖子"],title) && Object.Equals(material["确实读过的摘录"],original) &&
-                        Object.Equals(material["当时的个人看法"],thought) && Object.Equals(material["阅读本地时间"],read.Entry.ReadUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm")) &&
+                        Object.Equals(material["当时的个人看法"],thought) && Object.Equals(material["阅读北京时间"],BeijingTime.FromUtc(read.Entry.ReadUtc).ToString("yyyy-MM-dd HH:mm")) &&
                         f.Companion.History.Last().ProfilePermissions.OrderBy(k => k).SequenceEqual(new[]{"activities","answer"}),
                         "Separate original text and her reflection, and bind the response to both activity permissions");
                     int rounds = f.Companion.History.Count;

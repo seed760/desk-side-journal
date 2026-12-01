@@ -118,18 +118,18 @@ namespace ZhihuPet
             var body = OpenCardDialog("修改截止时间");
             var caption = Paper.Text(item.Title, 13, Paper.Soft);
             caption.Margin = new Thickness(0, 3, 0, 9); body.Children.Add(caption);
-            var due = item.DueUtc == null ? DateTimeOffset.Now.Date.AddHours(18) : AgendaStore.Parse(item.DueUtc).LocalDateTime;
+            var due = item.DueUtc == null ? BeijingTime.Now.Date.AddHours(18) : BeijingTime.At(AgendaStore.Parse(item.DueUtc)).DateTime;
             var fields = new WrapPanel();
             var date = new DatePicker { SelectedDate = due.Date, Width = 125, Language = Language, FontSize = 13 };
             date.DateValidationError += delegate(object sender, DatePickerDateValidationErrorEventArgs e) { e.ThrowException = false; };
             AutomationProperties.SetName(date, "截止日期"); fields.Children.Add(date);
             var time = Paper.Input(); time.Text = due.ToString("HH:mm", CultureInfo.InvariantCulture);
             time.MaxLength = 5; time.Width = 68; time.MinHeight = 27; time.Padding = new Thickness(4, 1, 4, 1);
-            time.Margin = new Thickness(5, 0, 0, 0); time.ToolTip = "24 小时时间，例如 18:30";
+            time.Margin = new Thickness(5, 0, 0, 0); time.ToolTip = "北京时间，24 小时制，例如 18:30";
             AutomationProperties.SetName(time, "截止时分"); fields.Children.Add(time); body.Children.Add(fields);
             var warning = Paper.Text("", 12, Paper.Coral); body.Children.Add(warning);
             Action<DateTimeOffset?> save = value => {
-                if (TryUpdate(() => store.Reschedule(item.Id, value, DateTimeOffset.Now)))
+                if (TryUpdate(() => store.Reschedule(item.Id, value, BeijingTime.Now)))
                 { CloseCardDialog(); CheckReminders(); }
                 else warning.Text = error.Text;
             };
@@ -139,11 +139,10 @@ namespace ZhihuPet
                     new[] { "H:mm", "HH:mm" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out clock))
                 { warning.Text = "请选择日期，并按 18:30 的格式填写时间。"; return; }
                 var wall = date.SelectedDate.Value.Date + clock.TimeOfDay;
-                if (TimeZoneInfo.Local.IsInvalidTime(wall)) { warning.Text = "所选时间在本地时区不存在。"; return; }
                 // The editor displays minutes, while a relative reminder may include seconds.
                 if (item.DueUtc != null && wall == due.Date.AddHours(due.Hour).AddMinutes(due.Minute))
                 { CloseCardDialog(); return; }
-                save(new DateTimeOffset(wall));
+                save(BeijingTime.FromWall(wall));
             }, true);
             var actions = new WrapPanel { Margin = new Thickness(0, 9, 0, 0) };
             foreach (var b in new[] { done, SmallButton("设为未定", delegate { save(null); }), SmallButton("取消", CloseCardDialog) })

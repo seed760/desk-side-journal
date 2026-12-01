@@ -164,12 +164,13 @@ namespace ZhihuPet
             AutomationProperties.SetName(pocketTemperature, pocketTemperature.Text.TrimEnd('°') + " 摄氏度");
             pocketCondition.Text = Describe(now.weather_code.Value);
             pocketIcon.Source = WeatherSymbol(now.weather_code.Value);
-            var timestamp = DateTime.ParseExact(now.time, "yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture);
+            var observed = latest.Observation.BeijingObservationTime();
+            var timestamp = observed ?? BeijingTime.At(DateTimeOffset.Parse(latest.SavedUtc, CultureInfo.InvariantCulture)).DateTime;
             string source = latest.Place.Source == "windows" ? "设备定位" :
                 latest.Place.Source == "ip" ? "网络估算" : "手动选城";
             pocketTime.Text = (cached ? "缓存 · " : "") + source + "  ·  " +
-                timestamp.ToString(cached ? "MM/dd HH:mm" : "HH:mm", CultureInfo.InvariantCulture) + " 当地";
-            pocketTime.ToolTip = now.time.Replace("T", " ") + "  " + latest.Observation.timezone;
+                (observed.HasValue ? "" : "查询 ") + timestamp.ToString(cached ? "MM/dd HH:mm" : "HH:mm", CultureInfo.InvariantCulture) + " 北京时间";
+            pocketTime.ToolTip = (observed.HasValue ? "数据时间  " : "上次查询  ") + timestamp.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + "（北京时间）";
             pocketTime.Visibility = Visibility.Visible;
         }
 

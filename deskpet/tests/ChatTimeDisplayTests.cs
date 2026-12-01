@@ -26,20 +26,27 @@ namespace ZhihuPet
         private static void CheckBoundaries()
         {
             DateTime today = new DateTime(2026, 11, 25);
-            DateTime time = today.AddHours(20).AddMinutes(52).ToUniversalTime();
+            DateTime time = new DateTime(2026,11,25,12,52,0,DateTimeKind.Utc);
             Check(DeskPanel.GroupTimeLabel(null, null, today) == null, "Undated rows have no label");
             Check(DeskPanel.GroupTimeLabel(null, time, today) == "20:52", "First known local time");
             Check(DeskPanel.GroupTimeLabel(time, time.AddMinutes(5).AddTicks(-1), today) == null,
                 "No separator inside five minutes");
             Check(DeskPanel.GroupTimeLabel(time, time.AddMinutes(5), today) == "20:57", "Five minutes starts a group");
             Check(DeskPanel.GroupTimeLabel(time, time.AddMinutes(-1), today) == "20:51", "Clock adjustment starts a group");
-            DateTime midnight = today.ToUniversalTime();
+            DateTime midnight = new DateTime(2026,11,24,16,0,0,DateTimeKind.Utc);
+            Check(BeijingTime.ForConversation(midnight).Contains("2026年11月25日 星期三 00:00") &&
+                BeijingTime.FromUtc(DateTime.SpecifyKind(midnight, DateTimeKind.Unspecified)) == today &&
+                BeijingTime.FromWall(DateTime.SpecifyKind(today,DateTimeKind.Local)).UtcDateTime == midnight,
+                "UTC records and wall-clock picker dates have explicit and distinct meanings");
+            Check(ReadingQuestion.Within("昨天读了什么",midnight.AddSeconds(-1),midnight) &&
+                !ReadingQuestion.Within("今天读了什么",midnight.AddSeconds(-1),midnight),
+                "Reading history rolls over at Beijing midnight");
             Check(DeskPanel.GroupTimeLabel(midnight.AddSeconds(-1), midnight, today) == "00:00",
                 "A new local date starts a group even one second later");
             Check(DeskPanel.GroupTimeLabel(null, midnight.AddSeconds(-1), today) == "昨天 23:59", "Yesterday");
-            Check(DeskPanel.GroupTimeLabel(null, today.AddDays(-2).AddHours(11).ToUniversalTime(), today) ==
+            Check(DeskPanel.GroupTimeLabel(null, new DateTime(2026,11,23,3,0,0,DateTimeKind.Utc), today) ==
                 "11月23日 11:00", "Earlier this year");
-            Check(DeskPanel.GroupTimeLabel(null, today.AddYears(-1).ToUniversalTime(), today) ==
+            Check(DeskPanel.GroupTimeLabel(null, new DateTime(2025,11,24,16,0,0,DateTimeKind.Utc), today) ==
                 "2025年11月25日 00:00", "Previous year");
         }
 
@@ -102,8 +109,8 @@ namespace ZhihuPet
                 string personaId = service.ActivePersona.Id;
                 var state = CompanionService.ReadState(path);
                 var owner = state.Character(personaId);
-                DateTime day = DateTime.Today;
-                DateTime first = day.AddHours(20).AddMinutes(52).ToUniversalTime();
+                DateTime day = BeijingTime.Today;
+                DateTime first = BeijingTime.FromWall(day.AddHours(20).AddMinutes(52)).UtcDateTime;
                 AddRound(owner, "旧消息", "旧回复", null);
                 AddRound(owner, "一问", "一答", first);
                 AddRound(owner, "二问", "二答", first.AddMinutes(5));
@@ -113,11 +120,11 @@ namespace ZhihuPet
                 File.WriteAllText(path, new JavaScriptSerializer().Serialize(state));
                 panel = new DeskPanel(service) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
                 panel.Show();
-                string prefix = day == DateTime.Today ? "" : "昨天 ";
+                string prefix = day == BeijingTime.Today ? "" : "昨天 ";
                 Check(DisplayRows(panel).SequenceEqual(new[] {"旧消息", "旧回复", prefix + "20:52",
                     "一问", "一答", "二问", "二答", prefix + "21:14", body}),
                     "Completed rounds and letters share group labels; unknown times stay blank");
-                Console.WriteLine("Chat time display passed: five-minute groups, local dates, legacy rows and letters in WPF.");
+                Console.WriteLine("Chat time display passed: five-minute groups, Beijing dates, legacy rows and letters in WPF.");
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
             finally

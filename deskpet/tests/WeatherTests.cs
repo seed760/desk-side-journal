@@ -145,7 +145,9 @@ namespace ZhihuPet
                     window.Left + window.ActualWidth <= work.Right && window.Top + window.ActualHeight <= work.Bottom,
                     "A weather pocket fits beside the pet at the monitor edge");
                 Check(lookups == 1 && HasText(window, "杭州") && HasText(window, "2.7°") &&
-                    HasText(window, "设备定位") && HasText(window, "19:15"), "pocket presents the actual observation");
+                    HasText(window, "设备定位") && HasText(window, "19:15") && HasText(window, "北京时间") &&
+                    Uri.UnescapeDataString(server.Requests.Single().Query).Contains("timezone=Asia/Shanghai"),
+                    "the weather pocket requests and shows a Beijing observation time for the selected city's coordinates");
                 var newPet = new Rect(120, 220, 100, 140);
                 window.FollowPet(work, newPet);
                 Check(window.Left >= newPet.Right && lookups == 1, "move follows pet without fetching location");
@@ -301,6 +303,10 @@ namespace ZhihuPet
                 SavedUtc = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture)
             };
             Check(item.Valid, "valid cache");
+            var oldZone = new WeatherResponse { timezone="America/Los_Angeles", current=new WeatherNow { time="2026-11-30T08:45" } };
+            Check(!oldZone.BeijingObservationTime().HasValue, "Do not relabel an unconvertible old city's wall time as Beijing");
+            oldZone.utc_offset_seconds = -28800;
+            Check(oldZone.BeijingObservationTime() == new DateTime(2026,12,1,0,45,0), "Cached observation with offset can be converted across midnight");
             string json = new JavaScriptSerializer().Serialize(item);
             var restored = new JavaScriptSerializer().Deserialize<WeatherReading>(json);
             Check(restored.Valid && restored.Place.ToString().Contains("北京"), "cache round trip");

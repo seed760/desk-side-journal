@@ -17,6 +17,7 @@ namespace ZhihuPet
     public partial class DeskPanel : Window
     {
         private readonly CompanionService service;
+        internal void MoodPowerChanged(bool suspended) { service.MoodPowerChanged(suspended); }
         internal string ChatStoreDirectory { get { return service.ChatDataDirectory; } }
         internal ZhihuAccountService ZhihuAccount { get { return service.Zhihu; } }
         internal readonly DesktopPreferences DesktopPrefs;
@@ -111,7 +112,7 @@ namespace ZhihuPet
             Closing += OnClosing;
             Activated += delegate {
                 Dispatcher.BeginInvoke(new Action(CheckNoticeView));
-                if (conversationList != null && conversationDate != DateTime.Today) FillConversation();
+                if (conversationList != null && conversationDate != BeijingTime.Today) FillConversation();
             };
             IsVisibleChanged += delegate { if (!IsVisible) EndListening(); SignalActivity(); };
             PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
@@ -284,7 +285,7 @@ namespace ZhihuPet
                 tip.TextAlignment = TextAlignment.Center; blank.Children.Add(tip); list.Children.Add(blank);
             }
             DateTime? previousUtc = null;
-            conversationDate = DateTime.Today;
+            conversationDate = BeijingTime.Today;
             foreach (var turn in history)
             {
                 string time = GroupTimeLabel(previousUtc, turn.SentAtUtc, conversationDate);
@@ -317,15 +318,15 @@ namespace ZhihuPet
             CompanionService.InsertTranscriptQuestion(history, pending);
         }
 
-        internal static string GroupTimeLabel(DateTime? previousUtc, DateTime? currentUtc, DateTime localToday)
+        internal static string GroupTimeLabel(DateTime? previousUtc, DateTime? currentUtc, DateTime beijingToday)
         {
             if (!currentUtc.HasValue) return null;
-            DateTime local = currentUtc.Value.ToLocalTime();
-            if (previousUtc.HasValue && local.Date == previousUtc.Value.ToLocalTime().Date &&
+            DateTime local = BeijingTime.FromUtc(currentUtc.Value);
+            if (previousUtc.HasValue && local.Date == BeijingTime.FromUtc(previousUtc.Value).Date &&
                 currentUtc >= previousUtc && currentUtc.Value - previousUtc.Value < TimeSpan.FromMinutes(5)) return null;
-            string format = local.Date == localToday ? "HH:mm" :
-                local.Date == localToday.AddDays(-1) ? "'昨天' HH:mm" :
-                local.Year == localToday.Year ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm";
+            string format = local.Date == beijingToday ? "HH:mm" :
+                local.Date == beijingToday.AddDays(-1) ? "'昨天' HH:mm" :
+                local.Year == beijingToday.Year ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm";
             return local.ToString(format, CultureInfo.InvariantCulture);
         }
         private static bool IsLoopback(string input)
@@ -420,7 +421,7 @@ namespace ZhihuPet
             if (text.Length == 0 && image == null) return;
             var active = service.ActiveProfile;
             if (!active.HasKey && !IsLoopback(active.BaseUrl) && (post != null || image != null ||
-                (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) &&
+                (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) && !service.IsAgendaQuestion(text) &&
                  ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected, service.Zhihu.ReadingScope, service.Zhihu.ProfileWebOwner) == null)))
             { chatError = "请先在「设置 → 接口」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); SetSending(cts);
