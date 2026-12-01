@@ -132,6 +132,7 @@
             this.obstacles = [];
             this.tokens = [415, 465, 515].map(x => ({ x, y: GROUND - 33, r: 13 }));
             this.obstacleCount = 0;
+            this.closeGapsLeft = 0;
             this.nextObstacleAt = 790;
             this.nextPairAt = PLAYER_X + 3500 * METRE;
             this.extendCourse();
@@ -214,19 +215,15 @@
         }
 
         placeDropPair(x, speed) {
-            // Keep time to land and press jump again as the course speeds up.
-            // The summits still require a drop between the two jumps.
-            const separation = speed * (.590 + .007 * this.random());
+            // Scale the gap with speed so two ordinary jumps work even at the cap.
+            const separation = speed * (.77 + .03 * this.random());
             for (const left of [x, x + separation]) {
-                const rock = makeObstacle("large", left, speed);
-                rock.h = 130;
-                rock.y = GROUND - rock.h;
-                this.obstacles.push(rock);
+                this.obstacles.push(makeObstacle("large", left, speed));
             }
             const width = ROCK_SIZES.large[0];
             const first = x + width / 2, second = first + separation;
-            for (const [center, lift] of [[first - speed * .16, 117], [first, 140],
-                [first + speed * .15, 21], [second, 140], [second + speed * .16, 117]]) {
+            for (const [center, lift] of [[first - speed * .16, 117], [first, 134],
+                [first + separation * .4, 21], [second, 134], [second + speed * .16, 117]]) {
                 this.tokens.push({ x: center, y: GROUND - lift, r: 13 });
             }
             return separation + width;
@@ -243,14 +240,27 @@
                 if (index >= ENCOUNTERS.length && this.nextObstacleAt >= this.nextPairAt) {
                     width = this.placeDropPair(x, speed);
                     this.obstacleCount++;
+                    this.closeGapsLeft = 0;
                     this.nextPairAt = this.nextObstacleAt + width + speed * (12 - 5 * difficulty + this.random() * 5);
                 } else {
                     const type = index < ENCOUNTERS.length ? ENCOUNTERS[index] :
                         ENCOUNTERS[Math.floor(this.random() * ENCOUNTERS.length)];
                     width = this.placeObstacle(type, x, speed);
                 }
-                const close = this.random() < .42 + .22 * difficulty;
-                const gap = close ? .85 - .10 * difficulty + this.random() * .18 : 1.18 + this.random() * .61;
+                let gap;
+                if (index < ENCOUNTERS.length - 1) {
+                    gap = 1.05 + this.random() * .38;
+                } else if (this.closeGapsLeft === 0) {
+                    // A breathing space separates clusters of varying length.
+                    gap = 1.40 + this.random() * .65;
+                    this.closeGapsLeft = 2 + Math.floor(this.random() * (3 + difficulty));
+                } else {
+                    this.closeGapsLeft--;
+                    // Leaving a crouch takes less time than landing from a full jump.
+                    const last = this.obstacles[this.obstacles.length - 1];
+                    const minimum = last.kind === "rock" ? .78 : .55;
+                    gap = minimum - .05 * difficulty + this.random() * .20;
+                }
                 this.nextObstacleAt += width + speed * gap;
             }
         }

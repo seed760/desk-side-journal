@@ -245,128 +245,74 @@ test("speed reaches its milestones, stays capped after 8000 m and resets on rest
     assert.equal(game.speed, START_SPEED);
 });
 
-// Record the real fixed-step jump arcs and the actual rock collisions at every
-// height/time on this pair. At each reachable ground step, allow another
-// jump with ANY release timing (or simply running for a step). This also
-// catches a single long jump over both rocks as the course speed increases.
-function jumpArcs() {
-    const arcs = new Map();
-    for (let release = 0; release <= 24; release++) {
-        const game = new Game();
-        game.start();
-        game.jump();
-        const heights = [];
-        do {
-            if (heights.length === release) game.releaseJump();
-            game.tick(1 / 120);
-            heights.push(game.player.y);
-        } while (!game.player.grounded);
-        arcs.set(heights.join(","), heights);
-    }
-    return [...arcs.values()];
-}
-
-function canClearPairWithoutDrop(metres, random, arcs, arrivalPhase) {
-    const game = new Game(() => random);
+function latePairAt(metres, roll, lead) {
+    const game = new Game(() => roll);
     game.start();
-    game.travel = metres * 16;
     game.nextObstacleAt = Infinity;
-    game.tick(1 / 120);
-    const initialTravel = game.travel, initialSpeed = game.speed;
     game.obstacles = [];
     game.tokens = [];
-    game.nextObstacleAt = initialTravel + game.player.x + initialSpeed * (1.05 + arrivalPhase / 120);
-    game.obstacleCount = 10;
-    game.extendCourse();
-    const rocks = game.obstacles.slice(0, 2);
-    assert.ok(rocks.length === 2 && rocks.every(o => o.variant === "large"));
-    const positions = rocks.map(o => o.x);
-    game.obstacles = rocks;
-    game.nextObstacleAt = Infinity;
-
-    const heights = [...new Set([GROUND, ...arcs.flat()])].sort((a, b) => a - b);
-    const allowed = [];
-    let travel = initialTravel, speed = initialSpeed;
-    while (positions[1] + rocks[1].w - (travel - initialTravel) > game.player.x - 23) {
-        // Colliding with a solid rock is monotonic in the position of the
-        // feet, so binary search gives every safe height for this time step.
-        let first = 0, end = heights.length;
-        while (first < end) {
-            const mid = (first + end) >> 1;
-            game.travel = travel;
-            game.speed = speed;
-            rocks.forEach((rock, i) => { rock.x = positions[i] - (travel - initialTravel); });
-            game.player.y = heights[mid];
-            game.player.grounded = heights[mid] === GROUND;
-            game.velocityY = -1480 / 120; // Cancel gravity for one collision sample.
-            game.phase = "running";
-            game.tick(1 / 120);
-            if (game.phase === "running") first = mid + 1;
-            else end = mid;
-        }
-        allowed.push(heights[first - 1] ?? -Infinity);
-        travel = game.travel;
-        speed = game.speed;
-    }
-    const reachable = new Set([0]);
-    for (let t = 0; t < allowed.length; t++) {
-        if (!reachable.has(t)) continue;
-        if (GROUND <= allowed[t]) reachable.add(t + 1);
-        for (const arc of arcs) {
-            const steps = Math.min(arc.length, allowed.length - t);
-            let i = 0;
-            while (i < steps && arc[i] <= allowed[t + i]) i++;
-            if (i === steps) reachable.add(t + i);
-        }
-    }
-    return reachable.has(allowed.length);
+    game.travel = metres * 16;
+    game.tick(1 / 120);
+    const x = game.player.x + game.speed * lead;
+    game.placeDropPair(x, game.speed);
+    return game;
 }
 
-test("neither one jump nor two naturally landing jumps can clear the late rock pair", () => {
-    const arcs = jumpArcs();
+test("both rocks in a late pair have the regular large rock profile and leave room for two jumps", () => {
     for (const metres of [3500, 5750, 8000]) {
-        for (const random of [0, .5, .999999]) {
-            for (const phase of [0, .25, .5, .75]) {
-                assert.equal(canClearPairWithoutDrop(metres, random, arcs, phase), false,
-                    `${metres} m, roll ${random}, arrival phase ${phase}`);
-            }
+        for (const roll of [0, .5, .999999]) {
+            const game = latePairAt(metres, roll, .4);
+            const [first, second] = game.obstacles;
+            game.placeObstacle("large", first.x, game.speed);
+            const ordinary = game.obstacles[2];
+            assert.deepEqual(first, ordinary);
+            assert.deepEqual(second, { ...ordinary, x: second.x });
+            const secondsBetweenRocks = (second.x - first.x) / game.speed;
+            assert.ok(secondsBetweenRocks >= .77 - 1e-9 && secondsBetweenRocks <= .80 + 1e-9);
         }
     }
 });
 
-test("denser random courses reach 8000 m in three minutes at 30, 60 and 120 Hz", () => {
-    // For these seeds, v0.3.1 placed 371 obstacles in the first 8000 m combined.
+test("courses mix short clusters and breathing space and reach 8000 m in three minutes at 30, 60 and 120 Hz", () => {
+    // With these seeds v0.4.2 placed 410 obstacles in the first 8000 m combined.
     let totalObstacles = 0;
     for (const [seed, rate] of [[1, 30], [27, 60], [103, 120]]) {
         const game = new Game(seededRandom(seed));
         game.start();
-        const seen = new Set();
-        let pairCount = 0, tokenCount = 3, last = null, dropAt = null;
-        let minGap = Infinity, maxGap = 0;
+        const seen = new Set(), missedTokens = new Set();
+        let pairCount = 0, last = null, dropCue = null, pairEnd = null;
+        let previousRight = null, shortStreak = 0, clusters = 0, longBreaks = 0;
         let frames = 0, framesTo8000 = 0;
         while (game.distance < 8200) {
             const [next, after] = game.obstacles.filter(o => o.x + o.w >= game.player.x - 23);
             if (next !== last && next) {
-                if (game.travel + next.x - game.player.x <= 8000 * 16) totalObstacles++;
-                const gap = last ? (next.x - last.x - last.w) / game.speed : Infinity;
-                if (last && gap > .60) {
-                    minGap = Math.min(minGap, gap);
-                    maxGap = Math.max(maxGap, gap);
+                const left = game.travel + next.x;
+                if (left - game.player.x <= 8000 * 16) totalObstacles++;
+                if (previousRight !== null && next !== pairEnd && game.distance >= 500 && game.distance < 8000) {
+                    const gap = (left - previousRight) / game.speed;
+                    if (gap < 1) shortStreak++;
+                    else {
+                        if (shortStreak >= 2 && gap >= 1.38) clusters++;
+                        if (gap >= 1.8) longBreaks++;
+                        shortStreak = 0;
+                    }
                 }
+                previousRight = left + next.w;
                 seen.add(next.variant || next.kind);
-                tokenCount += 3;
-                if (next.variant === "large" && after?.variant === "large" &&
-                    after.x - next.x < game.speed * .7) {
-                    assert.ok(game.distance > 3400);
-                    dropAt = next;
-                    pairCount++;
-                    tokenCount--; // Each pair offers five tokens.
+                if (next.variant === "large" && after?.variant === "large") {
+                    const cue = game.tokens.find(t => t.y === GROUND - 21 && t.x > next.x && t.x < after.x);
+                    if (cue) {
+                        assert.ok(game.distance > 3400);
+                        dropCue = cue;
+                        pairEnd = after;
+                        pairCount++;
+                    }
                 }
                 last = next;
             }
-            if (dropAt && game.player.x - (dropAt.x + dropAt.w / 2) >= game.speed * .14) {
+            if (dropCue && dropCue.x - game.player.x <= 20) {
                 game.setDuck(true);
-                dropAt = null;
+                dropCue = null;
             } else {
                 game.setDuck(!!next && next.kind !== "rock" && next.x - game.player.x < game.speed * .48);
             }
@@ -376,6 +322,10 @@ test("denser random courses reach 8000 m in three minutes at 30, 60 and 120 Hz",
             }
             const previousSpeed = game.speed;
             game.tick(1 / rate);
+            // Count uncollected tokens only after they pass the runner.
+            for (const token of game.tokens) {
+                if (token.x + token.r < game.player.x - 22) missedTokens.add(token);
+            }
             frames++;
             assert.equal(game.phase, "running", `seed ${seed}, ${game.distance}m, ${next?.kind}/${next?.variant}`);
             if (game.distance < 8000) assert.ok(game.speed > previousSpeed);
@@ -388,47 +338,42 @@ test("denser random courses reach 8000 m in three minutes at 30, 60 and 120 Hz",
         assert.ok(Math.abs(seconds - 180) <= 1, `${seed} reached 8000 m in ${seconds}s at ${rate} Hz`);
         assert.deepEqual([...seen].sort(), ["bird", "flock", "large", "small", "tall", "wide"]);
         assert.ok(pairCount >= 5);
-        assert.ok(minGap < .90 && maxGap > 1.55, `expected both tight and open gaps, got ${minGap}s to ${maxGap}s`);
-        assert.ok(game.coins >= tokenCount - 3, `picked up ${game.coins} of ${tokenCount}`);
+        assert.ok(clusters >= 20 && longBreaks >= 4, `expected recurring clusters and breaks, got ${clusters} and ${longBreaks}`);
+        assert.ok(game.coins >= 400 && missedTokens.size <= 2, `picked up ${game.coins}, missed ${missedTokens.size}`);
         assert.ok(game.obstacles.length < 7 && game.tokens.length < 20);
     }
-    assert.ok(totalObstacles >= 390, `expected a denser course, found ${totalObstacles} obstacles`);
+    assert.ok(totalObstacles >= 440, `expected a denser course, found ${totalObstacles} obstacles`);
 });
 
-test("the late rock pair leaves time to land by the low token and make a separate second jump", () => {
+test("a runner can land naturally between the late rocks or drop for the low token", () => {
     for (const metres of [3500, 5750, 8000]) {
         for (const roll of [0, .999999]) {
-            for (const pauseFrames of [6, 7, 8, 9]) {
-                const game = new Game(() => roll);
-                game.start();
-                game.obstacles = [];
-                game.tokens = [];
-                game.nextObstacleAt = Infinity;
-                game.travel = metres * 16;
-                game.tick(1 / 120);
-                // The first summit arrives about 0.4 seconds into a held jump.
-                game.placeDropPair(game.player.x + game.speed * .34, game.speed);
-                const second = game.obstacles[1];
-                const cue = game.tokens.find(token => token.y >= GROUND - 40);
-                assert.ok(cue);
-                game.jump();
-                while (game.phase === "running" && cue.x - game.player.x > game.speed * .05) {
-                    game.tick(1 / 120);
+            for (const rate of [30, 60, 120]) {
+                for (const drop of [false, true]) {
+                    const game = latePairAt(metres, roll, .36);
+                    const second = game.obstacles[1];
+                    const cue = game.tokens.find(token => token.y === GROUND - 21);
+                    assert.ok(cue);
+                    game.jump();
+                    if (drop) {
+                        while (game.phase === "running" && cue.x - game.player.x > 17) game.tick(1 / rate);
+                        game.setDuck(true);
+                        const events = game.tick(1 / rate);
+                        assert.ok(events.some(event => event.y === cue.y), "picked up the low token on the drop");
+                        game.setDuck(false);
+                    } else {
+                        while (game.phase === "running" && !game.player.grounded) game.tick(1 / rate);
+                    }
+                    const sample = `${metres} m, roll ${roll}, ${rate} Hz, drop=${drop}`;
+                    assert.equal(game.player.grounded, true, sample);
+                    // Rest for 100 ms after a full jump, or 250 ms from pressing drop.
+                    const waitFrames = drop ? Math.ceil(rate / 4) - 1 : rate / 10;
+                    runFrames(game, waitFrames, 1 / rate);
+                    game.jump();
+                    runFrames(game, rate, 1 / rate);
+                    assert.equal(game.phase, "running", sample);
+                    assert.ok(second.x + second.w < game.player.x, sample);
                 }
-                game.releaseJump();
-                game.setDuck(true);
-                game.tick(1 / 60);
-                game.setDuck(false);
-                // Vary the time between the two key presses from 100 to 150 ms.
-                runFrames(game, pauseFrames - 1);
-                assert.equal(game.player.grounded, true);
-                assert.ok(!game.tokens.includes(cue), "picked up the low token on the landing");
-                game.jump();
-                runFrames(game, 60);
-                const sample = `${metres} m, roll ${roll}, second jump after ${pauseFrames}/60 s`;
-                assert.equal(game.phase, "running", sample);
-                assert.ok(second.x + second.w < game.player.x, sample);
-                assert.ok(game.coins >= 4, sample);
             }
         }
     }
