@@ -38,12 +38,37 @@ foreach ($name in @('sprint-v2.png', 'sprint-v3.png')) {
 
 # Check the deployed character at game scale so empty cells, an old atlas, and
 # crouch poses tall enough to overlap a low bird are caught by the regression.
+function Test-FootTransition([System.Drawing.Bitmap]$from, [System.Drawing.Bitmap]$to) {
+    # Dilate either footprint by six game pixels. Most opaque foot pixels in
+    # the next draw must remain in this neighborhood, including at loop wrap.
+    $near = [System.Drawing.Bitmap]::new($from.Width, $from.Height)
+    $g = [System.Drawing.Graphics]::FromImage($near)
+    try {
+        for ($y = -6; $y -le 6; $y++) {
+            for ($x = -6; $x -le 6; $x++) {
+                if ($x * $x + $y * $y -le 36) { $g.DrawImageUnscaled($from, $x, $y) }
+            }
+        }
+        $total = 0
+        $outside = 0
+        for ($y = 0; $y -lt $to.Height; $y++) {
+            for ($x = 0; $x -lt $to.Width; $x++) {
+                if ($to.GetPixel($x, $y).A -eq 0) { continue }
+                $total++
+                if ($near.GetPixel($x, $y).A -eq 0) { $outside++ }
+            }
+        }
+        if ($total -lt 50 -or $outside -gt 0.1 * $total) { throw 'The feet disappear or jump between running frames.' }
+    } finally { $g.Dispose(); $near.Dispose() }
+}
+
 $atlas = [System.Drawing.Bitmap]::new((Join-Path (Split-Path $suite) 'assets\kanshan.png'))
+$feet = @()
 try {
-    if ($atlas.Width -ne 13 * 240 -or $atlas.Height -ne 280) { throw 'Expected 13 character poses.' }
+    if ($atlas.Width -ne 27 * 240 -or $atlas.Height -ne 280) { throw 'Expected 16 run, 3 single and 8 crouch poses.' }
     $footprints = [System.Collections.Generic.HashSet[string]]::new()
     $runningArea = 0
-    for ($i = 0; $i -lt 13; $i++) {
+    for ($i = 0; $i -lt 27; $i++) {
         $rect = [System.Drawing.Rectangle]::new($i * 240, 0, 240, 280)
         $cell = $atlas.Clone($rect, $atlas.PixelFormat)
         try {
@@ -53,11 +78,21 @@ try {
                 $lowest = -1
                 $highest = $icon.Height
                 $area = 0
+                $whiteFlank = 0
+                if ($i -lt 16) { $feet += [System.Drawing.Bitmap]::new(84, 14) }
                 for ($y = 0; $y -lt $icon.Height; $y++) {
                     for ($x = 0; $x -lt $icon.Width; $x++) {
-                        $solid = $icon.GetPixel($x, $y).A -ge 128
+                        $pixel = $icon.GetPixel($x, $y)
+                        $solid = $pixel.A -ge 128
                         if ($solid) {
                             $area++
+                            if ($i -lt 16 -and $y -ge 84 -and $pixel.R -lt 130 -and $pixel.G -lt 130 -and $pixel.B -lt 130) {
+                                $feet[$i].SetPixel($x, $y - 84, [System.Drawing.Color]::Black)
+                            }
+                            if ($x -ge 12 -and $x -lt 49 -and $y -ge 60 -and $y -lt 90 -and
+                                $pixel.R -gt 175 -and $pixel.G -gt 175 -and $pixel.B -gt 175) {
+                                $whiteFlank++
+                            }
                             if ($x -eq 0 -or $x -eq $icon.Width - 1 -or $y -eq 0 -or $y -eq $icon.Height - 1) {
                                 throw "Character pose $i is clipped at its cell boundary."
                             }
@@ -69,13 +104,22 @@ try {
                 }
                 if ($lowest -lt 0 -or !$footprints.Add($footprint.ToString())) { throw "Empty or repeated character pose $i." }
                 if ($i -eq 0) { $runningArea = $area }
-                if ($i -ge 11) {
+                if ($i -ge 19) {
                     $heightAboveGround = 97 - $highest
-                    if ($area -lt 0.65 * $runningArea -or $heightAboveGround -lt 48 -or $heightAboveGround -ge 55 -or $lowest -lt 94) {
-                        throw "Crouch pose $i must keep Kanshan's bulk, with his feet on the ground and his ears below the bird."
+                    if ($area -lt 0.82 * $runningArea -or $whiteFlank -lt 550 -or
+                        $heightAboveGround -lt 48 -or $heightAboveGround -ge 55 -or $lowest -lt 94) {
+                        throw "Crouch pose $i must show a full torso behind the head, with grounded feet and ears below the bird."
                     }
                 }
             } finally { $icon.Dispose() }
         } finally { $cell.Dispose() }
     }
-} finally { $atlas.Dispose() }
+    for ($i = 0; $i -lt $feet.Count; $i++) {
+        $next = ($i + 1) % $feet.Count
+        Test-FootTransition $feet[$i] $feet[$next]
+        Test-FootTransition $feet[$next] $feet[$i]
+    }
+} finally {
+    foreach ($mask in $feet) { $mask.Dispose() }
+    $atlas.Dispose()
+}

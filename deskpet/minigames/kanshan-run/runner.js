@@ -15,6 +15,7 @@
     const particles = [];
     const storageKey = "kanshan-run.v1.";
     let lastTime = 0, frame = 0, clock = 0, audio = null, ready = false;
+    let gaitCycle = 0;
     let scale = 1, cropY = 0;
 
     function read(key) {
@@ -86,7 +87,7 @@
         if (!ready || game.phase === "running") return;
         enableAudio(); releaseInputs();
         if (game.phase === "paused") game.resume();
-        else { particles.length = 0; clock = 0; game.start(); }
+        else { particles.length = 0; clock = 0; gaitCycle = 0; game.start(); }
         syncPhase();
         screen.focus({preventScroll: true});
         lastTime = 0;
@@ -216,22 +217,21 @@
         const p = game.player;
         const altitude = Math.min(1, (KanshanRun.GROUND - p.y) / 140);
         oval(p.x, KanshanRun.GROUND + 1, 25 - 11 * altitude, 4.2 - 1.6 * altitude, "rgba(94,126,140," + (.32 - .12 * altitude) + ")");
-        const stride = Math.floor(game.travel / 18);
-        let pose = stride % 8;
-        if (game.phase === "ready") pose = 9;
-        else if (game.phase === "over") pose = 10;
-        else if (!p.grounded) pose = 8;
-        else if (p.ducking) pose = 11 + stride % 2;
-        // Every pose uses the same cell and ground line, including the two tucked strides.
-        const spriteScale = 0.35;
-        if (ready) ctx.drawImage(sprite, pose * 240, 0, 240, 280,
-            p.x - 120 * spriteScale, p.y - 276 * spriteScale, 240 * spriteScale, 280 * spriteScale);
+        let pose = Math.floor(gaitCycle * 16);
+        if (game.phase === "ready") pose = 17;
+        else if (game.phase === "over") pose = 18;
+        else if (!p.grounded) pose = 16;
+        else if (p.ducking) pose = 19 + Math.floor(gaitCycle * 8);
+        // Draw kicked-up snow behind the rear foot so the foot stays visible through toe-off.
         if (game.phase === "running" && p.grounded) {
             for (let i = 0; i < 3; i++) {
                 const t = (clock * 2.5 + i / 3) % 1;
                 oval(p.x - 17 - 22 * t, p.y - 3 - Math.sin(t * Math.PI) * 5, 3.7 - 2 * t, 2.2 - t, "rgba(252,252,240," + (.8 - .7*t) + ")");
             }
         }
+        const spriteScale = 0.35;
+        if (ready) ctx.drawImage(sprite, pose * 240, 0, 240, 280,
+            p.x - 120 * spriteScale, p.y - 276 * spriteScale, 240 * spriteScale, 280 * spriteScale);
         for (const f of particles) {
             const left = 1 - f.age / .39;
             for (let j = 0; j < 4; j++) {
@@ -248,6 +248,8 @@
         if (game.phase === "running") {
             const elapsed = Math.min(dt, .1);
             clock += elapsed;
+            // Two footfalls per cycle. Advance phase continuously as the course speeds up.
+            gaitCycle = (gaitCycle + elapsed * (1.08 + game.speed / 392)) % 1;
             for (const f of particles) f.age += elapsed;
             while (particles.length && particles[0].age >= .39) particles.shift();
             for (const pickup of game.tick(elapsed)) {
@@ -278,7 +280,7 @@
     window.addEventListener("resize", resize);
     sprite.onload = () => { ready = true; action.disabled = false; syncPhase(); invalidate(); };
     sprite.onerror = () => { $("message").textContent = "看山的动画未能载入"; action.hidden = true; };
-    sprite.src = "assets/kanshan.png?v=0.1.2";
+    sprite.src = "assets/kanshan.png?v=0.1.3";
     showSound();
     resize();
 })();
