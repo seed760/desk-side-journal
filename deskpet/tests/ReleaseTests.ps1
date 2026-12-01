@@ -36,6 +36,9 @@ try {
         [IO.File]::WriteAllText((Join-Path $fixtureMotions $clip.Name), 'tagged ' + $clip.Name)
     }
     Copy-Item -LiteralPath (Join-Path $project 'vendor') -Destination $pet -Recurse
+    Copy-Item -LiteralPath (Join-Path $project 'minigames') -Destination $pet -Recurse
+    $tools = New-Item -ItemType Directory -Path (Join-Path $pet 'tools')
+    Copy-Item -LiteralPath (Join-Path $project 'tools\KanshanRunEntry.cs') -Destination $tools.FullName
     $releaseInfo = Join-Path $project 'src\ReleaseInfo.cs'
     Copy-Item -LiteralPath $releaseInfo -Destination (Join-Path $pet 'src')
     $version = [regex]::Match([IO.File]::ReadAllText($releaseInfo), 'const string Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
@@ -92,6 +95,34 @@ try {
             $zip.GetEntry('local.key') -or $zip.GetEntry('deskpet/src/LocalOnly.cs')) { throw 'Incorrect Git archive contents.' }
     } finally { $zip.Dispose() }
     $checksums = Get-Content -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
+    $expectedGame = @('index.html','style.css','engine.js','hazards.js','runner.js','scenery.js',
+        'assets/kanshan.png','assets/lettering.woff','assets/lettering-LICENSE.txt')
+    $prefix = 'minigames/kanshan-run/'
+    $gameBundle = Join-Path $released $prefix
+    $files = Get-ChildItem -LiteralPath $gameBundle -File -Recurse
+    if ($files.Count -ne $expectedGame.Count) { throw 'Unexpected files in the shipped game.' }
+    $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+        foreach ($name in $expectedGame) {
+            $path = $prefix + $name
+            $entry = $zip.GetEntry('deskpet/' + $path)
+            if (!$entry) { throw "Missing game source in tagged archive: $name" }
+            $source = $entry.Open()
+            try { $taggedHash = (Get-FileHash -InputStream $source).Hash } finally { $source.Dispose() }
+            $hash = (Get-FileHash -LiteralPath (Join-Path $released $path)).Hash
+            if ($hash -ne $taggedHash -or $checksums -notcontains ($hash + '  ' + $path)) { throw "Incorrect game asset: $name" }
+        }
+    } finally { $zip.Dispose() }
+    $gameExe = Join-Path $released 'KanshanRun.exe'
+    if ($checksums -notcontains ((Get-FileHash -LiteralPath $gameExe).Hash + '  KanshanRun.exe')) {
+        throw 'Native game launcher is missing from the package.'
+    }
+    $gameTitle = [regex]::Match([IO.File]::ReadAllText((Join-Path $gameBundle 'index.html')), '<title>([^<]+) v(\d+\.\d+\.\d+)</title>')
+    $fileInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($gameExe)
+    if (!$gameTitle.Success -or $fileInfo.FileDescription -ne $gameTitle.Groups[1].Value -or
+        $fileInfo.ProductVersion -ne $gameTitle.Groups[2].Value -or $fileInfo.FileVersion -ne ($gameTitle.Groups[2].Value + '.0')) {
+        throw 'Native game launcher properties do not identify the packaged game.'
+    }
     foreach ($name in @('Microsoft.Web.WebView2.Wpf.dll','Microsoft.Web.WebView2.Core.dll','runtimes/win-x64/native/WebView2Loader.dll','runtimes/win-arm64/native/WebView2Loader.dll','runtimes/win-x86/native/WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $name)).Hash + '  ' + $name)) { throw "Missing WebView2 package asset $name" }
     }

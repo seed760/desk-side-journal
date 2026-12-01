@@ -56,13 +56,19 @@ namespace ZhihuPet
             Check(ready(), reason);
         }
 
+        private static string Script(WebView2 view, string script)
+        {
+            var result = view.ExecuteScriptAsync(script);
+            Wait(() => result.IsCompleted, "The embedded page responded.");
+            return result.GetAwaiter().GetResult();
+        }
+
         private static void CheckTray(Application app, string root)
         {
             string data = Path.Combine(root, "data");
             var service = new CompanionService("test", data);
             var panel = new DeskPanel(service);
             var pet = new PetWindow(panel, data) { Opacity = 0, ShowActivated = false };
-            var install = Path.Combine(root, "installed");
             try
             {
                 pet.Show();
@@ -70,19 +76,21 @@ namespace ZhihuPet
                     BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pet);
                 var items = tray.ContextMenuStrip.Items;
                 int before = items.Count;
-                pet.AddKanshanRun(install);
+                pet.AddKanshanRun(Path.Combine(root, "missing"));
                 Check(items.Count == before, "No entry for an absent game.");
-                MakeGame(install);
-                pet.AddKanshanRun(install);
-                var launch = items.OfType<Forms.ToolStripMenuItem>().Last(i => i.Text == "看山快跑");
+                // This test EXE sits in a temporary installation with only the shipped runtime files.
+                var launch = items.OfType<Forms.ToolStripMenuItem>().Single(i => i.Text == "看山快跑");
                 launch.PerformClick();
                 var game = app.Windows.OfType<KanshanRunWindow>().Single();
                 var view = ((Grid)game.Content).Children.OfType<WebView2>().Single();
-                Wait(() => view.CoreWebView2 != null && view.CoreWebView2.DocumentTitle == "Kanshan offline",
-                    "The real game window loads a relative offline script.");
-                var probe = view.ExecuteScriptAsync("window.keepRound = 21");
-                Wait(() => probe.IsCompleted, "The running game accepts input.");
-                Check(probe.GetAwaiter().GetResult() == "21", "An active round is established.");
+                Wait(() => view.CoreWebView2 != null && view.CoreWebView2.DocumentTitle.StartsWith("看山快跑"),
+                    "The real packaged game loaded in the tray window.");
+                Wait(() => Script(view, "!!document.querySelector('#action') && !document.querySelector('#action').disabled") == "true",
+                    "The real sprite loaded and the start button is enabled.");
+                Check(view.CoreWebView2.Source == "https://kanshan-run.invalid/index.html", "The native window hosts the local bundle.");
+                Script(view, "window.keepRound = 21; document.querySelector('#action').click()");
+                Wait(() => Script(view, "Number(document.querySelector('#coins').textContent)>0") == "true",
+                    "The bundled game runs and collects the first token.");
                 game.WindowState = WindowState.Minimized;
                 launch.PerformClick();
                 var current = view.ExecuteScriptAsync("window.keepRound");
@@ -95,7 +103,7 @@ namespace ZhihuPet
                 var fresh = app.Windows.OfType<KanshanRunWindow>().Single();
                 Check(fresh != game && fresh.Owner == pet, "Closing and reopening creates a fresh owned window.");
                 var freshView = ((Grid)fresh.Content).Children.OfType<WebView2>().Single();
-                Wait(() => freshView.CoreWebView2 != null && freshView.CoreWebView2.DocumentTitle == "Kanshan offline",
+                Wait(() => freshView.CoreWebView2 != null && freshView.CoreWebView2.DocumentTitle.StartsWith("看山快跑"),
                     "The renderer starts again after closing an earlier instance.");
                 fresh.Close();
             }

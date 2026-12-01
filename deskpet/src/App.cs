@@ -68,6 +68,11 @@ namespace ZhihuPet
         [STAThread]
         public static void Main(string[] args)
         {
+            if (args != null && args.Length == 1 && String.Equals(args[0], "--kanshan-run", StringComparison.OrdinalIgnoreCase))
+            {
+                KanshanRunWindow.RunStandalone();
+                return;
+            }
             bool openChat = ChatRequested(args);
             bool first;
             using (var mutex = new Mutex(true, @"Local\ZhihuDeskPet.2026", out first))

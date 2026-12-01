@@ -112,8 +112,10 @@
         if (jumping.delete(source) && !jumping.size) game.releaseJump();
     }
     function setCrouch(source, held) {
+        const wasHeld = crouching.size > 0;
         if (held) crouching.add(source); else crouching.delete(source);
-        game.setDuck(crouching.size > 0);
+        const isHeld = crouching.size > 0;
+        if (wasHeld !== isHeld) game.setDuck(isHeld);
     }
     action.addEventListener("click", startOrResume);
     pause.addEventListener("click", () => { togglePause(); screen.focus({preventScroll: true}); });
@@ -130,7 +132,7 @@
         if (jumpKeys.has(event.code)) {
             event.preventDefault(); if (!event.repeat) pressJump(event.code);
         } else if (duckKeys.has(event.code)) {
-            event.preventDefault(); if (game.phase === "running") setCrouch(event.code, true);
+            event.preventDefault(); if (!event.repeat && game.phase === "running") setCrouch(event.code, true);
         } else if (event.code === "KeyP" || event.code === "Escape") {
             event.preventDefault(); if (!event.repeat) togglePause();
         }
@@ -177,27 +179,6 @@
         path("M-10-5-6-10-2-10", null, "#fffadf", 1.8);
         ctx.restore();
     }
-    function rock(o) {
-        ctx.save(); ctx.translate(o.x, o.y); ctx.scale(o.w / 48, o.h / 38);
-        oval(24, 37, 28, 3, "#7b9fac65");
-        path("M1 34 7 20 14 17 21 5 31 2 40 9 44 25 48 32 43 37 8 37Z", "#8594aa", "#405267", 2.4);
-        path("M8 34 16 20 21 19 20 32 16 36Z", "#b0b7c3");
-        path("M24 10 33 8 39 17 35 29 42 35 21 36 26 24Z", "#74849d");
-        path("M9 20 16 15 20 5 30 1 39 7 42 14 35 12 30 15 26 11 21 18 17 18 14 23Z", "#f2f7ef", "#54687c", 1.6);
-        path("m30 19-3 5 3 3m9-9 1.5 6m-26 5-2 4", null, "#526780", 1.5);
-        path("m3 34 8-1 4 3 13 1 7-2 10 1", null, "#e2eeec", 2.3);
-        ctx.restore();
-    }
-    function bird(o) {
-        ctx.save(); ctx.translate(o.x, o.y); ctx.scale(o.w / 59, o.h / 27);
-        const lift = Math.sin(clock * 13) * 4;
-        path("M11 13Q8 8 5 13l-4 3 7 2q4 8 14 8 14 0 23-8l10 2-3-4 6-5-18 1Q27 5 18 10Z", "#e6edf5", "#445872", 1.9);
-        path("M2 16 9 14 9 18Z", "#f4a05e", "#5b6371", 1);
-        path("M20 15Q28 " + (lift-3) + " 41 " + lift + "l-3 6 6-2-5 7q-6 7-15 8Z", "#9eafc7", "#445872", 1.9);
-        path("M27 14l7-6m-4 8 6-5", null, "#7389a7", 1.4);
-        oval(12, 14, 1.4, 1.6, "#2f3d53"); oval(13, 18, 2, 1, "#e9b3ac");
-        ctx.restore();
-    }
     function marker() {
         if (game.travel > 105) return;
         ctx.save(); ctx.translate(61 - game.travel, KanshanRun.GROUND);
@@ -212,7 +193,7 @@
         ctx.lineCap = "round"; ctx.lineJoin = "round";
         KanshanScenery.draw(ctx, game.travel);
         marker();
-        for (const o of game.obstacles) { if (o.kind === "rock") rock(o); else bird(o); }
+        for (const obstacle of game.obstacles) KanshanHazards.draw(ctx, obstacle, clock);
         for (const t of game.tokens) token(t);
         const p = game.player;
         const altitude = Math.min(1, (KanshanRun.GROUND - p.y) / 140);

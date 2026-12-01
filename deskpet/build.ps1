@@ -18,6 +18,15 @@ function Copy-MotionClips([string]$artDirectory, [string]$target) {
         Copy-Item -LiteralPath (Join-Path $artDirectory ("motions\" + $name + '.zip')) -Destination $destination -Force
     }
 }
+function Copy-KanshanRun([string]$from, [string]$target) {
+    $game = 'minigames\kanshan-run'
+    $destination = Join-Path $target $game
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $destination 'assets')
+    foreach ($file in @('index.html','style.css','engine.js','hazards.js','scenery.js','runner.js','assets\kanshan.png',
+        'assets\lettering.woff','assets\lettering-LICENSE.txt')) {
+        Copy-Item -LiteralPath (Join-Path (Join-Path $from $game) $file) -Destination (Join-Path $destination $file) -Force
+    }
+}
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (-not (Test-Path (Join-Path $framework 'csc.exe'))) {
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'
@@ -63,6 +72,8 @@ if ($Release) {
         $built = Join-Path $export ('deskpet\dist\' + $tag + '\ZhihuDeskPet.exe')
         $binary = Join-Path $package ('ZhihuDeskPet-' + $tag + '.exe')
         Copy-Item -LiteralPath $built -Destination $binary
+        Copy-KanshanRun (Split-Path $built) $package
+        Copy-Item -LiteralPath (Join-Path (Split-Path $built) 'KanshanRun.exe') -Destination $package
         $fontLicense = Join-Path $package 'ChillRound-LICENSE.txt'
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\chillround\LICENSE.txt') -Destination $fontLicense
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\fontqu-smile\LICENSE.txt') -Destination (Join-Path $package 'FontQuSmile-LICENSE.txt')
@@ -93,6 +104,7 @@ $outDir = Join-Path $project ('dist\v' + $version)
 $null = New-Item -ItemType Directory -Force -Path $outDir
 $argsBase = @('/nologo','/langversion:5','/utf8output','/codepage:65001','/optimize+','/platform:anycpu')
 Copy-WebViewSdk $outDir
+Copy-KanshanRun $project $outDir
 Copy-MotionClips (Join-Path $project "art") $outDir
 foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll')) {
     $argsBase += '/reference:' + (Join-Path $outDir $name)
@@ -145,6 +157,16 @@ $argsBase += '/resource:' + (Join-Path $project 'art\naikai\LICENSE.txt') + ',Na
 $argsBase += '/resource:' + (Join-Path $project 'vendor\mood-tone\LICENSE.txt') + ',mood-tone.LICENSE.txt'
 & $compiler @argsBase ('/resource:' + $fontPack + ',ZhihuDeskPet.g.resources') '/target:winexe' '/main:ZhihuPet.AppEntry' ('/win32manifest:' + (Join-Path $project 'app.manifest')) ('/win32icon:' + (Join-Path $project 'art\pet.ico')) ('/out:' + $exe) @sources
 if ($LASTEXITCODE -ne 0) { throw 'Desktop app build failed.' }
+$gamePage = [IO.File]::ReadAllText((Join-Path $outDir 'minigames\kanshan-run\index.html'))
+$gameVersion = [regex]::Match($gamePage, '<title>[^<]* v(\d+\.\d+\.\d+)</title>').Groups[1].Value
+if (!$gameVersion) { throw 'Game title must contain the game version.' }
+$metadata = Join-Path $outDir ('RunnerBuild-' + [Guid]::NewGuid().ToString('N') + '.cs')
+try {
+    [IO.File]::WriteAllText($metadata, ('namespace ZhihuPet { static class RunnerBuild { internal const string GameVersion = "' +
+        $gameVersion + '", PetVersion = "' + $version + '"; } }'))
+    & $compiler '/nologo' '/target:winexe' '/codepage:65001' '/reference:System.Windows.Forms.dll' ('/win32icon:' + (Join-Path $project 'art\pet.ico')) ('/out:' + (Join-Path $outDir 'KanshanRun.exe')) $metadata (Join-Path $project 'tools\KanshanRunEntry.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Game launcher build failed.' }
+} finally { if ([IO.File]::Exists($metadata)) { [IO.File]::Delete($metadata) } }
 Write-Output $exe
 if ($Test) {
     $testTempRoot = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
@@ -152,6 +174,7 @@ if ($Test) {
     $null = New-Item -ItemType Directory -Path $testDir
     try {
         Copy-WebViewSdk $testDir
+        Copy-KanshanRun $outDir $testDir
         Copy-MotionClips (Join-Path $project "art") $testDir
         foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
             $testExe = Join-Path $testDir ($suite.BaseName + '.exe')

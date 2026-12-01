@@ -75,6 +75,19 @@ namespace ZhihuPet
             return File.Exists(source) ? source : null;
         }
 
+        internal static void RunStandalone()
+        {
+            string directory = AppDomain.CurrentDomain.BaseDirectory;
+            string page = FindPage(directory);
+            if (page == null)
+            {
+                MessageBox.Show("缺少游戏文件，请将 minigames 文件夹与桌宠程序放在同一目录。", "看山快跑");
+                return;
+            }
+            var app = new Application();
+            app.Run(new KanshanRunWindow(page, ProjectStorage.DataPath(directory)));
+        }
+
         internal KanshanRunWindow(string page, string dataDirectory)
         {
             this.page = page;
