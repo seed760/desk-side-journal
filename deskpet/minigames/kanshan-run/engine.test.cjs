@@ -245,7 +245,7 @@ test("speed reaches its milestones, stays capped after 8000 m and resets on rest
     assert.equal(game.speed, START_SPEED);
 });
 
-function latePairAt(metres, roll, lead) {
+function emptyCourseAt(metres, roll) {
     const game = new Game(() => roll);
     game.start();
     game.nextObstacleAt = Infinity;
@@ -253,8 +253,12 @@ function latePairAt(metres, roll, lead) {
     game.tokens = [];
     game.travel = metres * 16;
     game.tick(1 / 120);
-    const x = game.player.x + game.speed * lead;
-    game.placeDropPair(x, game.speed);
+    return game;
+}
+
+function latePairAt(metres, roll, lead) {
+    const game = emptyCourseAt(metres, roll);
+    game.placeDropPair(game.player.x + game.speed * lead, game.speed);
     return game;
 }
 
@@ -273,14 +277,100 @@ test("both rocks in a late pair have the regular large rock profile and leave ro
     }
 });
 
+// Drive the same controls as a player, using only the visible shapes and blue coins.
+function followCourse(game, jumpLead = .4, dropLead = 17) {
+    const { player, speed } = game;
+    const upcoming = game.obstacles.filter(o => o.x + o.w >= player.x - 23);
+    const next = upcoming[0];
+    const cue = game.tokens.find(t => t.y === GROUND - 21 && Math.abs(t.x - player.x) <= dropLead);
+    const crouch = next && next.kind !== "rock" && next.x - player.x < speed * .48;
+    if (cue && !player.grounded && !game.duckHeld) {
+        game.setDuck(true);
+        return "drop";
+    }
+    game.setDuck(!!crouch);
+    if (crouch) return "duck";
+    if (!player.grounded || next?.kind !== "rock") return;
+
+    // For a close row of pebbles, aim the apex at the middle of the row.
+    let last = next;
+    for (const rock of upcoming.slice(1)) {
+        if (last.variant !== "small" || rock.variant !== "small" || rock.x - last.x > speed * .32) break;
+        last = rock;
+    }
+    const middle = (next.x + last.x + last.w) / 2;
+    const lead = (middle - player.x) / speed;
+    if (lead > 0 && lead <= jumpLead) {
+        game.jump();
+        return "jump";
+    }
+}
+
+const combos = [
+    { name: "pebbleSteps", metres: 800, shapes: ["small", "small", "small"], jumps: 3 },
+    { name: "birdTrail", metres: 1500, shapes: ["small", "bird", "wide"], jumps: 2 },
+    { name: "needleSteps", metres: 2300, shapes: ["tall", "tall", "tall"], jumps: 3 },
+    { name: "skippingStones", metres: 4000, shapes: ["small", "small", "small", "small", "small"], jumps: 2 },
+    { name: "flyover", metres: 5500, shapes: ["bird", "wide", "bird"], jumps: 1 }
+];
+
+test("rock runs and mixed bird trails accept distinct jump timings, with all five close pebbles cleared in two jumps", () => {
+    for (const { name, metres, shapes, jumps } of combos) {
+        for (const distance of [metres, 8000]) {
+            for (const rate of [30, 60, 120]) {
+                for (const lead of [.37, .44]) {
+                    const game = emptyCourseAt(distance, .5);
+                    const left = game.player.x + game.speed * .8;
+                    const width = game.placePattern(name, left, game.speed);
+                    const last = game.obstacles.at(-1);
+                    const coinCount = game.tokens.length;
+                    const sample = `${name}, ${distance} m, ${rate} Hz, jump ${lead}s ahead`;
+                    assert.deepEqual(game.obstacles.map(o => o.variant || o.kind), shapes, sample);
+                    assert.ok(Math.abs(last.x + last.w - left - width) < 1e-6, sample);
+
+                    let tookOff = 0, drops = 0;
+                    const birdsPassedLow = new Set();
+                    while (game.phase === "running" && last.x + last.w >= game.player.x - 23) {
+                        const input = followCourse(game, lead);
+                        if (input === "jump") tookOff++;
+                        if (input === "drop") drops++;
+                        game.tick(1 / rate);
+                        for (const o of game.obstacles) {
+                            if (o.kind === "bird" && game.player.ducking &&
+                                o.x <= game.player.x && o.x + o.w >= game.player.x) birdsPassedLow.add(o);
+                        }
+                    }
+                    assert.equal(game.phase, "running", sample);
+                    assert.equal(tookOff, jumps, sample);
+                    assert.equal(birdsPassedLow.size, shapes.filter(s => s === "bird").length, sample);
+                    if (name === "needleSteps" || name === "pebbleSteps") assert.equal(drops, 2, sample);
+                    assert.equal(game.coins, coinCount, sample);
+                }
+            }
+        }
+    }
+});
+
 test("courses mix short clusters and breathing space and reach 8000 m in three minutes at 30, 60 and 120 Hz", () => {
-    // With these seeds v0.4.2 placed 410 obstacles in the first 8000 m combined.
+    // With these seeds v0.4.3 placed 454 obstacles in the first 8000 m combined.
     let totalObstacles = 0;
     for (const [seed, rate] of [[1, 30], [27, 60], [103, 120]]) {
         const game = new Game(seededRandom(seed));
+        const encountered = new Set();
+        let previousPattern;
+        const placePattern = game.placePattern.bind(game);
+        game.placePattern = (name, x, speed) => {
+            const metres = (game.travel + x - game.player.x) / 16;
+            const unlocked = combos.filter(combo => combo.metres <= metres);
+            assert.ok(unlocked.some(combo => combo.name === name), `${name} appeared early at ${metres} m`);
+            if (unlocked.length > 1) assert.notEqual(name, previousPattern);
+            encountered.add(name);
+            previousPattern = name;
+            return placePattern(name, x, speed);
+        };
         game.start();
         const seen = new Set(), missedTokens = new Set();
-        let pairCount = 0, last = null, dropCue = null, pairEnd = null;
+        let pairCount = 0, last = null, pairEnd = null;
         let previousRight = null, shortStreak = 0, clusters = 0, longBreaks = 0;
         let frames = 0, framesTo8000 = 0;
         while (game.distance < 8200) {
@@ -303,23 +393,13 @@ test("courses mix short clusters and breathing space and reach 8000 m in three m
                     const cue = game.tokens.find(t => t.y === GROUND - 21 && t.x > next.x && t.x < after.x);
                     if (cue) {
                         assert.ok(game.distance > 3400);
-                        dropCue = cue;
                         pairEnd = after;
                         pairCount++;
                     }
                 }
                 last = next;
             }
-            if (dropCue && dropCue.x - game.player.x <= 20) {
-                game.setDuck(true);
-                dropCue = null;
-            } else {
-                game.setDuck(!!next && next.kind !== "rock" && next.x - game.player.x < game.speed * .48);
-            }
-            if (next && next.kind === "rock") {
-                const ahead = (next.x + next.w / 2 - game.player.x) / game.speed;
-                if (ahead > 0 && ahead <= .4) game.jump();
-            }
+            followCourse(game);
             const previousSpeed = game.speed;
             game.tick(1 / rate);
             // Count uncollected tokens only after they pass the runner.
@@ -337,12 +417,13 @@ test("courses mix short clusters and breathing space and reach 8000 m in three m
         const seconds = framesTo8000 / rate;
         assert.ok(Math.abs(seconds - 180) <= 1, `${seed} reached 8000 m in ${seconds}s at ${rate} Hz`);
         assert.deepEqual([...seen].sort(), ["bird", "flock", "large", "small", "tall", "wide"]);
+        assert.deepEqual(encountered, new Set(combos.map(combo => combo.name)));
         assert.ok(pairCount >= 5);
         assert.ok(clusters >= 20 && longBreaks >= 4, `expected recurring clusters and breaks, got ${clusters} and ${longBreaks}`);
         assert.ok(game.coins >= 400 && missedTokens.size <= 2, `picked up ${game.coins}, missed ${missedTokens.size}`);
         assert.ok(game.obstacles.length < 7 && game.tokens.length < 20);
     }
-    assert.ok(totalObstacles >= 440, `expected a denser course, found ${totalObstacles} obstacles`);
+    assert.ok(totalObstacles > 454, `expected a denser course, found ${totalObstacles} obstacles`);
 });
 
 test("a runner can land naturally between the late rocks or drop for the low token", () => {

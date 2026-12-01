@@ -26,6 +26,15 @@
         large: [[5, 68], [15, 30], [28, 9], [40, 5], [54, 8], [72, 12], [81, 23], [90, 68]]
     };
     const ENCOUNTERS = ["small", "tall", "bird", "wide", "flock", "large"];
+    // Each step gives the shape, seconds since the previous obstacle centre,
+    // and optionally the number of pebbles to clear in one jump.
+    const PATTERNS = {
+        pebbleSteps: { metres: 800, steps: [["small", 0], ["small", .66], ["small", .72]] },
+        birdTrail: { metres: 1500, steps: [["small", 0], ["bird", .53], ["wide", .66]] },
+        needleSteps: { metres: 2300, steps: [["tall", 0], ["tall", .58], ["tall", .63]] },
+        skippingStones: { metres: 4000, steps: [["small", 0, 2], ["small", .77, 3]] },
+        flyover: { metres: 5500, steps: [["bird", 0], ["wide", .67], ["bird", .54]] }
+    };
 
     function speedAt(travel) {
         const distance = Math.min(travel, MAX_SPEED_DISTANCE) / METRE;
@@ -135,6 +144,9 @@
             this.closeGapsLeft = 0;
             this.nextObstacleAt = 790;
             this.nextPairAt = PLAYER_X + 3500 * METRE;
+            this.nextPatternAt = PLAYER_X + PATTERNS.pebbleSteps.metres * METRE;
+            this.unlockedPatterns = 0;
+            this.lastPattern = null;
             this.extendCourse();
         }
 
@@ -214,6 +226,28 @@
             return obstacle.w;
         }
 
+        placePattern(type, x, speed) {
+            let last;
+            for (const [shape, seconds, count = 1] of PATTERNS[type].steps) {
+                if (last && last.kind === "rock") {
+                    // Low token marks a clear landing after the whole jump.
+                    this.tokens.push({ x: last.x + last.w / 2 + speed * .18, y: GROUND - 21, r: 13 });
+                }
+                for (let i = 0; i < count; i++) {
+                    const obstacle = makeObstacle(shape, x, speed);
+                    if (last) {
+                        const stride = i === 0 ? speed * seconds : 145;
+                        obstacle.x = last.x + (last.w - obstacle.w) / 2 + stride;
+                    }
+                    const lift = shape === "bird" ? 19 : 134 - 10 * Math.abs(i - (count - 1) / 2);
+                    this.obstacles.push(obstacle);
+                    this.tokens.push({ x: obstacle.x + obstacle.w / 2, y: GROUND - lift, r: 13 });
+                    last = obstacle;
+                }
+            }
+            return last.x + last.w - x;
+        }
+
         placeDropPair(x, speed) {
             // Scale the gap with speed so two ordinary jumps work even at the cap.
             const separation = speed * (.77 + .03 * this.random());
@@ -229,6 +263,20 @@
             return separation + width;
         }
 
+        choosePattern(metres) {
+            const available = Object.keys(PATTERNS).filter(type => PATTERNS[type].metres <= metres);
+            let choice;
+            if (available.length > this.unlockedPatterns) {
+                choice = available[available.length - 1];
+                this.unlockedPatterns = available.length;
+            } else {
+                const others = available.filter(type => type !== this.lastPattern);
+                choice = others.length ? others[Math.floor(this.random() * others.length)] : available[0];
+            }
+            this.lastPattern = choice;
+            return choice;
+        }
+
         extendCourse() {
             while (this.nextObstacleAt - this.travel <= WIDTH + 120) {
                 const x = this.nextObstacleAt - this.travel;
@@ -242,6 +290,12 @@
                     this.obstacleCount++;
                     this.closeGapsLeft = 0;
                     this.nextPairAt = this.nextObstacleAt + width + speed * (12 - 5 * difficulty + this.random() * 5);
+                } else if (index >= ENCOUNTERS.length && this.nextObstacleAt >= this.nextPatternAt) {
+                    const first = this.obstacles.length;
+                    width = this.placePattern(this.choosePattern(at / METRE), x, speed);
+                    this.obstacleCount += this.obstacles.length - first - 1;
+                    this.nextPatternAt = this.nextObstacleAt + width + speed * (9 - 3 * difficulty + this.random() * 3);
+                    this.closeGapsLeft = 0;
                 } else {
                     const type = index < ENCOUNTERS.length ? ENCOUNTERS[index] :
                         ENCOUNTERS[Math.floor(this.random() * ENCOUNTERS.length)];
@@ -260,6 +314,10 @@
                     const last = this.obstacles[this.obstacles.length - 1];
                     const minimum = last.kind === "rock" ? .78 : .55;
                     gap = minimum - .05 * difficulty + this.random() * .20;
+                }
+                if (this.nextObstacleAt + width + speed * gap >= this.nextPatternAt) {
+                    // Leave time to read the first shape and its coin trail.
+                    gap = Math.max(gap, 1);
                 }
                 this.nextObstacleAt += width + speed * gap;
             }
