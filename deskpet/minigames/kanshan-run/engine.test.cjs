@@ -2,8 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Game, GROUND } = require("./engine.js");
 const START_SPEED = 324.8;
-const SPEED_AT_900M = 602.6;
-const TOP_SPEED = 782.6;
+const SPEED_AT_900M = 670;
+const TOP_SPEED = 854;
 
 function seededRandom(seed) {
     return () => {
@@ -163,21 +163,19 @@ test("a run plays the same across render rates", () => {
     assert.deepEqual(sample(60), sample(120));
 });
 
-test("each section gains 1.5 times its previous speed per metre through the 8000 m cap", () => {
+test("speed reaches its milestones, stays capped after 8000 m and resets on restart", () => {
     const game = new Game();
     game.start();
     assert.equal(game.speed, START_SPEED);
     game.obstacles = [];
     game.nextObstacleAt = Infinity;
     // Sample the speed at these exact distances after a real physics step.
-    // The reference speeds come from the v0.3.0 curve at the same distances.
-    for (const [metres, previousSpeed] of [
-        [225, 371.1], [450, 417.4], [900, 510], [2675, 540], [4450, 570],
-        [6225, 600], [8000, 630], [12000, 630]
+    for (const [metres, expected] of [
+        [450, (START_SPEED + SPEED_AT_900M) / 2], [900, SPEED_AT_900M],
+        [4450, (SPEED_AT_900M + TOP_SPEED) / 2], [8000, TOP_SPEED], [12000, TOP_SPEED]
     ]) {
         game.travel = metres * 16 - game.speed / 120;
         game.tick(1 / 120);
-        const expected = START_SPEED + (previousSpeed - START_SPEED) * 1.5;
         assert.ok(Math.abs(game.speed - expected) < 1e-8, `${metres} m: ${game.speed} vs ${expected}`);
     }
     game.start();
@@ -273,16 +271,20 @@ test("neither one jump nor two naturally landing jumps can clear the late rock p
     }
 });
 
-test("random courses stay playable through and beyond 8000 m at 30, 60 and 120 Hz", () => {
+test("denser random courses reach 8000 m in three minutes at 30, 60 and 120 Hz", () => {
+    // For these seeds, v0.3.1 placed 371 obstacles in the first 8000 m combined.
+    let totalObstacles = 0;
     for (const [seed, rate] of [[1, 30], [27, 60], [103, 120]]) {
         const game = new Game(seededRandom(seed));
         game.start();
         const seen = new Set();
         let pairCount = 0, tokenCount = 3, last = null, dropAt = null;
         let minGap = Infinity, maxGap = 0;
+        let frames = 0, framesTo8000 = 0;
         while (game.distance < 8200) {
             const [next, after] = game.obstacles.filter(o => o.x + o.w >= game.player.x - 23);
             if (next !== last && next) {
+                if (game.travel + next.x - game.player.x <= 8000 * 16) totalObstacles++;
                 const gap = last ? (next.x - last.x - last.w) / game.speed : Infinity;
                 if (last && gap > .60) {
                     minGap = Math.min(minGap, gap);
@@ -298,7 +300,7 @@ test("random courses stay playable through and beyond 8000 m at 30, 60 and 120 H
                 }
                 last = next;
             }
-            if (dropAt && game.player.x - (dropAt.x + dropAt.w / 2) >= game.speed * .15) {
+            if (dropAt && game.player.x - (dropAt.x + dropAt.w / 2) >= game.speed * .14) {
                 game.setDuck(true);
                 dropAt = null;
             } else {
@@ -310,16 +312,23 @@ test("random courses stay playable through and beyond 8000 m at 30, 60 and 120 H
             }
             const previousSpeed = game.speed;
             game.tick(1 / rate);
+            frames++;
             assert.equal(game.phase, "running", `seed ${seed}, ${game.distance}m, ${next?.kind}/${next?.variant}`);
             if (game.distance < 8000) assert.ok(game.speed > previousSpeed);
-            else assert.equal(game.speed, TOP_SPEED);
+            else {
+                if (!framesTo8000) framesTo8000 = frames;
+                assert.equal(game.speed, TOP_SPEED);
+            }
         }
+        const seconds = framesTo8000 / rate;
+        assert.ok(Math.abs(seconds - 180) <= 1, `${seed} reached 8000 m in ${seconds}s at ${rate} Hz`);
         assert.deepEqual([...seen].sort(), ["bird", "flock", "large", "small", "tall", "wide"]);
         assert.ok(pairCount >= 5);
-        assert.ok(maxGap - minGap > 1);
+        assert.ok(minGap < .90 && maxGap > 1.55, `expected both tight and open gaps, got ${minGap}s to ${maxGap}s`);
         assert.ok(game.coins >= tokenCount - 3, `picked up ${game.coins} of ${tokenCount}`);
         assert.ok(game.obstacles.length < 7 && game.tokens.length < 20);
     }
+    assert.ok(totalObstacles >= 390, `expected a denser course, found ${totalObstacles} obstacles`);
 });
 
 // Exercise each real course shape in isolation at an exact speed. The

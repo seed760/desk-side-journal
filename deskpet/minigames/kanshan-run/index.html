@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f5ee">
-  <title>看山快跑 v0.3.1</title>
+  <title>看山快跑 v0.3.2</title>
   <link rel="stylesheet" href="style.css">
-  <script src="engine.js?v=0.3.1" defer></script>
+  <script src="engine.js?v=0.3.2" defer></script>
   <script src="scenery.js" defer></script>
   <script src="hazards.js?v=0.2.0" defer></script>
-  <script src="runner.js?v=0.3.0" defer></script>
+  <script src="runner.js?v=0.3.2" defer></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -51,7 +51,7 @@
           <button class="tool" id="pause" aria-label="暂停游戏" title="暂停游戏 (P)" disabled><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg></button>
         </div>
       </div>
-      <div class="screen" id="screen" tabindex="0" aria-label="雪山跑道。空格或上方向键跳跃，长按跳得更高。遇到连岩，在两块岩石之间按下方向键急落，再按跳跃。按住下方向键可蹲过双鸟。P 暂停。">
+      <div class="screen" id="screen" tabindex="0" aria-label="雪山跑道。空格或上方向键跳跃，长按跳得更高。遇到连岩，在两块岩石之间按下方向键急落，再按跳跃。按住下方向键可蹲过双鸟。P 暂停，撞停后按 R 再跑一次。">
         <canvas id="world" width="960" height="400" aria-hidden="true"></canvas>
         <div class="hud" aria-label="本局成绩">
           <div class="counter"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg><span class="metric">距离</span><b id="distance">0</b><small>m</small></div>
@@ -59,7 +59,7 @@
         </div>
         <div class="overlay" id="overlay"><div class="prompt" id="prompt">
           <p id="message" role="status"></p><div id="result" hidden></div>
-          <button id="action" class="action" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>准备中</span></button>
+          <button id="action" class="action" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>准备中</span><kbd id="retry-key" aria-hidden="true" hidden>R</kbd></button>
         </div></div>
       </div>
       <div class="controls">
@@ -72,7 +72,7 @@
       </div>
     </section>
     <footer class="version" aria-label="版本信息">
-      <span>看山快跑 <b>v0.3.1</b></span>
+      <span>看山快跑 <b>v0.3.2</b></span>
       <span>基于桌宠 v0.19.0（<code>be2a54d</code>）</span>
       <span>开发分支 <code>codex/kanshan-run</code></span>
     </footer>

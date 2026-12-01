@@ -11,8 +11,9 @@
     const TAP_SPEED = 412;
     const BIRD_CLEARANCE = 55;
     const START_SPEED = 324.8;
-    const SPEED_AT_900M = 602.6;
-    const TOP_SPEED = 782.6;
+    // With 16 world pixels per metre, these two ramps cover 8 km in 180 seconds.
+    const SPEED_AT_900M = 670;
+    const TOP_SPEED = 854;
     const METRE = 16;
     const MAX_SPEED_DISTANCE = 8000 * METRE;
     const ROCK_SIZES = {
@@ -188,7 +189,7 @@
         placeDropPair(x, speed) {
             // Scale horizontal separation with speed so the gap keeps a
             // playable input window. The two high summits force distinct jumps.
-            const separation = speed * (.515 + .015 * this.random());
+            const separation = speed * (.510 + .013 * this.random());
             for (const left of [x, x + separation]) {
                 const rock = makeObstacle("large", left, speed);
                 rock.h = 120;
@@ -221,8 +222,8 @@
                         ENCOUNTERS[Math.floor(this.random() * ENCOUNTERS.length)];
                     width = this.placeObstacle(type, x, speed);
                 }
-                const close = this.random() < .27 + .24 * difficulty;
-                const gap = close ? .95 - .15 * difficulty + this.random() * .22 : 1.40 + this.random() * .70;
+                const close = this.random() < .42 + .22 * difficulty;
+                const gap = close ? .85 - .10 * difficulty + this.random() * .18 : 1.18 + this.random() * .61;
                 this.nextObstacleAt += width + speed * gap;
             }
         }

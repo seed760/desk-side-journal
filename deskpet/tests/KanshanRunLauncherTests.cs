@@ -116,6 +116,25 @@ namespace ZhihuPet
                 })()") == "true", "An immediate drop then jump relaunches the runner through the page controls.");
                 Wait(() => Script(view, "Number(document.querySelector('#coins').textContent)>0") == "true",
                     "The bundled game runs and collects the first token.");
+                Wait(() => Script(view, "document.querySelector('#action').getAttribute('aria-keyshortcuts') === 'R'") == "true",
+                    "After the first crash the retry button advertises R.");
+                Check(Script(view, @"(() => {
+                    const screen = document.querySelector('#screen');
+                    const key = (code, options = {}) => {
+                        for (const type of ['keydown', 'keyup'])
+                            screen.dispatchEvent(new KeyboardEvent(type, { code, bubbles: true, cancelable: true, ...options }));
+                    };
+                    const retry = document.querySelector('#retry-key');
+                    const distance = document.querySelector('#distance');
+                    const score = distance.textContent;
+                    for (const code of ['Space', 'ArrowUp', 'KeyW']) key(code);
+                    key('KeyR', { repeat: true });
+                    key('KeyR', { ctrlKey: true });
+                    if (retry.hidden || distance.textContent !== score) return false;
+                    key('KeyR');
+                    return retry.hidden && document.querySelector('#overlay').hidden &&
+                        distance.textContent === '0' && document.querySelector('#coins').textContent === '0';
+                })()") == "true", "Only a new R shortcut restarts the crashed round and clears its score.");
                 game.WindowState = WindowState.Minimized;
                 launch.PerformClick();
                 var current = view.ExecuteScriptAsync("window.keepRound");

@@ -73,6 +73,9 @@
         $("result").hidden = !over;
         if (over) $("result").textContent = "跑了 " + game.distance + " m，捡到 " + game.coins + " 枚 Token";
         action.querySelector("span").textContent = over ? "再跑一次" : paused ? "继续奔跑" : "开始奔跑";
+        $("retry-key").hidden = !over;
+        if (over) action.setAttribute("aria-keyshortcuts", "R");
+        else action.removeAttribute("aria-keyshortcuts");
         icon(action, over ? "retry" : "play");
         pause.disabled = !(running || paused);
         icon(pause, paused ? "play" : "pause");
@@ -129,8 +132,10 @@
     window.addEventListener("keydown", event => {
         if (event.altKey || event.ctrlKey || event.metaKey) return;
         if (event.code === "Space" && event.target.closest("button")) return;
-        if (jumpKeys.has(event.code)) {
-            event.preventDefault(); if (!event.repeat) pressJump(event.code);
+        if (event.code === "KeyR" && game.phase === "over") {
+            event.preventDefault(); if (!event.repeat) startOrResume();
+        } else if (jumpKeys.has(event.code)) {
+            event.preventDefault(); if (!event.repeat && game.phase !== "over") pressJump(event.code);
         } else if (duckKeys.has(event.code)) {
             event.preventDefault(); if (!event.repeat && game.phase === "running") setCrouch(event.code, true);
         } else if (event.code === "KeyP" || event.code === "Escape") {
