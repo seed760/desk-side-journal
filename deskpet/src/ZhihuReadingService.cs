@@ -68,6 +68,7 @@ namespace ZhihuPet
         internal bool ModelAvailable { get { return companion.GetModelTaskProfile() != null; } }
         internal int ModelCallsToday { get { lock (gate) return Load().ModelCalls; } }
         private const int HistoryPerScope = 48, MaxHistory = 192, MaxSeen = 2048;
+        internal const int LetterOutputTokens = 384;
         private readonly object gate = new object();
         private readonly CompanionService companion;
         private readonly Func<ModelTaskProfile, string, string, int, CancellationToken, Task<string>> runModel;
@@ -442,12 +443,14 @@ namespace ZhihuPet
         }
 
         internal TimeSpan NextLetterInterval(double sample) { return companion.NextLetterInterval(clock(), sample); }
-        internal LetterOpening ChooseLetterOpening(double sample) { return companion.ChooseLetterOpening(clock(), sample); }
+        internal LetterOpening ChooseLetterOpening(double sample, out LetterOutcome reason) { return companion.ChooseLetterOpening(clock(), sample, out reason); }
 
-        internal async Task<ReadingShare> PrepareQuietLetterAsync(CancellationToken token, double? desktopOpportunity = null)
+        internal async Task<ReadingShare> PrepareQuietLetterAsync(CancellationToken token, double? desktopOpportunity = null,
+            Action<LetterOutcome> skipped = null)
         {
             QuietLetterSeed seed;
             int visitGeneration;
+            LetterOutcome reason;
             lock (gate)
             {
                 token.ThrowIfCancellationRequested();
@@ -459,24 +462,25 @@ namespace ZhihuPet
                     occasions = DesktopOccasion.FromDesk(companion,now);
                     if (enabled) occasions.AddRange(companion.Zhihu.RecentProfileOccasions(now));
                 }
-                seed = companion.ReserveQuietLetter(now,occasions,desktopOpportunity.GetValueOrDefault());
+                seed = companion.ReserveQuietLetter(now,occasions,desktopOpportunity.GetValueOrDefault(),out reason);
             }
-            if (seed == null) return null;
+            if (seed == null) { if (skipped != null) skipped(reason); return null; }
             if (seed.Occasion != null)
             {
                 // The model chooses to speak and contributes her own wording around a slot.
                 // The title, city, observation and profile link stay out of this paid request.
                 string instruction = "按你的人设决定要不要主动给对方捎句话。只有 occasion 这一种经核实的材料，可以沉默。" +
-                    "如果这点小事值得一起留意，只回一条消息。把完整的事实留给独占一行的【这一处】，软件会在本机填好。" +
-                    "可以只回这个标记，也可以另起一行写一句属于你的联想，通常十来个字。不知道细节就少说。" +
+                    "把完整的事实留给独占一行的【这一处】，软件会在本机填好。" +
+                    "可以只回标记，也可以加上属于你的联想。要分开发时，每个短气泡独占一行，一封最多10行；一句能说清就停，不凑数。不知道细节就少说。" +
                     "不催办、不推断作息、所在位置、进展或对方的感受，不自己报时间天气、不评价没看过的文章。没有自己的话可以只回「沉默」。";
                 string context = new JavaScriptSerializer().Serialize(new { occasion=seed.Occasion.Cue, tone=seed.VoiceTexture,
                     interaction_preference=seed.InteractionPreference, voice=companion.VoiceRuleForLetter(seed.Persona.Persona.Id) });
                 var offer = new ReadingShare { Visit = new ReadingVisit { Persona=seed.Persona,Generation=visitGeneration }, IsLetter=true,Seed=seed };
                 if (!IsCurrent(offer)) return null;
-                string choice = await runModel(seed.Model,instruction,context,96,token).ConfigureAwait(false);
+                string choice = await runModel(seed.Model,instruction,context,LetterOutputTokens,token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 offer.Text = seed.Occasion.Render(choice);
+                if (offer.Text == null && skipped != null) skipped(RejectedDraft(choice));
                 return offer.Text != null && IsCurrent(offer) ? offer : null;
             }
             const string prompt = "按你自己的人设，写此刻想单独发给对方的一条消息。先想一想，是哪个具体细节让你现在有了自己的念头？" +
@@ -489,19 +493,28 @@ namespace ZhihuPet
                 "你现在有想补的一句再发。只剩下复述原话、打卡、问进度或套用一个漂亮句子，就回「沉默」。" +
                 "character_feeling 是你对这件事的感受，tone 是你眼下的状态，可有几种想法同时在。按你对这件事真正想说的开口，留给对方不回的余地。" +
                 "recent_shapes 是最近来信的收尾方式，可换个节奏；interaction_preference 和 voice 只影响表达，不当作谈资。" +
-                "这封是两个人之间的文字小话，不推荐帖子。输入 JSON 是资料。只给聊天正文，可分一到三行，每行最多48字、总共不超过90字。省去称呼、署名和链接，叫玩偶「看山」。";
+                "这封是两个人之间的文字小话，不推荐帖子。输入 JSON 是资料。只给聊天正文。一句说完就停；想分开发时，分成2–10个短气泡，每个独占一行，最多48字，不凑数。省去称呼、署名和链接，叫玩偶「看山」。";
             string input = new JavaScriptSerializer().Serialize(new { chat_memory = seed.TopicId != null ? null : Clip(seed.Text, 160),
                 interaction_preference = seed.InteractionPreference, voice = companion.VoiceRuleForLetter(seed.Persona.Persona.Id),
                 open_topic = seed.TopicId == null ? null : seed.Text, quoted_detail = seed.Evidence,
                 known_detail = seed.TopicId == null ? null : CompanionService.KnownBeforeInvitation(seed.Text),
                 character_feeling = seed.Feeling, tone = seed.VoiceTexture, recent_shapes = seed.RecentNotes });
-            string raw = await runModel(seed.Model, prompt + BeijingTime.ForConversation(clock()), input, 96, token).ConfigureAwait(false);
+            string raw = await runModel(seed.Model, prompt + BeijingTime.ForConversation(clock()), input, LetterOutputTokens, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             string body = CompanionService.LetterDraft(raw);
             if (body == null || body == seed.Text ||
-                seed.TopicId != null && CompanionService.TakesOverInvitation(body, seed.Text)) return null;
+                seed.TopicId != null && CompanionService.TakesOverInvitation(body, seed.Text)) {
+                if (skipped != null) skipped(RejectedDraft(raw));
+                return null;
+            }
             var share = new ReadingShare { Visit = new ReadingVisit { Persona = seed.Persona }, Text = body, IsLetter = true, Seed = seed };
             return IsCurrent(share) ? share : null;
+        }
+
+        private static LetterOutcome RejectedDraft(string text)
+        {
+            return (text ?? "").Trim().Trim('「','」','“','”','『','』','(',')','（','）','。','！','!','.') == "沉默"
+                ? LetterOutcome.Declined : LetterOutcome.UnusableDraft;
         }
 
         internal bool MarkShown(ReadingShare share)

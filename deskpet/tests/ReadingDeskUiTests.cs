@@ -180,7 +180,8 @@ namespace ZhihuPet
         {
             var twenty = TimeSpan.FromMinutes(20);
             var seven = TimeSpan.FromMinutes(7);
-            var prefs = new DesktopPreferences { MuteLetters = true, MuteKnowledge = true, SpeechRemainingTicks = twenty.Ticks };
+            var prefs = new DesktopPreferences { MuteLetters = true, MuteKnowledge = true, SpeechRemainingTicks = twenty.Ticks,
+                KnowledgeRemainingTicks = TimeSpan.FromMinutes(61.3).Ticks };
             prefs.Save(dir);
             DeskPanel panel = null;
             PetWindow pet = null;
@@ -190,6 +191,8 @@ namespace ZhihuPet
                 pet = new PetWindow(panel,dir,delegate { return true; },delegate { return true; }) { Opacity = 0, ShowActivated = false };
                 pet.Show(); Pump(pet);
                 RemainingNear(SpeechWait(pet),twenty,"Existing twenty-minute interval");
+                RemainingNear(SpeechWait(pet,true),TimeSpan.FromMinutes(45),"Limit the old knowledge wait to the new maximum");
+                PetField("nextKnowledge").SetValue(pet,Elapsed(pet)+TimeSpan.FromMinutes(4));
                 // Move its deadline thirteen minutes closer, as if thirteen awake minutes had passed.
                 var deadline = (TimeSpan)PetField("nextSpeech").GetValue(pet) - TimeSpan.FromMinutes(13);
                 PetField("nextSpeech").SetValue(pet,deadline);
@@ -203,6 +206,7 @@ namespace ZhihuPet
                 StoredWait(dir,seven,"Rest");
                 SleepOrWake(pet);
                 RemainingNear(SpeechWait(pet),seven,"Wake");
+                RemainingNear(SpeechWait(pet,true),TimeSpan.FromMinutes(4),"Preserve accrued knowledge progress, even below the new minimum");
 
                 panel.Navigate("focus"); panel.Show(); Pump(panel); Click(panel,"开始专注");
                 pet.OnReadingClock();
@@ -266,6 +270,8 @@ namespace ZhihuPet
             var weather = boxes.Single(b => Equals(b.Content, "天气"));
             letters.IsChecked = false; letters.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Check(!weather.IsEnabled && keys.All(k => !service.AllowsOccasion(k)), "Muting all letters keeps individual choices");
+            Check(Find<TextBlock>(panel).Single(t=>AutomationProperties.GetName(t)=="上次来信机会").Text.Contains("来信已关闭"),
+                "The public switch has a truthful explanation while the journal is open");
             letters.IsChecked = true; letters.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Check(weather.IsEnabled && keys.All(service.AllowsOccasion), "Unmuting letters restores individual choices");
         }
@@ -286,7 +292,8 @@ namespace ZhihuPet
                     panel.Show(); panel.Navigate("chat"); Pump(panel);
                     pet = new PetWindow(panel, directory) { Opacity = 0, IsHitTestVisible = false, ShowActivated = false };
                     pet.Show(); Pump(pet);
-                    var received = model.ReplyText("【这一处】\n我也想留一张。");
+                    string[] parts = {"【这一处】","我想留一张。","夹进本子里。","就这儿。","留点空白。","嗯。","靠近页脚。","像个小书签。","不用贴胶带。","这样我喜欢。"};
+                    var received = model.ReplyText(String.Join("\n",parts));
                     Due(pet, false);
                     Until(pet, () => service.Transcript.Any(t => t.Role == "letter" && t.Content.Contains("校对纸鹤图样")),
                         "The normal pet timer must publish a real agenda-based letter without a Zhihu account.");
@@ -296,12 +303,53 @@ namespace ZhihuPet
                     var bubble = (Border)PetField("bubble").GetValue(pet);
                     var text = (TextBlock)PetField("bubbleText").GetValue(pet);
                     Check(bubble.IsVisible && text.Text.Contains("校对纸鹤图样"), "A voluntary desk letter reaches the pet bubble.");
+                    var advance = typeof(PetWindow).GetMethod("NextLetterBubble",BindingFlags.Instance|BindingFlags.NonPublic);
+                    foreach (var next in parts.Skip(1)) {
+                        advance.Invoke(pet,null);
+                        Check(text.Text==next, "Next desktop letter bubble should read "+next);
+                    }
+                    Check(service.Transcript.Count(t=>t.Role=="letter")==10 &&
+                        service.GetMemoryNodes(service.ActivePersona.Id).Count(n=>n.Kind==MemoryKind.Letter)==1,"Ten short messages share one letter memory");
                 }
                 finally {
                     if (pet != null) { pet.Cleanup(); pet.Hide(); }
                     if (panel != null) panel.ShutdownPanel();
                 }
             }
+        }
+
+        private static void QuietLetterAtDesk(string directory)
+        {
+            var prefs = new DesktopPreferences {MuteTimeLetters=true, MuteWeatherLetters=true, MuteAgendaLetters=true, MuteKnowledge=true};
+            prefs.Save(directory);
+            var service = new CompanionService("说话很安静。",directory);
+            DeskPanel panel=null; PetWindow pet=null;
+            try {
+                panel=new DeskPanel(service) {Opacity=0, ShowActivated=false, ShowInTaskbar=false};
+                panel.Show(); panel.OpenSettingsPart("reading"); Pump(panel);
+                pet=new PetWindow(panel,directory) {Opacity=0, ShowActivated=false, IsHitTestVisible=false};
+                pet.Show(); Pump(pet);
+                Func<string> status=()=>Find<TextBlock>(panel).Single(t=>AutomationProperties.GetName(t)=="上次来信机会").Text;
+                Due(pet,false);
+                Check(status().Contains("还没配置好"),"Unconfigured model has its own reason");
+                using(var model=new ReadingModel()) {
+                    service.SaveProfile(null,"测试",model.Url,"local-status","",true);
+                    Due(pet,false);
+                    Check(status().Contains("没有找到合适的新话题"),"No material is distinct from a model declining");
+                    panel.DesktopPrefs.MuteAgendaLetters=false; panel.DesktopPrefs.Save(directory);
+                    var now=DateTimeOffset.UtcNow;
+                    new AgendaStore(directory).Add("检查封面草图",now.AddHours(1),now);
+                    var response=model.ReplyText("「沉默」"); Due(pet,false);
+                    Until(pet,()=>status().Contains("选择了沉默"),"Model silence was never recorded in the reading desk");
+                    response.GetAwaiter().GetResult();
+                    var report=service.LetterStatusForChat("今天怎么不主动说话啦 不开心吗",service.ActivePersona.Id);
+                    Check(report.Contains(status()) && !report.Contains("检查封面") && !service.Transcript.Any(t=>t.Role=="letter"),
+                        "Chat can cite the actual UI result, without task text or a made-up letter");
+                    SleepOrWake(pet);
+                    Check(service.LastLetterSummary(service.ActivePersona.Id).Contains("桌宠正在休息"),"Pet rest appears as a current pause");
+                }
+            }
+            finally { if(pet!=null) { pet.Cleanup(); pet.Hide(); } if(panel!=null) panel.ShutdownPanel(); }
         }
 
         private static void Snapshot(Window panel)
@@ -322,6 +370,7 @@ namespace ZhihuPet
             try
             {
                 FrozenSchedule(Path.Combine(temp,"freeze"));
+                QuietLetterAtDesk(Path.Combine(temp,"quiet-desk"));
                 AgendaLetterAtDesk(Path.Combine(temp,"desk-letter"));
                 var account = new ZhihuAccountService(temp,new ZhihuOfficialClient(OfficialFixture.Get));
                 account.ConnectAsync("reading-ui-fixture",CancellationToken.None).GetAwaiter().GetResult();
@@ -424,6 +473,8 @@ namespace ZhihuPet
                         "Second reflection was not written while chatting.");
                     server.GetAwaiter().GetResult();
                     Check(panel.Reader.PrepareShare(true) == null,"A private model reflection creates no letter.");
+                    DueFact(pet);
+                    Check(SpeechWait(pet,true)<=TimeSpan.Zero,"A due knowledge opportunity waits for the user to close the journal");
                     panel.Hide(); Pump(panel);
                     var memories = service.GetMemoryNodes(persona).Select(n => n.Id).ToArray();
                     var historyCount = service.Transcript.Count;
@@ -464,7 +515,7 @@ namespace ZhihuPet
                     server = model.ReplyText("沉默");
                     DueFact(pet);
                     Until(pet,() => server.IsCompleted && SpeechWait(pet,true) < TimeSpan.FromHours(3),"A silent opportunity did not finish.");
-                    server.GetAwaiter().GetResult(); Check(SpeechWait(pet,true).TotalMinutes >= 19.8 && SpeechWait(pet,true).TotalMinutes <= 120, "Knowledge keeps its 20–120 minute interval.");
+                    server.GetAwaiter().GetResult(); Check(SpeechWait(pet,true).TotalMinutes >= 9.8 && SpeechWait(pet,true).TotalMinutes <= 45, "Knowledge gets its own 10–45 minute interval.");
                     Check(!Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识") && service.Transcript.Count == historyCount,
                         "Model can decline even when knowledge is the only enabled channel.");
                     panel.Knowledge.AcceptHotPage(new[] { new ZhihuKnowledgeCard { Title = "流星为什么有不同颜色？", Author = "看星星",

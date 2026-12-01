@@ -65,15 +65,31 @@ namespace ZhihuPet
                     "Clearing the transcript preserves the separate star");
                 Check(service.DeliverLetter(persona, scope, post, body, key, now) == LetterDelivery.Existing && service.Transcript.Count == 0 && notices == 1,
                     "An interrupted journal retry cannot republish a cleared letter");
-                string multi = "看山也看到了\n嗯\n像不像一把小勺？";
-                Check(!CompanionService.BriefLetter("甲\n\n乙") && !CompanionService.BriefLetter("甲\n乙\n丙\n丁") &&
+                string[] fragments = { "看山也看到了","嗯","靠近一点","是不是","有个小尖儿","我想起来了","上回那把勺","弯弯的","很像","你觉得呢？" };
+                string multi = String.Join("\n",fragments);
+                Check(!CompanionService.BriefLetter("甲\n\n乙") && !CompanionService.BriefLetter(multi + "\n多出来的第十一条") &&
                     service.DeliverLetter(persona, scope, otherPost, multi, ZhihuOfficialClient.PostKey(otherPost.Url), now.AddMinutes(10)) == LetterDelivery.Added,
-                    "Natural one-character messages and up to three deliberate breaks are accepted");
+                    "A deliberate ten-part letter can include one-character messages");
                 var group = new CompanionService("重开", dir, account).Transcript;
                 Check(group.Select(m => m.Content).SequenceEqual(multi.Split('\n')) && group.All(m => m.Role == "letter") &&
-                    group[0].Sources == null && group[1].Sources == null && group.Last().Sources.Single().Url == otherPost.Url &&
-                    notices == 2 && service.GetMemoryNodes(persona.Persona.Id).Count(n => n.Text == multi) == 1,
-                    "Three chronological bubbles survive restart with one attachment, delivery event and memory");
+                    group.Take(9).All(t=>t.Sources==null) && group.Last().Sources.Single().Url == otherPost.Url &&
+                    notices == 2 && service.GetMemoryNodes(persona.Persona.Id).Count(n => n.Text == multi) == 1 &&
+                    service.CountUnreadLetters(false)==1 && !service.CanDeliverLetter(now.AddMinutes(19)) && service.CanDeliverLetter(now.AddMinutes(20)),
+                    "All ten bubbles share one attachment, notification, memory, unread badge and cooldown across restart");
+                var full = String.Join("\n","甲乙丙丁戊己庚辛壬癸".Select(c=>new string(c,CompanionService.MaxLetterLength)));
+                var nextPost = new ZhihuPost { Title="另一张星图", Url="https://zhuanlan.zhihu.com/p/995" };
+                Check(CompanionService.LetterDraft(full)==full &&
+                    service.DeliverLetter(persona,scope,nextPost,full,ZhihuOfficialClient.PostKey(nextPost.Url),now.AddMinutes(20))==LetterDelivery.Added,
+                    "A full-length ten-part letter is accepted without cutting its last part");
+                var final = new CompanionService("重开",dir,account);
+                Check(final.Transcript.Count==20 && final.Transcript.Last().Content.Length==CompanionService.MaxLetterLength &&
+                    final.GetMemoryNodes(persona.Persona.Id).Single(n=>n.Url==nextPost.Url).Text.Length==CompanionService.MaxMemoryText,
+                    "Full letter stays in the notebook while its separate memory uses the existing memory budget");
+                bool scoped;
+                var context=final.Context(CompanionService.ReadState(path).Character(persona.Persona.Id),"最后一句呢？",true,scope,
+                    new List<MemoryNode>(),out scoped);
+                Check(scoped && context.Last()["content"].Contains(new string('癸',CompanionService.MaxLetterLength)),
+                    "Following up on the tenth bubble of a long letter retains its actual final words");
                 account.Disconnect();
                 Check(service.DeliverLetter(persona, scope, post, body, key, now) == LetterDelivery.Unavailable &&
                     !service.GetMemoryNodes(persona.Persona.Id).Any(n => n.Kind == MemoryKind.Letter), "Scope revoked");
@@ -133,7 +149,7 @@ namespace ZhihuPet
                 calls++;
                 inputSeen = new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(input);
                 Check(profile.PersonaId == persona && system.Contains("按你自己的人设") &&
-                    !input.Contains("https") && budget == 96, "Only the bounded persona-aware quiet-letter task uses this model");
+                    !input.Contains("https") && budget == ZhihuReadingService.LetterOutputTokens, "Only the bounded persona-aware quiet-letter task uses this model");
                 return Task.FromResult(output);
             };
             using (var reader = new ZhihuReadingService(service, () => now, model))

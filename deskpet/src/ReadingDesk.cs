@@ -12,6 +12,25 @@ namespace ZhihuPet
     {
         internal event Action ReadingPreferenceChanged;
         private ReadingResult lastReading;
+        private TextBlock letterCheckStatus;
+        internal void NoteDesktopInput() { service.NoteDesktopInput(DateTime.UtcNow); }
+        internal string LetterPersonaId { get { return service.ActivePersona.Id; } }
+        internal void NoteLetterCheck(string persona, LetterOutcome outcome)
+        {
+            service.RecordLetterCheck(persona,DateTime.UtcNow,outcome);
+            RefreshLetterCheck();
+        }
+        internal void SetLetterTimerPause(string reason)
+        {
+            if (service.LetterTimerPause == reason) return;
+            service.LetterTimerPause = reason;
+            RefreshLetterCheck();
+        }
+        private void RefreshLetterCheck()
+        {
+            if (letterCheckStatus != null && letterCheckStatus.IsLoaded && !quitting && currentPage == "settings" && settingsPart == "reading")
+                letterCheckStatus.Text = service.LastLetterSummary(service.ActivePersona.Id);
+        }
         private ZhihuBrowserWindow zhihuBrowser;
         internal bool IsBrowsingZhihu { get { return zhihuBrowser != null && zhihuBrowser.IsVisible; } }
 
@@ -150,7 +169,7 @@ namespace ZhihuPet
             controls.Children.Add(allow);
             var letters = new CheckBox { Content = "允许她偶尔来信", IsChecked = !DesktopPrefs.MuteLetters,
                 FontSize = 14, FontFamily = Paper.Face, Foreground = Paper.Ink, Margin = new Thickness(0,6,0,0) };
-            letters.ToolTip = "每累计 10–45 分钟，她可以捎来一到三条短消息，也可以保持安静。看山小知识单独按 20–120 分钟计时；休息、专注、收起或退出会暂停，下次接着算。";
+            letters.ToolTip = "来信和看山小知识分别累计 10–45 个在线分钟。她可以只说一句、分成 2–10 个短气泡，也可以保持安静。休息、专注、收起或退出会暂停，下次接着算。";
             var occasions = new WrapPanel { Margin = new Thickness(18, 5, 0, 0), IsEnabled = !DesktopPrefs.MuteLetters };
             var topics = Paper.Text("来信可以聊", 13, Paper.Ink);
             topics.Margin = new Thickness(0, 0, 12, 3); occasions.Children.Add(topics);
@@ -166,9 +185,14 @@ namespace ZhihuPet
                 try { DesktopPrefs.Save(service.DataDirectory); }
                 catch (Exception ex) { DesktopPrefs.MuteLetters = previous; letters.IsChecked = !previous; ReadingFeedback(ex.Message); }
                 occasions.IsEnabled = !DesktopPrefs.MuteLetters;
+                RefreshLetterCheck();
             };
             controls.Children.Add(letters);
             controls.Children.Add(occasions);
+            letterCheckStatus = Paper.Text(service.LastLetterSummary(service.ActivePersona.Id),12,Paper.Soft);
+            letterCheckStatus.Margin = new Thickness(18,3,0,3);
+            AutomationProperties.SetName(letterCheckStatus,"上次来信机会");
+            controls.Children.Add(letterCheckStatus);
             var paceRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
             var label = Paper.Text("阅读效率", 13, Paper.Soft); label.Margin = new Thickness(0, 0, 10, 0); paceRow.Children.Add(label);
             var pace = Paper.Choice();

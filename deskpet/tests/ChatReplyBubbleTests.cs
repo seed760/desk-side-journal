@@ -59,8 +59,16 @@ namespace ZhihuPet
             Check(parse(list,"你有什么建议").Single() == list && parse(raw,"请逐字照录").Single() == raw &&
                 parse(raw,"只发一条").Length == 1, "Lists, literal layout and explicit single-bubble preference are preserved");
             Check(parse("你好\n再见","请原样输出").Single() == "你好\n再见", "Requested layout survives");
-            string[] many = parse("一\n[[next]]\n二\n[[next]]\n三\n[[next]]\n四\n[[next]]\n五","随便聊聊");
-            Check(many.Length == 4 && many.Last() == "四\n五", "Excess markers merge without dropping text");
+            var lines = "一二三四五六七八九十".Select(c => c + "。").ToArray();
+            Check(parse(String.Join("\n[[next]]\n",lines),"随便聊聊").SequenceEqual(lines), "Ten deliberate breaks are preserved");
+            string[] many = parse(String.Join("\n\n",lines) + "\n\n再补一句。","随便聊聊");
+            Check(many.Length == 10 && many.Last() == "十。\n再补一句。", "Excess breaks merge without dropping text");
+            Check(parse("可以。","你能连发 10 个气泡吗？").Length == 10 &&
+                parse("好。","能不能分七条发？").Length == 7, "Arabic and Chinese counts from two through ten");
+            Check(parse("薄荷可以扦插。","把薄荷养护分成十条消息告诉我").Single() == "薄荷可以扦插。",
+                "A substantive answer is never padded with demonstration messages");
+            Check(parse(String.Join("",lines),"请分十条说说薄荷的事").SequenceEqual(lines),
+                "An explicit ten-part request can split natural sentence boundaries");
             var legacy = new ChatEntry { Role = "assistant", Content = "旧日记\n[[next]]\n还有一段" };
             Check(ChatReplyBubbles.Read(legacy, "回顾一下").Single() == legacy.Content, "Old literal marker data has no inferred protocol delimiters");
             legacy.BubbleBreaks = new[] { -3 };
@@ -112,7 +120,7 @@ namespace ZhihuPet
                     new ChatEntry {Role="user", Content="刚才聊到哪里了？"},
                     new ChatEntry {Role="assistant", Content=oldText}
                 });
-                string[] sample = { "冒芽了。","看山也来瞧了。","明天再量量。" };
+                string[] sample = { "冒芽了。","看山也来瞧了。","贴近点。","你看。","在左边。","有两片。","真的。","好小。","我想画下来。","明天再量量。" };
                 ChatReplyBubbles.Store(answer,sample);
                 File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
                 File.WriteAllText(Path.Combine(dir, "desktop.json"), "{\"Size\":1}");
@@ -145,11 +153,20 @@ namespace ZhihuPet
                 WaitFor(() => shown.Count >= 2);
                 Check(panel.IsMiniChatVisible && bubble.Text == sample[1],"The compact chat receives the second desktop bubble while typing");
                 WaitFor(() => shown.Count >= 3);
-                Check(shown.SequenceEqual(sample) && bubble.Text == sample[2], "Third bubble follows without another model turn");
+                Check(bubble.Text == sample[2], "Third bubble follows without another model turn");
+                var tick = typeof(DeskPanel).GetMethod("RevealNextReply",Private);
+                for (int i = shown.Count; i < sample.Length; i++) tick.Invoke(panel,new object[] {null,EventArgs.Empty});
+                Check(shown.SequenceEqual(sample) && bubble.Text == sample.Last(),
+                    "The pet and compact chat deliver all ten parts in order on the same timer");
+                present.Invoke(panel,new object[] {answer,state.PersonaId});
+                tick.Invoke(panel,new object[] {null,EventArgs.Empty});
+                var exposure=(ReplyExposure)typeof(DeskPanel).GetMethod("InterruptReplyPresentation",Private).Invoke(panel,null);
+                Check(ReplyExposure.Visible(answer,exposure.Lengths)==String.Join("\n",sample.Take(2)),
+                    "Replying early only carries the two visible bubbles of ten into the next turn");
                 present.Invoke(panel,new object[] { answer,state.PersonaId });
                 service.ClearHistory();
-                typeof(DeskPanel).GetMethod("RevealNextReply",Private).Invoke(panel,new object[] { null,EventArgs.Empty });
-                Check(shown.Count == 4 && shown.Last() == sample[0], "Clearing a conversation also stops its pending desktop bubbles");
+                tick.Invoke(panel,new object[] { null,EventArgs.Empty });
+                Check(shown.Count == sample.Length+3 && shown.Last() == sample[0], "Clearing a conversation also stops its pending desktop bubbles");
                 Console.WriteLine("Chat bubbles passed: compact and journal delivery, legacy records, natural pauses, explicit demonstration, formatting and bounds.");
                 return 0;
             }

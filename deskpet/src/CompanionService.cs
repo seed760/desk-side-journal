@@ -86,6 +86,7 @@ namespace ZhihuPet
         public long CompletedRounds { get; set; }
         public List<ChatLetter> Letters { get; set; }
         public List<OccasionAttempt> OccasionAttempts { get; set; }
+        public LetterCheck LastLetterCheck { get; set; }
         public List<ChatEntry> Turns { get; set; }
         public List<MemoryNode> Memories { get; set; }
         public List<string> RemovedLearningTopics { get; set; }
@@ -419,10 +420,14 @@ namespace ZhihuPet
                         recalled.RemoveAll(n => IsPostMemory(n.Kind) && n.Url != null &&
                             (discussion == null || ZhihuOfficialClient.PostKey(n.Url) != ZhihuOfficialClient.PostKey(discussion.Url)));
                     SharedMoment relationshipSource = null;
+                    var timeline = new ChatTemporalContext(question.SentAtUtc.Value);
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory,
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
-                        moment => relationshipSource=moment);
+                        moment => relationshipSource=moment, timeline);
                     context[0]["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
+                    bool personalChat = !forwarded && image == null && discussion == null;
+                    string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
+                    context[0]["content"] += timeline.Describe(userText,personalChat,letterStatus);
                     usesScopedHistory |= readingScoped;
                     if (discussion != null)
                     {
@@ -448,10 +453,10 @@ namespace ZhihuPet
                     if (offerFeeling) question.LearningId = Guid.NewGuid().ToString("N");
                     string key = UnprotectKey(api.ProtectedKey);
                     string reply;
+                    string conversationSystem = context[0]["content"];
                     if (inChat) {
-                        string system = context[0]["content"];
                         var spoken = await RequestSpokenReactionAsync(json => {
-                            context[0]["content"] = system + (json ? StructuredFeeling : InTurnFeeling);
+                            context[0]["content"] = conversationSystem + (json ? StructuredFeeling : InTurnFeeling);
                             return RequestReply(endpoint,api.Model,key,context,cancellation,jsonReply:json);
                         },SupportsStructuredFeeling(endpoint,api.Model),question,cancellation).ConfigureAwait(false);
                         reply = spoken.Text;
@@ -468,6 +473,20 @@ namespace ZhihuPet
                             }
                             finally { auxiliary.Cancel(); }
                         }
+                    }
+                    if (timeline.Contradicts(reply)) {
+                        cancellation.ThrowIfCancellationRequested();
+                        if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
+                        context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
+                        try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation).ConfigureAwait(false); }
+                        catch (Exception ex) {
+                            if (!(ex is IOException || ex is InvalidDataException || ex is TimeoutException || ex is InvalidOperationException)) throw;
+                            cancellation.ThrowIfCancellationRequested();
+                            reply = null;
+                        }
+                        if (reply == null || timeline.Contradicts(reply))
+                            reply = timeline.IfStillContradictory(letterStatus.Length == 0 ? "" : LastLetterSummary(persona.Id));
+                        moodReceipt = null;
                     }
                     answer = new ChatEntry { Role = "assistant", RelationshipKey=relationshipSource==null ? null : relationshipSource.Key,
                         ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
@@ -578,7 +597,7 @@ namespace ZhihuPet
         internal List<Dictionary<string, string>> Context(StoredPersona persona, string input, bool zhihuConnected,
             string scope, List<MemoryNode> recalled, out bool usesScopedHistory, bool sharedPost = false, int[] previousVisibleLengths = null,
             ISet<string> requestedProfilePermissions = null, bool imageAttached = false, bool? forwardedQuote = null,
-            Action<SharedMoment> usingRelationship = null)
+            Action<SharedMoment> usingRelationship = null, ChatTemporalContext timeline = null)
         {
             usesScopedHistory = false;
             var messages = new List<Dictionary<string, string>>();
@@ -630,6 +649,7 @@ namespace ZhihuPet
                     else reply = Clip(reply, remaining - question.Length);
                 }
                 pairs.Push(new KeyValuePair<string,string>(question, reply));
+                if (timeline != null) timeline.NoteHistory(history[i],history[i+1],i == history.Count - 2);
                 if (requestedProfilePermissions != null && history[i+1].ProfilePermissions != null)
                     requestedProfilePermissions.UnionWith(history[i+1].ProfilePermissions);
                 if (requestedProfilePermissions != null && history[i+1].MemoryIds != null)
@@ -664,7 +684,7 @@ namespace ZhihuPet
                 if (latestLetter.ReadAccess != null && requestedProfilePermissions != null)
                     requestedProfilePermissions.UnionWith(latestLetter.ReadAccess.Sources);
                 input = "【你刚发给主人的来信，可以接着这句话聊】" +
-                    Serializer().Serialize(new { title = latestLetter.Title, letter = Clip(latestLetter.Body, 350) }) +
+                    Serializer().Serialize(new { title = latestLetter.Title, letter = Clip(latestLetter.Body, MaxLetterBodyLength) }) +
                     "\n【主人回复】" + input;
             }
             if (recalled.Count > 0)

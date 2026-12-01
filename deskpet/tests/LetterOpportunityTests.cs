@@ -150,10 +150,54 @@ namespace ZhihuPet
             Check(student.OpenTopic == null,"A volunteered short result closes the matching invitation before it comes due.");
         }
 
+        private static void WakeEvidence(string dir)
+        {
+            var old = new DateTime(2026,12,1,6,53,0,DateTimeKind.Utc);
+            var now = old.AddMinutes(34);
+            var pet = new CompanionService("喜欢安静。",dir);
+            string who = pet.ActivePersona.Id;
+            Change(dir,p => {
+                p.Turns.Add(new ChatEntry {Role="user",Content="我去睡了",SentAtUtc=old});
+                p.Turns.Add(new ChatEntry {Role="assistant",Content="晚安。",SentAtUtc=old});
+            });
+            LetterOutcome why;
+            Check(pet.ChooseLetterOpening(now,.95,out why)==LetterOpening.Quiet && why==LetterOutcome.RecentGoodbye,
+                "A recent goodbye can leave space while the desk remains open");
+            Check(pet.ChooseLetterOpening(old.AddHours(3),.95)==LetterOpening.Either,"Time alone expires yesterday's plans");
+            pet.NoteDesktopInput(now);
+            Check(pet.ChooseLetterOpening(now,.95)==LetterOpening.Either,"Actually reopening the app retires an old goodbye");
+            Change(dir,p=>p.Turns[0].Content="今天别打扰我");
+            Check(pet.ChooseLetterOpening(now,.95,out why)==LetterOpening.Quiet && why==LetterOutcome.QuietRequest,
+                "An explicit quiet request survives reopening");
+            Change(dir,p=> {
+                p.Turns[0].Content="我去睡了";
+                p.Turns.Add(new ChatEntry {Role="user",Content="现在几点了",ExcludeFromContext=true,SentAtUtc=now});
+                p.Turns.Add(new ChatEntry {Role="assistant",Content="15:27。",ExcludeFromContext=true,SentAtUtc=now});
+            });
+            var reopened = new CompanionService("测试",dir);
+            Check(reopened.ChooseLetterOpening(now.AddMinutes(3),.95)==LetterOpening.Either,
+                "A later factual chat establishes activity even when its contents stay private");
+            Change(dir,p=> {
+                p.Turns.RemoveRange(2,2); p.Turns[0].Content="嗯 那就好"; p.Turns[1].Content="我在这待着，不吵你。";
+            });
+            Check(reopened.ChooseLetterOpening(now,.95)==LetterOpening.Either,"The assistant's own speculation cannot set quiet time");
+            Check(reopened.LetterStatusForChat("今天怎么不主动说话啦 不开心吗",who).Contains("还没有记录") &&
+                reopened.LetterStatusForChat("午睡刚醒",who)=="","Only a direct question about letters gets a status");
+            reopened.RecordLetterCheck(who,old,LetterOutcome.NoMaterial);
+            var loaded=new CompanionService("重开",dir);
+            Check(loaded.LastLetterSummary(who).Contains("14:53") && loaded.LastLetterSummary(who).Contains("没有找到"),
+                "The actual Beijing timestamp and outcome survive restart");
+            string other=loaded.SavePersona(null,"另一位","喜欢下棋");
+            loaded.SelectPersona(other);
+            loaded.RecordLetterCheck(who,now,LetterOutcome.Declined);
+            Check(loaded.LastLetterSummary(other).Contains("还没有记录") && loaded.LastLetterSummary(who).Contains("没有找到"),
+                "Late callbacks cannot write an outcome for a different persona");
+        }
+
         internal static void Main()
         {
             string dir = Path.Combine(Path.GetTempPath(), "pet-initiative-" + Guid.NewGuid().ToString("N"));
-            try { Exercise(dir); Console.WriteLine("Letter opportunities passed: mood, silence, quoted moments, source receipts, pacing and privacy."); }
+            try { Exercise(dir); WakeEvidence(Path.Combine(dir,"wake")); Console.WriteLine("Letter opportunities passed: mood, silence, recent app input vs goodbyes, persisted outcomes, quoted moments, pacing and privacy."); }
             finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
         }
     }

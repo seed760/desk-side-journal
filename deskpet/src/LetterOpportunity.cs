@@ -38,56 +38,80 @@ namespace ZhihuPet
 
         private static readonly Regex NeedQuiet = new Regex(@"(?:先|暂时|今天)?(?:别|不要|不用)(?:再)?(?:主动)?(?:找我|发来信|给我发消息|发消息给我|打扰我|联系我)|(?:我想|让我)(?:一个人)?(?:静[一静]*|安静一会|独处)|^(?:先)?(?:不用回了|别发了)[。！!\s]*$");
         private static readonly Regex Ending = new Regex(@"(?:^|[，,。\s])(?:那我先睡了|我去睡了|我先睡了|晚安|明天见|先聊到这[里儿]?)[啦啊吧呀了~～。.！!\s]*$");
-        private static bool LeaveConversationQuiet(StoredPersona owner, DateTime now)
+        // Explicit app interactions can end a previous farewell. A background timer,
+        // OS resume or an involuntary window becoming visible is not user input.
+        private long lastDeskInputUtcTicks;
+        internal void NoteDesktopInput(DateTime at)
+        { System.Threading.Interlocked.Exchange(ref lastDeskInputUtcTicks, at.ToUniversalTime().Ticks); }
+
+        private bool LeaveConversationQuiet(StoredPersona owner, DateTime now)
+        { return ConversationPause(owner, now) != LetterOutcome.None; }
+
+        private LetterOutcome ConversationPause(StoredPersona owner, DateTime now)
         {
+            long activity = System.Threading.Interlocked.Read(ref lastDeskInputUtcTicks);
+            if (activity > now.ToUniversalTime().Ticks) activity = 0;
             for (int i = owner.Turns.Count - 2; i >= 0; i -= 2) {
                 var user = owner.Turns[i];
                 var answer = owner.Turns[i+1];
                 // Asking the clock or checking the agenda doesn't withdraw an earlier
                 // request for quiet. Give the current exchange a little room as well.
                 if (user.ForwardedQuote || user.ExcludeFromContext && answer.ExcludeFromContext) {
-                    if (answer.SentAtUtc.HasValue && Fresh(answer.SentAtUtc.Value,now,TimeSpan.FromMinutes(2))) return true;
+                    if (answer.SentAtUtc.HasValue && Fresh(answer.SentAtUtc.Value,now,TimeSpan.FromMinutes(2))) return LetterOutcome.RecentConversation;
+                    if (user.SentAtUtc.HasValue && user.SentAtUtc.Value <= now)
+                        activity = Math.Max(activity, user.SentAtUtc.Value.ToUniversalTime().Ticks);
                     continue;
                 }
-                return QuietAfter(user,answer,now);
+                return QuietAfter(user,answer,now,activity);
             }
-            return false;
+            return LetterOutcome.None;
         }
 
-        private static bool QuietAfter(ChatEntry user, ChatEntry answer, DateTime now)
+        private static LetterOutcome QuietAfter(ChatEntry user, ChatEntry answer, DateTime now, long activity)
         {
             if (user.ExcludeFromContext || user.PictureId != null || user.DiscussionExcerpt != null ||
-                !answer.SentAtUtc.HasValue || AttributedSpeech.IsMatch(user.Content)) return false;
+                !answer.SentAtUtc.HasValue || AttributedSpeech.IsMatch(user.Content)) return LetterOutcome.None;
             if (NeedQuiet.IsMatch(user.Content)) {
-                if (user.Content.Contains("今天")) return BeijingTime.FromUtc(answer.SentAtUtc.Value).Date == BeijingTime.FromUtc(now).Date;
-                if (Regex.IsMatch(user.Content, @"先|暂时|一会|静一静|独处"))
-                    return Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromHours(2));
-                return true;
+                bool active = user.Content.Contains("今天") ? BeijingTime.FromUtc(answer.SentAtUtc.Value).Date == BeijingTime.FromUtc(now).Date :
+                    !Regex.IsMatch(user.Content, @"先|暂时|一会|静一静|独处") || Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromHours(2));
+                return active ? LetterOutcome.QuietRequest : LetterOutcome.None;
             }
-            if (Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromHours(3)) &&
-                (answer.Silent || Ending.IsMatch(user.Content) || DropTopic.IsMatch(user.Content) ||
-                    DirectDistress.IsMatch(user.Content))) return true;
+            if (Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromHours(3))) {
+                if ((answer.Silent || Ending.IsMatch(user.Content)) && activity <= (user.SentAtUtc ?? answer.SentAtUtc.Value).ToUniversalTime().Ticks)
+                    return LetterOutcome.RecentGoodbye;
+                if (DropTopic.IsMatch(user.Content) || DirectDistress.IsMatch(user.Content))
+                    return LetterOutcome.LeaveSpace;
+            }
             // A reply can finish immediately before the awake timer fires.
-            return Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromMinutes(2));
+            return Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromMinutes(2)) ? LetterOutcome.RecentConversation : LetterOutcome.None;
         }
 
         internal LetterOpening ChooseLetterOpening(DateTime now, double sample)
+        { LetterOutcome reason; return ChooseLetterOpening(now,sample,out reason); }
+
+        internal LetterOpening ChooseLetterOpening(DateTime now, double sample, out LetterOutcome reason)
         {
+            reason = LetterOutcome.RecentConversation;
             if (sendGate.CurrentCount == 0) return LetterOpening.Quiet;
-            return Access(s => {
+            var why = LetterOutcome.None;
+            var opening = Access(s => {
                 var owner = s.Character(s.PersonaId);
-                if (!LetterDue(s, now) || LeaveConversationQuiet(owner, now)) return LetterOpening.Quiet;
+                why = ConversationPause(owner,now);
+                if (why != LetterOutcome.None) return LetterOpening.Quiet;
+                if (!LetterDue(s, now)) { why = LetterOutcome.RecentLetter; return LetterOpening.Quiet; }
                 if (TopicReady(owner, now)) return LetterOpening.Personal;
                 int unanswered = UnansweredLetters(owner);
                 // Give an unanswered message room. An independent thought can still be shared.
-                if (unanswered >= 2 && sample < (unanswered >= 3 ? .85 : .65)) return LetterOpening.Quiet;
+                if (unanswered >= 2 && sample < (unanswered >= 3 ? .85 : .65)) { why=LetterOutcome.FewReplies; return LetterOpening.Quiet; }
                 var mood = CharacterAffect.At(owner, now);
                 if (mood.Enabled && mood.Energy < CharacterAffect.RestEnergy - 6) {
                     double quietChance = Math.Min(.65, (CharacterAffect.RestEnergy - mood.Energy) / 65.0);
-                    if (sample < quietChance) return LetterOpening.Quiet;
+                    if (sample < quietChance) { why=LetterOutcome.LowEnergy; return LetterOpening.Quiet; }
                 }
                 return LetterOpening.Either;
             });
+            reason = why;
+            return opening;
         }
 
         private static bool TopicReady(StoredPersona owner, DateTime now)

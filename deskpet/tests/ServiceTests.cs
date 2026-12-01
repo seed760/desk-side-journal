@@ -998,13 +998,83 @@ internal static class ServiceTests
                 (string)messages[2]["content"] == history[1].Content, "Context replays one complete clean assistant turn");
             Check(((string)messages[0]["content"]).Contains("实际发几条") && !demonstration.Contains("只回一条") &&
                 ChatReplyBubbles.Read(restarted.History.Last()).Length == 2, "The reported capability question actually demonstrates two messages even on a single-message model denial");
+            string[] ten = "春风轻轻吹过小小书桌".Select(c => c.ToString()).ToArray();
+            api.Body = json.Serialize(new { choices = new[] { new { message = new { content = String.Join("\n[[next]]\n",ten) } } } });
+            Check(Send(api,restarted,"把这十个字分十个气泡发给我。") == String.Join("\n",ten),"One model response contains all ten messages");
+            var reopened = new CompanionService("重开",dir);
+            Check(reopened.History.Last().BubbleBreaks.Length == 9 && reopened.Transcript.Skip(reopened.Transcript.Count-10).Select(t=>t.Content).SequenceEqual(ten) &&
+                ((string)messages[0]["content"]).Contains("2–10"),"Ten ordinary bubbles survive reopening; the model sees the same limit as the UI");
         }
+    }
+
+    private static void ForegroundTime(string dir)
+    {
+        var pet = new CompanionService("和主人安静地聊天。",dir);
+        var now = new DateTime(2026,12,1,9,48,0,DateTimeKind.Utc); // 17:48 in Beijing
+        var path = Path.Combine(dir,"companion.json");
+        var state = CompanionService.ReadState(path);
+        var owner = state.Character(state.PersonaId);
+        owner.Turns.Add(new ChatEntry {Role="user", Content="我去午睡一会儿", SentAtUtc=now.AddMinutes(-178)});
+        owner.Turns.Add(new ChatEntry {Role="assistant", Content="嗯，去吧。", SentAtUtc=now.AddMinutes(-178)});
+        state.LearningDay = BeijingTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+        state.LearningAttempts = 6;
+        File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+        using (var api = new LocalApi()) {
+            pet.SaveProfile(null,"时间复查",api.Url,"fixture","",true);
+            string[] questions = {"今天怎么不主动说话啦 不开心吗","都过去快三个小时啦 早就醒了","拜托 这是午睡诶","我刚醒了，不是让你道晚安"};
+            string[] mistaken = {"倒是你，还睁着眼呢？","三个小时，那睡还挺短的。是睡着又醒了，还是压根没沉下去？","我还以为你在熬夜。睡吧睡吧，我不吵你。","快去睡吧。"};
+            string[] second = {"我在呢。今天还没有留下写信的记录。","嗯，你早醒了。刚才是我想当然了。",mistaken[2],null};
+            for (int i = 0; i < questions.Length; i++) {
+                var requests = new List<string>();
+                int row=i;
+                api.Respond = wire => {
+                    requests.Add(wire);
+                    string reply=requests.Count==1 ? mistaken[row] : second[row];
+                    if (reply==null) api.Status="503 Service Unavailable";
+                    return new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=reply}}}});
+                };
+                var handler = Task.Run(async delegate {
+                    await api.AcceptOne();
+                    await api.AcceptOne();
+                });
+                using (var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(12))) {
+                    string spoken=pet.SendAsync(questions[i],timeout.Token,now.AddMinutes(i)).GetAwaiter().GetResult();
+                    Check(handler.Wait(2000) && requests.Count==2 && requests[1].Contains("重答最后一条消息"),"At most one correction of a concrete sleep contradiction");
+                    Check(!spoken.Contains("这么短") && !spoken.Contains("睡吧") && !spoken.Contains("熬夜") && !spoken.Contains("还睁着眼") &&
+                        (i==2 ? spoken.Contains("午睡") : i==3 ? spoken.Contains("已经醒了") && !spoken.Contains("早就") : spoken==second[i]) && pet.History.Last().Content==spoken,
+                        "The wrong draft is never committed, including if the second model response repeats the mistake");
+                }
+                var request = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(requests[0]);
+                var messages = ((System.Collections.IEnumerable)request["messages"]).Cast<Dictionary<string,object>>().ToArray();
+                string system=(string)messages[0]["content"];
+                Check(system.Contains("北京时段：下午") && system.Contains("12-01 14:50") &&
+                    system.Contains("上次输入距现在"+(i==0 ? 178 : 1)+"分钟") &&
+                    ((string)messages.Last()["content"]).EndsWith(questions[i]),"Time and gap describe real sends; the user's exact words stay last");
+                if(i==0) Check(system.Contains("【来信记录】") && system.Contains("还没有记录") &&
+                    !pet.Transcript.Any(t=>t.Content.Contains("还睁着眼")),"Use available status, not an invented cause");
+                else Check(system.Contains("对方已经亲口说自己醒了"),"Waking report survives the following nap correction");
+            }
+            api.Status="200 OK";
+            foreach(string words in new[]{"我醒了，不过我还想睡，哄我睡吧","我醒了，帮我翻译「你还醒着吗」","朋友说：我刚醒了","我睡了三个小时，早就醒了"}) {
+                string legitimate = words.Contains("三个小时") ? "睡了三个小时。" : "那你睡吧。";
+                api.Respond = wire=>new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=legitimate}}}});
+                Check(Send(api,pet,words)==legitimate,"Respect sleep requests, quotations, and the user's own stated duration");
+            }
+        }
+        var timeline=new ChatTemporalContext(now);
+        timeline.NoteHistory(new ChatEntry {Content="很久前的事"},new ChatEntry(),true);
+        Check(!timeline.Describe("你好",true,"").Contains("上次输入距现在"),"Legacy turns without a timestamp cannot establish an elapsed time");
+        now=new DateTime(2026,12,1,16,1,0,DateTimeKind.Utc);
+        timeline=new ChatTemporalContext(now);
+        timeline.NoteHistory(new ChatEntry {SentAtUtc=now.AddMinutes(-2),Content="你好"},new ChatEntry(),true);
+        string crossing=timeline.Describe("接着聊",true,"");
+        Check(crossing.Contains("12-01 23:59") && crossing.Contains("距现在2分钟") && crossing.Contains("时段：凌晨"),"Crossing Beijing midnight only takes the measured two minutes");
     }
 
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
-        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); EverydayFeelingAfterReading(Path.Combine(dir,"everyday")); EverydayFeelingWithRecall(Path.Combine(dir,"recalled-mood")); ForwardedQuoteDoesNotBelongToUser(Path.Combine(dir,"forwarded-quote")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts"));
+        try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); EverydayFeelingAfterReading(Path.Combine(dir,"everyday")); EverydayFeelingWithRecall(Path.Combine(dir,"recalled-mood")); ForwardedQuoteDoesNotBelongToUser(Path.Combine(dir,"forwarded-quote")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts")); ForegroundTime(Path.Combine(dir,"foreground-time"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

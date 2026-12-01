@@ -63,6 +63,7 @@ namespace ZhihuPet
         private const string TopicLetterSource = "知乎娘来信 · 约好回头聊的事";
         private const string OccasionLetterSource = "知乎娘来信 · 桌边见闻";
         internal const int MaxLetterLength = 48;
+        private const int MaxLetterBodyLength = ChatReplyBubbles.MaxParts * (MaxLetterLength + 1) - 1;
         internal static readonly TimeSpan MinimumLetterInterval = TimeSpan.FromMinutes(10);
 
         internal static string[] LetterSegments(string text)
@@ -72,23 +73,23 @@ namespace ZhihuPet
 
         internal static bool BriefLetter(string text)
         {
-            if (String.IsNullOrWhiteSpace(text) || text.Length > MaxLetterLength * 2) return false;
+            if (String.IsNullOrWhiteSpace(text) || text.Length > MaxLetterBodyLength) return false;
             var parts = LetterSegments(text);
-            return parts.Length <= 3 && parts.All(part => part.Length > 0 && part.Length <= MaxLetterLength &&
+            return parts.Length <= ChatReplyBubbles.MaxParts && parts.All(part => part.Length > 0 && part.Length <= MaxLetterLength &&
                 !Regex.IsMatch(part, @"[\r\n<>\[\]{}]|https?://|www\.|^(?:主题[：:]|亲爱的主人|尊敬的|知乎娘来信[：:]|推荐理由[：:])", RegexOptions.IgnoreCase) &&
                 Regex.Split(part, @"[。！？!?]+").Count(phrase => !String.IsNullOrWhiteSpace(phrase)) <= 2);
         }
 
         internal static string LetterDraft(string raw)
         {
-            if (String.IsNullOrWhiteSpace(raw) || raw.Length > 400) return null;
+            if (String.IsNullOrWhiteSpace(raw) || raw.Length > MaxLetterBodyLength * 2) return null;
             string body = String.Join("\n", raw.Replace("\r", "").Split('\n')
                 .Select(line => line.Trim()).Where(line => line.Length > 0 && line != ChatReplyBubbles.Marker));
             if (body.Trim('「','」','“','”','『','』','(',')','（','）','。','！','!','.') == "沉默") return null;
             if (BriefLetter(body)) return body;
             // Preserve the wording if a model put two short messages on one long line.
             // Do not cut up a single sentence or invent an ending for an oversized draft.
-            if (body.Length > MaxLetterLength * 2) return null;
+            if (body.Length > MaxLetterBodyLength) return null;
             body = String.Join("\n", Regex.Split(body, @"(?<=[。！？!?])(?![。！？!?」』”])|\n")
                 .Select(part => part.Trim()).Where(part => part.Length > 0));
             return BriefLetter(body) ? body : null;
@@ -192,13 +193,19 @@ namespace ZhihuPet
         }
 
         internal QuietLetterSeed ReserveQuietLetter(DateTime now, List<DesktopOccasion> occasions = null, double variety = 0)
+        { LetterOutcome reason; return ReserveQuietLetter(now,occasions,variety,out reason); }
+
+        internal QuietLetterSeed ReserveQuietLetter(DateTime now, List<DesktopOccasion> occasions, double variety, out LetterOutcome reason)
         {
-            return Access(s => {
+            var why = LetterOutcome.None;
+            var reserved = Access(s => {
                 var model = ConfiguredModel(s);
-                if (model == null || !LetterDue(s, now) || (s.QuietLetterAttemptUtcTicks > 0 &&
-                    now.ToUniversalTime().Ticks - s.QuietLetterAttemptUtcTicks < MinimumLetterInterval.Ticks)) return null;
+                if (model == null) { why=LetterOutcome.NoModel; return null; }
+                if (!LetterDue(s, now) || (s.QuietLetterAttemptUtcTicks > 0 &&
+                    now.ToUniversalTime().Ticks - s.QuietLetterAttemptUtcTicks < MinimumLetterInterval.Ticks)) { why=LetterOutcome.RecentLetter; return null; }
                 var owner = s.Character(s.PersonaId);
-                if (LeaveConversationQuiet(owner, now)) return null;
+                why=ConversationPause(owner,now);
+                if (why!=LetterOutcome.None) return null;
                 var visible = owner.Memories.Where(n => VisibleMemory(n, null, now));
                 var preference = visible.Where(n => IsInteractionPreference(n) && !PrivateDetails.IsMatch(n.Text))
                     .OrderByDescending(n => n.UpdatedUtc).FirstOrDefault();
@@ -239,7 +246,7 @@ namespace ZhihuPet
                         owner.OccasionAttempts.Add(new OccasionAttempt {Key=occasion.Key,AtUtc=now});
                     }
                 }
-                if (text == null && occasion == null) return null;
+                if (text == null && occasion == null) { why=LetterOutcome.NoMaterial; return null; }
                 bool relatedFeeling = quote != null && text != null && (revisit || useNode && witness.MemoryIds != null &&
                     witness.MemoryIds.Contains(basis.Id) || follow && topic.Quote.Contains(quote));
                 string evidence = revisit || relatedFeeling ? quote : useNode && basis.Evidence != null ?
@@ -260,6 +267,8 @@ namespace ZhihuPet
                     ConversationRevision = s.ConversationRevision, Persona = new ReadingPersonaSnapshot {
                         Persona = owner.Snapshot(), Revision = s.PersonaRevision } };
             }, true, seed => seed != null);
+            reason = why;
+            return reserved;
         }
 
         private static bool CurrentSeed(CompanionState s, QuietLetterSeed seed)
@@ -310,7 +319,7 @@ namespace ZhihuPet
                 string source = post == null ? QuietLetterSource : "知乎娘来信 · " + Clip(post.Title, 100);
                 if (occasion != null) source = OccasionLetterSource;
                 if (seed != null && seed.TopicId != null) source = TopicLetterSource;
-                var note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Text = occasion != null && post == null ? occasion.Memory : text.Trim(), Kind = MemoryKind.Letter,
+                var note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Text = occasion != null && post == null ? occasion.Memory : Clip(text.Trim(), MaxMemoryText), Kind = MemoryKind.Letter,
                     Source = source,
                     Url = post == null ? null : post.Url, Binding = binding, ReadAccess = access, Pinned = true, UpdatedUtc = now.ToUniversalTime() };
                 owner.Memories.Add(note);

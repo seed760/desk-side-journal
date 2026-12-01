@@ -87,6 +87,7 @@ namespace ZhihuPet
             knowledgeHide.Tick += delegate { HideKnowledge(); };
             knowledgeClock.Tick += delegate { OnReadingClock(); };
             Loaded += delegate {
+                panel.NoteDesktopInput();
                 ResetReadingSchedule();
                 UpdateSpeakingAvailability();
                 knowledgeClock.Start();
@@ -122,16 +123,19 @@ namespace ZhihuPet
             // If Windows missed the suspend broadcast, the long dispatcher gap cannot count as awake time.
             if (awakeSession != null && now - lastSpeechTick > TimeSpan.FromMinutes(2)) EndAwakeSession(lastSpeechTick);
             bool awake = !cleaned && !systemSuspended && IsLoaded && IsVisible && !prefs.Sleeping && !panel.FocusSessionRunning;
+            panel.SetLetterTimerPause(awake ? "" : prefs.Sleeping ? "桌宠正在休息，来信计时暂停。" :
+                panel.FocusSessionRunning ? "你开启了专注，来信计时暂停。" : !IsVisible ? "桌宠已经收起，来信计时暂停。" :
+                "来信计时已暂停。");
             if (awake == (awakeSession != null)) return;
             if (awake)
             {
                 awakeSession = new CancellationTokenSource();
                 lastSpeechTick = now;
-                // A v0.13 shared clock becomes the personal clock (capped at its new maximum)
-                // and seeds the independent knowledge clock with its original remaining time.
+                // Preserve elapsed progress from older releases. A wait from the old
+                // knowledge range (up to 120 minutes) cannot exceed the new 45-minute maximum.
                 long? personal = prefs.SpeechRemainingTicks, fact = prefs.KnowledgeRemainingTicks ?? personal;
                 nextSpeech = now + (personal.HasValue ? TimeSpan.FromTicks(Math.Min(personal.Value, TimeSpan.FromMinutes(45).Ticks)) : SpeechDelay(true));
-                nextKnowledge = now + (fact.HasValue ? TimeSpan.FromTicks(fact.Value) : SpeechDelay(false));
+                nextKnowledge = now + (fact.HasValue ? TimeSpan.FromTicks(Math.Min(fact.Value, TimeSpan.FromMinutes(45).Ticks)) : SpeechDelay(false));
                 SaveSpeechProgress(now);
             }
             else EndAwakeSession(now);
@@ -151,7 +155,7 @@ namespace ZhihuPet
         TimeSpan SpeechDelay(bool letter)
         {
             return letter ? panel.Reader.NextLetterInterval(random.NextDouble()) :
-                TimeSpan.FromSeconds(random.Next(20 * 60, 120 * 60 + 1));
+                TimeSpan.FromSeconds(random.Next(10 * 60, 45 * 60 + 1));
         }
 
         void SaveSpeechProgress(TimeSpan now)
@@ -244,9 +248,13 @@ namespace ZhihuPet
                 now = knowledgeTime.Elapsed;
                 bool letterDue = now >= nextSpeech;
                 if (!letterDue && now < nextKnowledge) return;
+                // An occupied desk defers an already-due knowledge card. It must not
+                // consume another 10–45 minutes merely because the journal is still open.
+                if (!letterDue && !prefs.MuteKnowledge && !CanOfferKnowledge()) return;
                 if (letterDue) nextSpeech = TimeSpan.MaxValue;
                 else nextKnowledge = TimeSpan.MaxValue;
                 SaveSpeechProgress(knowledgeTime.Elapsed);
+                bool waitingForChat = false;
                 try
                 {
                     if (!letterDue)
@@ -255,17 +263,7 @@ namespace ZhihuPet
                     }
                     else if (!prefs.MuteLetters)
                     {
-                        var opening = panel.Reader.ChooseLetterOpening(random.NextDouble());
-                        if (opening == LetterOpening.Quiet) return;
-                        var post = prefs.AllowZhihuReading && opening == LetterOpening.Either && !preferPersonalLetter ?
-                            panel.Reader.PrepareShare(true) : null;
-                        var token = session.Token;
-                        var letter = post ?? await panel.Reader.PrepareQuietLetterAsync(token,random.NextDouble());
-                        if (CanFinishSpeech(token))
-                        {
-                            preferPersonalLetter = post != null;
-                            PresentShare(letter);
-                        }
+                        waitingForChat = await ConsiderLetter(session.Token);
                     }
                 }
                 finally
@@ -274,7 +272,7 @@ namespace ZhihuPet
                     if (session == awakeSession)
                     {
                         now = knowledgeTime.Elapsed;
-                        if (letterDue) nextSpeech = now + SpeechDelay(true);
+                        if (letterDue) nextSpeech = now + (waitingForChat ? TimeSpan.FromMinutes(2) : SpeechDelay(true));
                         else nextKnowledge = now + SpeechDelay(false);
                         SaveSpeechProgress(now);
                     }
@@ -282,6 +280,29 @@ namespace ZhihuPet
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("桌宠自主阅读暂停：" + ex.GetType().Name); }
+        }
+
+        private async Task<bool> ConsiderLetter(CancellationToken token)
+        {
+            string persona = panel.LetterPersonaId;
+            LetterOutcome outcome;
+            var opening = panel.Reader.ChooseLetterOpening(random.NextDouble(),out outcome);
+            if (opening == LetterOpening.Quiet) {
+                panel.NoteLetterCheck(persona,outcome);
+                return outcome == LetterOutcome.RecentConversation;
+            }
+            outcome = LetterOutcome.Changed;
+            try {
+                var post = prefs.AllowZhihuReading && opening == LetterOpening.Either && !preferPersonalLetter ?
+                    panel.Reader.PrepareShare(true) : null;
+                var letter = post ?? await panel.Reader.PrepareQuietLetterAsync(token,random.NextDouble(),reason => outcome=reason);
+                if (!CanFinishSpeech(token) || prefs.MuteLetters) return false;
+                preferPersonalLetter = post != null;
+                if (PresentShare(letter)) outcome = LetterOutcome.Delivered;
+            } catch (OperationCanceledException) { throw; }
+            catch (Exception) { panel.NoteLetterCheck(persona,LetterOutcome.Unavailable); throw; }
+            panel.NoteLetterCheck(persona,outcome);
+            return outcome == LetterOutcome.RecentConversation;
         }
 
         internal bool PresentShare(ReadingShare share)

@@ -8,13 +8,16 @@ namespace ZhihuPet
     internal static class ChatReplyBubbles
     {
         internal const string Marker = "[[next]]";
-        internal const int MaxParts = 4;
-        private static readonly Regex RequestsParts = new Regex(@"(?:连(?:续|着)?发|分(?:成|开)?[两二三四几多234]?条(?:消息)?(?:说|发|回|聊)?|分开(?:发|回)|(?:发|回)(?:送)?[两二三四几多234]条(?:消息|给我))");
+        internal const int MaxParts = 10;
+        private const string PartNumber = @"(?:10|[2-9两二三四五六七八九十])";
+        private const string PartUnit = @"(?:条(?:消息)?|个气泡)";
+        private static readonly Regex RequestsParts = new Regex(@"(?:连(?:续|着)?发|分(?:成|开)?\s*(?:" + PartNumber + @"|[几多])?\s*" + PartUnit +
+            @"(?:说|发|回|聊)?|分开(?:发|回)|(?:发|回)(?:送)?\s*(?:" + PartNumber + @"|[几多])\s*(?:条(?:消息|给我)|个气泡))");
         private static readonly Regex DeclinesParts = new Regex(@"(?:不要|别|不用|无需|不想|禁止)(?:再|你)?(?:分|连)|(?:合[成并]|只(?:用|要|发|回))一条");
-        private static readonly Regex Count = new Regex(@"([两二三四234])条");
+        private static readonly Regex Count = new Regex(@"(?<![0-9一二两三四五六七八九十])(" + PartNumber + @")\s*" + PartUnit);
         // Only a request about the ability itself warrants a canned demonstration.
         // A request containing a subject (a story, a task, another app) keeps the model's actual answer.
-        private static readonly Regex DemoOnly = new Regex(@"^[\s，,。.!！?？你我能不能可否会以是否给请发回送复消息信息条句话说聊两二三四几多234分成开连续着把什么怎么试一试看下演示现在子到底那这样真的同时还来次个吧呢嘛吗呀啊]+$");
+        private static readonly Regex DemoOnly = new Regex(@"^[\s，,。.!！?？你我能不能可否会以是否给请发回送复消息信息条句话说聊两二三四五六七八九十几多0-9分成开连续着把什么怎么试一试看下演示现在子到底那这样真的同时还来次个气泡吧呢嘛吗呀啊]+$");
         private static readonly Regex DeniesAbility = new Regex(@"(?:一次|每次|一回).{0,6}(?:只|仅).{0,5}一条|(?:不能|没法|无法|做不到|不支持|不会).{0,9}(?:连|分开|分条|多条|好几条)");
         private static readonly Regex ExactFormat = new Regex(@"原样|原封不动|逐字|逐行|照抄|照录|原格式|诗|代码|表格|逐句翻译|一字不改|JSON|Markdown", RegexOptions.IgnoreCase);
         private static readonly Regex Structured = new Regex(@"(?m)^(?:[ \t]*(?:`{3,}|~{3,}|[>#|]|[-*+]\s|\d+[.、)]\s*)| {4}|\t)|^\s*[{\[]|https?://|[`「」『』“”""]", RegexOptions.IgnoreCase);
@@ -62,8 +65,11 @@ namespace ZhihuPet
             bool demo = requested && DemoOnly.IsMatch(user);
             int desired = MaxParts;
             var count = Count.Match(user);
-            if (requested && count.Success) desired = "两二2".Contains(count.Groups[1].Value) ? 2 :
-                "三3".Contains(count.Groups[1].Value) ? 3 : 4;
+            if (requested && count.Success) {
+                string number = count.Groups[1].Value;
+                if (!Int32.TryParse(number, out desired))
+                    desired = number == "两" ? 2 : "一二三四五六七八九十".IndexOf(number, StringComparison.Ordinal) + 1;
+            }
             if (demo && parts.Any(p => DeniesAbility.IsMatch(p))) return Demonstrate(count.Success ? desired : 2);
             if (parts.Count == 1 && requested && !Structured.IsMatch(parts[0]))
             {
@@ -105,7 +111,11 @@ namespace ZhihuPet
 
         private static string[] Demonstrate(int count)
         {
-            return new[] { "嗯，看这里。", "这一条是单独发的。", "第三条也到了。", "最后一条。" }.Take(count).ToArray();
+            var parts = new List<string> { "嗯，看这里。", "这一条是单独发的。" };
+            // The user specifically asked to see the count. Keep this demonstration
+            // out of replies about an actual subject, even when that reply is short.
+            for (int i = 3; i <= count; i++) parts.Add("第" + "一二三四五六七八九十"[i-1] + "条。");
+            return parts.ToArray();
         }
 
         internal static void Store(ChatEntry entry, string[] parts)

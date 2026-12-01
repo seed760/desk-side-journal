@@ -380,6 +380,7 @@ namespace ZhihuPet
             CancelGesture();
             previewing = false;
             prefs.Sleeping = !prefs.Sleeping;
+            if (!prefs.Sleeping) panel.NoteDesktopInput();
             UpdateSpeakingAvailability();
             sleepLabel.Text = prefs.Sleeping ? "叫醒" : "休息";
             var sleepButton = (Button)keyLabels['Z'].Tag;
@@ -492,6 +493,7 @@ namespace ZhihuPet
 
         internal void OpenPage(string route)
         {
+            panel.NoteDesktopInput();
             HideKnowledge(); DelayKnowledge();
             DismissTools();
             if (prefs.Sleeping && route != "notices") ToggleSleep();
@@ -659,6 +661,7 @@ namespace ZhihuPet
         internal void Recall()
         {
             if (cleaned || exiting) return;
+            panel.NoteDesktopInput();
             if (!IsVisible) Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             PlacePet(new Point(Left, Top));

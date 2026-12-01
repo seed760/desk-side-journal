@@ -62,7 +62,7 @@ namespace ZhihuPet
             string wording = draft.Replace(Marker,"").Trim();
             // All dates, times, local conditions and task facts come from the local slot.
             // Guessed routines and reminders have no place in a voluntary letter.
-            if (wording.Length>36 || CalendarDetail.IsMatch(wording) ||
+            if (CalendarDetail.IsMatch(wording) ||
                 Regex.IsMatch(wording,@"[0-9〇零℃°]|[一二两三四五六七八九十百]+\s*(?:[点时分度号日月]|小时)|凌晨|上午|中午|下午|晚上|深夜|半夜|早上|早晨|傍晚|午夜|今天|明天|昨天|熬夜|还醒|睡[了着觉]|没睡|早睡|晚安|起床|该睡|催|进度|做完|完成了|记得|别忘|抓紧|赶紧|快去|出门|带伞|读完|看完|刚发|刚赞|刚收藏")) return null;
             if (Regex.Split(wording,@"[，,。.!！?？；;、\r\n]+").Select(part=>part.Trim())
                 .Any(part=>WeatherDetail.IsMatch(part) && !WeatherPreference.IsMatch(part))) return null;
