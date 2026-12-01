@@ -42,6 +42,7 @@ $atlas = [System.Drawing.Bitmap]::new((Join-Path (Split-Path $suite) 'assets\kan
 try {
     if ($atlas.Width -ne 13 * 240 -or $atlas.Height -ne 280) { throw 'Expected 13 character poses.' }
     $footprints = [System.Collections.Generic.HashSet[string]]::new()
+    $runningArea = 0
     for ($i = 0; $i -lt 13; $i++) {
         $rect = [System.Drawing.Rectangle]::new($i * 240, 0, 240, 280)
         $cell = $atlas.Clone($rect, $atlas.PixelFormat)
@@ -51,10 +52,12 @@ try {
                 $footprint = [Text.StringBuilder]::new()
                 $lowest = -1
                 $highest = $icon.Height
+                $area = 0
                 for ($y = 0; $y -lt $icon.Height; $y++) {
                     for ($x = 0; $x -lt $icon.Width; $x++) {
                         $solid = $icon.GetPixel($x, $y).A -ge 128
                         if ($solid) {
+                            $area++
                             if ($x -eq 0 -or $x -eq $icon.Width - 1 -or $y -eq 0 -or $y -eq $icon.Height - 1) {
                                 throw "Character pose $i is clipped at its cell boundary."
                             }
@@ -65,8 +68,12 @@ try {
                     }
                 }
                 if ($lowest -lt 0 -or !$footprints.Add($footprint.ToString())) { throw "Empty or repeated character pose $i." }
-                if ($i -ge 11 -and (97 - $highest -ge 37 -or $lowest -lt 92)) {
-                    throw "Crouch pose $i must stay grounded and fit below the low bird."
+                if ($i -eq 0) { $runningArea = $area }
+                if ($i -ge 11) {
+                    $heightAboveGround = 97 - $highest
+                    if ($area -lt 0.65 * $runningArea -or $heightAboveGround -lt 48 -or $heightAboveGround -ge 55 -or $lowest -lt 94) {
+                        throw "Crouch pose $i must keep Kanshan's bulk, with his feet on the ground and his ears below the bird."
+                    }
                 }
             } finally { $icon.Dispose() }
         } finally { $cell.Dispose() }

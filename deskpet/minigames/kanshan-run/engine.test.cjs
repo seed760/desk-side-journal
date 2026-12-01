@@ -30,26 +30,34 @@ test("a fresh run counts distance and awards each ground token once", () => {
     assert.equal(game.tokens.filter(token => token.y === GROUND - 33).length, 0);
 });
 
-test("holding jumps higher, tapping still clears a small rock, and jumping midair is ignored", () => {
-    function jumpHeight(tap, pressAgain) {
+test("a tap keeps its short arc, a held jump reaches the higher apex, and neither can double jump", () => {
+    function measureJump(tap, pressAgain) {
         const game = new Game();
         game.start();
         game.jump();
         if (tap) game.releaseJump();
-        let peak = 0;
-        for (let i = 0; i < 60; i++) {
-            if (pressAgain && i === 12) game.jump();
-            game.tick(1 / 60);
+        let peak = 0, frames = 0;
+        while (!game.player.grounded && frames < 120) {
+            if (pressAgain && frames === 24) game.jump();
+            game.tick(1 / 120);
             peak = Math.max(peak, GROUND - game.player.y);
+            frames++;
         }
         assert.equal(game.player.grounded, true);
         assert.equal(game.player.y, GROUND);
-        return peak;
+        return { peak, duration: frames / 120 };
     }
-    const low = jumpHeight(true, false);
-    const high = jumpHeight(false, false);
-    assert.ok(low > 40 && high > low + 40);
-    assert.equal(jumpHeight(true, true), low);
+    const low = measureJump(true, false);
+    const high = measureJump(false, false);
+    assert.ok(low.peak >= 55 && low.peak <= 56);
+    assert.ok(low.duration >= 0.54 && low.duration <= 0.56);
+    assert.ok(high.peak >= 131 && high.peak <= 135);
+    assert.ok(high.duration >= 0.83 && high.duration <= 0.86);
+    assert.deepEqual(measureJump(true, true), low);
+    assert.deepEqual(measureJump(false, true), high);
+});
+
+test("a short tap still clears the first rock", () => {
     const game = new Game();
     game.start();
     const first = game.obstacles[0];
@@ -100,22 +108,59 @@ test("pause holds an airborne pose and pending movement, resume continues the ju
     assert.ok(game.travel > travel);
 });
 
-test("ducking clears a bird at token height, while standing causes a collision", () => {
-    function flyPast(ducking) {
-        const game = new Game();
-        game.start();
-        game.obstacles = [{ kind: "bird", x: 265, y: GROUND - 64, w: 59, h: 27 }];
-        game.tokens = [{ x: 295, y: GROUND - 19, r: 13 }];
-        game.setDuck(ducking);
-        runFrames(game, 60);
-        return game;
+// Play into an actual generated encounter so the flight altitude, collider
+// and coins used here are exactly the ones a player sees.
+function approachBird(topSpeed, leadTime) {
+    const game = new Game(seededRandom(12));
+    game.start();
+    for (let frame = 0; frame < 120 * 100; frame++) {
+        const next = game.obstacles.find(o => o.x + o.w >= game.player.x - 23);
+        if (next) {
+            const ahead = next.x + next.w / 2 - game.player.x;
+            if (next.kind === "bird" && ahead > 0 && ahead <= game.speed * leadTime &&
+                (!topSpeed || game.speed === 510)) return { game, bird: next };
+            game.setDuck(next.kind === "bird" && ahead < game.speed * 0.48);
+            if (next.kind === "rock" && ahead >= 0 && ahead <= game.speed * 0.39) game.jump();
+        } else {
+            game.setDuck(false);
+        }
+        game.tick(1 / 120);
+        assert.equal(game.phase, "running");
     }
-    const low = flyPast(true);
-    assert.equal(low.phase, "running");
-    assert.equal(low.coins, 1);
-    low.setDuck(false);
-    assert.equal(low.player.ducking, false);
-    assert.equal(flyPast(false).phase, "over");
+    assert.fail("expected to approach a bird before the timeout");
+}
+
+test("a raised bird allows a crouched runner to collect all three low tokens and hits a standing runner", () => {
+    for (const topSpeed of [false, true]) {
+        const { game, bird } = approachBird(topSpeed, 0.59);
+        const clearance = GROUND - (bird.y + bird.h);
+        assert.ok(clearance >= 54 && clearance <= 56);
+        game.setDuck(true);
+        const pickups = runFrames(game, 60);
+        assert.equal(game.phase, "running");
+        assert.ok(bird.x + bird.w < game.player.x);
+        assert.deepEqual(pickups.map(event => GROUND - event.y), [19, 19, 19]);
+        game.setDuck(false);
+        assert.equal(game.player.ducking, false);
+
+        const standing = approachBird(topSpeed, 0.59).game;
+        runFrames(standing, 60);
+        assert.equal(standing.phase, "over");
+    }
+});
+
+test("a held jump can clear a raised bird early in a run and at top speed", () => {
+    for (const topSpeed of [false, true]) {
+        for (const leadTime of [0.36, 0.43, 0.50]) {
+            const { game, bird } = approachBird(topSpeed, leadTime);
+            game.setDuck(false);
+            game.jump();
+            runFrames(game, 58);
+            assert.equal(game.phase, "running", `topSpeed=${topSpeed}, leadTime=${leadTime}`);
+            assert.ok(bird.x + bird.w < game.player.x);
+            assert.equal(game.player.grounded, true);
+        }
+    }
 });
 
 test("a run plays the same across render rates", () => {

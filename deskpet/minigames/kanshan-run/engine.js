@@ -7,8 +7,9 @@
     const PLAYER_X = 164;
     const STEP = 1 / 120;
     const GRAVITY = 1480;
-    const JUMP_SPEED = 585;
+    const JUMP_SPEED = 635;
     const TAP_SPEED = 412;
+    const BIRD_CLEARANCE = 55;
 
     function speedAt(travel) {
         return Math.min(510, 252 + travel * 0.013);
@@ -19,7 +20,7 @@
         return {
             left: player.x - halfWidth,
             right: player.x + halfWidth,
-            top: player.y - (player.ducking ? 26 : 53),
+            top: player.y - (player.ducking ? 46 : 65),
             bottom: player.y - 3
         };
     }
@@ -95,7 +96,7 @@
                 const flying = index === 2 || (index > 2 && this.random() < 0.32);
                 const w = flying ? 59 : 40 + (index > 0 ? Math.floor(this.random() * 15) : 0);
                 const h = flying ? 27 : 35 + (index > 0 ? Math.floor(this.random() * 13) : 0);
-                const y = GROUND - (flying ? 64 : h);
+                const y = GROUND - h - (flying ? BIRD_CLEARANCE : 0);
                 this.obstacles.push({ kind: flying ? "bird" : "rock", x, y, w, h });
 
                 const middle = x + w / 2;

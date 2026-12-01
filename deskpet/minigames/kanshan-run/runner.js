@@ -278,7 +278,7 @@
     window.addEventListener("resize", resize);
     sprite.onload = () => { ready = true; action.disabled = false; syncPhase(); invalidate(); };
     sprite.onerror = () => { $("message").textContent = "看山的动画未能载入"; action.hidden = true; };
-    sprite.src = "assets/kanshan.png?v=0.1.1";
+    sprite.src = "assets/kanshan.png?v=0.1.2";
     showSound();
     resize();
 })();
