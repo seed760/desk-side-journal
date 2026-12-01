@@ -11,6 +11,8 @@
     const TAP_SPEED = 412;
     const BIRD_CLEARANCE = 55;
     const START_SPEED = 324.8;
+    const METRE = 16;
+    const MAX_SPEED_DISTANCE = 8000 * METRE;
     const ROCK_SIZES = {
         small: [40, 35], tall: [43, 78], wide: [96, 42], large: [94, 78]
     };
@@ -23,7 +25,9 @@
     const ENCOUNTERS = ["small", "tall", "bird", "wide", "flock", "large"];
 
     function speedAt(travel) {
-        return Math.min(510, START_SPEED + travel * 0.013);
+        const distance = Math.min(travel, MAX_SPEED_DISTANCE) / METRE;
+        if (distance <= 900) return START_SPEED + (510 - START_SPEED) * distance / 900;
+        return 510 + 120 * (distance - 900) / (8000 - 900);
     }
 
     function makeObstacle(type, x) {
@@ -60,14 +64,16 @@
 
     function rockContactTop(body, rock, edge) {
         if (body.top >= rock.y + rock.h - 4 || body.bottom <= rock.y) return Infinity;
-        const left = body.left - rock.x, right = body.right - rock.x;
+        const [w, h] = ROCK_SIZES[rock.variant];
+        const left = (body.left - rock.x) * w / rock.w, right = (body.right - rock.x) * w / rock.w;
         let top = Infinity;
         for (let i = 1; i < edge.length; i++) {
             const [x0, y0] = edge[i - 1], [x1, y1] = edge[i];
             if (right <= x0 || left >= x1) continue;
             // The higher end of the overlapping segment is the first point hit on a drop.
             const x = y0 < y1 ? Math.max(left, x0) : Math.min(right, x1);
-            top = Math.min(top, rock.y + y0 + (x - x0) * (y1 - y0) / (x1 - x0));
+            const heightInOutline = y0 + (x - x0) * (y1 - y0) / (x1 - x0);
+            top = Math.min(top, rock.y + heightInOutline * rock.h / h);
         }
         return body.bottom > top ? top : Infinity;
     }
@@ -110,11 +116,13 @@
             this.velocityY = 0;
             this.duckHeld = false;
             this.dropRequested = false;
+            this.jumpAfterDrop = 0;
             this.accumulator = 0;
             this.obstacles = [];
             this.tokens = [415, 465, 515].map(x => ({ x, y: GROUND - 33, r: 13 }));
             this.obstacleCount = 0;
             this.nextObstacleAt = 790;
+            this.nextPairAt = PLAYER_X + 3500 * METRE;
             this.extendCourse();
         }
 
@@ -123,14 +131,21 @@
         }
 
         jump() {
-            if (this.phase !== "running" || !this.player.grounded) return;
+            if (this.phase !== "running") return;
+            if (this.dropRequested) {
+                this.jumpAfterDrop = JUMP_SPEED;
+                return;
+            }
+            if (!this.player.grounded) return;
             this.velocityY = -JUMP_SPEED;
             this.player.grounded = false;
             this.player.ducking = false;
         }
 
         releaseJump() {
-            if (this.phase === "running") this.velocityY = Math.max(-TAP_SPEED, this.velocityY);
+            if (this.phase !== "running") return;
+            if (this.jumpAfterDrop) this.jumpAfterDrop = TAP_SPEED;
+            this.velocityY = Math.max(-TAP_SPEED, this.velocityY);
         }
 
         setDuck(held) {
@@ -145,6 +160,7 @@
         pause() {
             if (this.phase === "running") {
                 this.dropRequested = false;
+                this.jumpAfterDrop = 0;
                 this.phase = "paused";
             }
         }
@@ -155,25 +171,57 @@
             this.player.ducking = this.duckHeld && this.player.grounded;
         }
 
+        placeObstacle(type, x, speed) {
+            const obstacle = makeObstacle(type, x);
+            this.obstacles.push(obstacle);
+            const middle = x + obstacle.w / 2;
+            const stride = type === "flock" ? 116 : speed * 0.16;
+            for (let i = -1; i <= 1; i++) {
+                const lift = obstacle.kind === "rock" ? 134 - 17 * Math.abs(i) : 19;
+                this.tokens.push({ x: middle + i * stride, y: GROUND - lift, r: 13 });
+            }
+            return obstacle.w;
+        }
+
+        placeDropPair(x, speed) {
+            // Scale horizontal separation with speed so the gap keeps a
+            // playable input window. The two high summits force distinct jumps.
+            const separation = speed * (.535 + .015 * this.random());
+            for (const left of [x, x + separation]) {
+                const rock = makeObstacle("large", left);
+                rock.h = 120;
+                rock.y = GROUND - rock.h;
+                this.obstacles.push(rock);
+            }
+            const width = ROCK_SIZES.large[0];
+            const first = x + width / 2, second = first + separation;
+            for (const [center, lift] of [[first - speed * .16, 117], [first, 140],
+                [first + speed * .19, 21], [second, 140], [second + speed * .16, 117]]) {
+                this.tokens.push({ x: center, y: GROUND - lift, r: 13 });
+            }
+            return separation + width;
+        }
+
         extendCourse() {
             while (this.nextObstacleAt - this.travel <= WIDTH + 120) {
-                const index = this.obstacleCount++;
                 const x = this.nextObstacleAt - this.travel;
-                const type = index < ENCOUNTERS.length ? ENCOUNTERS[index] :
-                    ENCOUNTERS[Math.floor(this.random() * ENCOUNTERS.length)];
-                const obstacle = makeObstacle(type, x);
-                this.obstacles.push(obstacle);
-
-                const middle = x + obstacle.w / 2;
-                const stride = type === "flock" ? 116 : speedAt(this.nextObstacleAt) * 0.16;
-                for (let i = -1; i <= 1; i++) {
-                    const lift = obstacle.kind === "rock" ? 134 - 17 * Math.abs(i) : 19;
-                    this.tokens.push({ x: middle + i * stride, y: GROUND - lift, r: 13 });
+                const at = this.nextObstacleAt - PLAYER_X;
+                const speed = speedAt(at);
+                const difficulty = Math.min(1, at / MAX_SPEED_DISTANCE);
+                const index = this.obstacleCount++;
+                let width;
+                if (index >= ENCOUNTERS.length && this.nextObstacleAt >= this.nextPairAt) {
+                    width = this.placeDropPair(x, speed);
+                    this.obstacleCount++;
+                    this.nextPairAt = this.nextObstacleAt + width + speed * (12 - 5 * difficulty + this.random() * 5);
+                } else {
+                    const type = index < ENCOUNTERS.length ? ENCOUNTERS[index] :
+                        ENCOUNTERS[Math.floor(this.random() * ENCOUNTERS.length)];
+                    width = this.placeObstacle(type, x, speed);
                 }
-
-                // Express the gap in seconds so even at top speed there is time
-                // to land, then choose a fresh jump or duck for the next hazard.
-                this.nextObstacleAt += obstacle.w + speedAt(this.nextObstacleAt) * (1.45 + this.random() * 0.72);
+                const close = this.random() < .27 + .24 * difficulty;
+                const gap = close ? .95 - .15 * difficulty + this.random() * .22 : 1.40 + this.random() * .70;
+                this.nextObstacleAt += width + speed * gap;
             }
         }
 
@@ -218,12 +266,19 @@
             if (this.dropRequested) {
                 this.dropRequested = false;
                 this.drop(events);
+                // A second key press can arrive before the fixed step consumes
+                // the drop. Launch it now only if the descent actually landed.
+                if (this.player.grounded && this.jumpAfterDrop) {
+                    this.jump();
+                    this.velocityY = -this.jumpAfterDrop;
+                }
+                this.jumpAfterDrop = 0;
                 if (this.phase === "over") return;
             }
-            this.speed = speedAt(this.travel);
             const movement = this.speed * STEP;
             this.travel += movement;
-            this.distance = Math.floor(this.travel / 16);
+            this.speed = speedAt(this.travel);
+            this.distance = Math.floor(this.travel / METRE);
 
             const player = this.player;
             if (!player.grounded) {

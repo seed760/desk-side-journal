@@ -105,7 +105,7 @@
         if (!ready || jumping.has(source)) return;
         if (game.phase !== "running") { startOrResume(); return; }
         jumping.add(source);
-        if (!game.player.grounded) return;
+        if (!game.player.grounded && !game.dropRequested) return;
         game.jump(); note(300, 465, .09, .06);
     }
     function liftJump(source) {

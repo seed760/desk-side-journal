@@ -88,7 +88,32 @@ namespace ZhihuPet
                 Wait(() => Script(view, "!!document.querySelector('#action') && !document.querySelector('#action').disabled") == "true",
                     "The real sprite loaded and the start button is enabled.");
                 Check(view.CoreWebView2.Source == "https://kanshan-run.invalid/index.html", "The native window hosts the local bundle.");
-                Script(view, "window.keepRound = 21; document.querySelector('#action').click()");
+                // Send both presses between physics updates, as can happen on a 30 Hz display.
+                // Observe the page's live game so this covers the keyboard handler as well as physics.
+                Check(Script(view, @"(() => {
+                    window.keepRound = 21;
+                    document.querySelector('#action').click();
+                    const prototype = KanshanRun.Game.prototype;
+                    const jump = prototype.jump;
+                    let game;
+                    prototype.jump = function () { game = this; return jump.call(this); };
+                    const key = (type, code) => document.querySelector('#screen').dispatchEvent(
+                        new KeyboardEvent(type, { code, bubbles: true, cancelable: true }));
+                    try {
+                        key('keydown', 'ArrowUp');
+                        key('keyup', 'ArrowUp');
+                        game.tick(0.1);
+                        key('keydown', 'ArrowDown');
+                        key('keydown', 'ArrowUp');
+                        game.tick(1 / 120);
+                        return game.phase === 'running' && !game.player.grounded &&
+                            game.player.y > KanshanRun.GROUND - 10 && game.velocityY < 0;
+                    } finally {
+                        key('keyup', 'ArrowUp');
+                        key('keyup', 'ArrowDown');
+                        prototype.jump = jump;
+                    }
+                })()") == "true", "An immediate drop then jump relaunches the runner through the page controls.");
                 Wait(() => Script(view, "Number(document.querySelector('#coins').textContent)>0") == "true",
                     "The bundled game runs and collects the first token.");
                 game.WindowState = WindowState.Minimized;
