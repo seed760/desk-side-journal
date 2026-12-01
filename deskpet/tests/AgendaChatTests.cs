@@ -13,7 +13,7 @@ using ZhihuPet;
 internal static class AgendaChatTests
 {
     private static void Check(bool condition,string detail)
-    { if (!condition) throw new Exception(detail); }
+    { if (!condition) { Console.Error.WriteLine(detail); throw new Exception(detail); } }
 
     private static void QueryStore(string directory)
     {
@@ -34,7 +34,7 @@ internal static class AgendaChatTests
         string file = Path.Combine(directory,"agenda.json"), before = File.ReadAllText(file);
         var pet = new CompanionService("普通角色",directory);
         Func<string,string> ask = q => pet.SendAsync(q,CancellationToken.None,now.UtcDateTime).GetAwaiter().GetResult();
-        Check(pet.IsAgendaQuestion("我今天有哪些待办？"),"The no-key UI must admit a local agenda read");
+        Check(pet.IsLocalFactQuestion("我今天有哪些待办？"),"The no-key UI must admit a local agenda read");
         string first = ask("我今天有哪些待办？");
         Check(first.Contains("项目周报") && first.Contains("2026-12-02 00:27") && !first.Contains("补交说明") && !first.Contains("领取资料"),
             "Today uses the agenda file, Beijing date and deadline");
@@ -62,12 +62,12 @@ internal static class AgendaChatTests
 
         store.Edit(report,new AgendaDraft { Title="项目周报", People="小李", Location="B307", Due=now.AddHours(3) },now);
         Check(ask("第一项的详情呢？").Contains("B307") && !pet.History.Last().Content.Contains("B305"),"An edit is visible on the next lookup");
-        Check(!pet.IsAgendaQuestion("今天有什么好吃的？") && !pet.IsAgendaQuestion("明天的天气怎么样？") &&
-            !pet.IsAgendaQuestion("我朋友说“看看我的待办”") && !pet.IsAgendaQuestion("帮我翻译：待办还有哪些？"),
+        Check(!pet.IsLocalFactQuestion("今天有什么好吃的？") && !pet.IsLocalFactQuestion("明天的天气怎么样？") &&
+            !pet.IsLocalFactQuestion("我朋友说“看看我的待办”") && !pet.IsLocalFactQuestion("帮我翻译：待办还有哪些？"),
             "Unrelated day questions and other people's instructions must stay in normal chat");
-        Check(!pet.IsAgendaQuestion("银行几点开门？") && !pet.IsAgendaQuestion("礼堂在哪里？"),"Unknown follow-up subject doesn't open the agenda");
+        Check(!pet.IsLocalFactQuestion("银行几点开门？") && !pet.IsLocalFactQuestion("礼堂在哪里？"),"Unknown follow-up subject doesn't open the agenda");
         foreach (string other in new[]{"他说今天有哪些待办","我没让你看我的待办","请不要列出我的待办","明天我该做什么菜？","我今天该做什么样的蛋糕？"})
-            Check(!pet.IsAgendaQuestion(other),"Unrelated words or negated access opened the agenda: "+other);
+            Check(!pet.IsLocalFactQuestion(other),"Unrelated words or negated access opened the agenda: "+other);
         Check(ask("把我的待办全部删除").Contains("手记的「待办」页") && store.Read().Count==6,"A chat read never changes tasks");
         Check(ask("项目周报什么时候截止？").Contains("03:15"),"Named deadline without the word agenda");
         store.Delete(report);
@@ -82,6 +82,69 @@ internal static class AgendaChatTests
     }
 
     private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+    private static void ReadAccessConversation(string directory)
+    {
+        const string question = "你现在能看见我待办的内容吗";
+        const string retry = "现在呢 还是看不到吗";
+        const string correction = "不是啦 我是问你能不能看到我待办里的内容";
+        var now = new DateTimeOffset(2026,12,1,6,13,0,TimeSpan.Zero);
+        var pet = new CompanionService("普通角色",directory);
+        var store = new AgendaStore(directory);
+        Func<string,string> ask = text => pet.SendAsync(text,CancellationToken.None,now.UtcDateTime).GetAwaiter().GetResult();
+        Check(!pet.IsLocalFactQuestion(retry),"A bare visibility question needs an agenda conversation");
+        Check(ask(question).Contains("空"),"An empty but readable agenda is identified");
+        store.AddRange(new[]{
+            new AgendaDraft {Title="交蓝签草稿",Category="工作",Due=now.AddHours(1)},
+            new AgendaDraft {Title="还漫画",Category="生活",Due=now.AddDays(1)}
+        },now);
+        string first = ask(question);
+        Check(first.Contains("能看到") && first.Contains("交蓝签草稿") && first.Contains("还漫画"),
+            "The screenshot's first message should show real titles, not a false empty search: "+first);
+        store.Add("取书票",null,now);
+        string again = ask(retry);
+        Check(again.Contains("取书票") && again.Contains("还漫画"),"A retry reads the updated file: "+again);
+        string clarified = ask(correction);
+        Check(clarified.Contains("能看到") && clarified.Contains("取书票"),"Conversational correction can reopen the agenda");
+        var oldTurns = new List<ChatEntry> {
+            new ChatEntry {Role="user",Content=question},
+            new ChatEntry {Role="assistant",Content="手记里没有找到符合条件的待办。",AgendaItemIds=new string[0]}
+        };
+        Check(AgendaChat.Parse(retry,oldTurns).Answer(directory,now.UtcDateTime).Content.Contains("取书票"),
+            "A retry can recover immediately from the old empty result after upgrade");
+        var clockOnly = AgendaChat.Parse("那你知道我这边现在几点了吗",oldTurns);
+        Check(clockOnly==null || clockOnly.Answer(directory,now.UtcDateTime)==null,
+            "A clock question after a local list must not return agenda contents");
+        foreach (string request in new[]{"你能读取我的待办清单吗？","我的日程你看得到吗？","能不能查看一下我的待办事项？","我的待办里都写了些什么？",
+            "你能看到我待办里都有哪些东西吗","你这边能看见我的待办吗","你能看到我的待办吗 里面都有啥","你能读到我写在待办里的那些事吗",
+            "你能看看我待办里有哪些事吗","今天是不是有待办","今天的任务安排你能读到吗"})
+            Check(ask(request).Contains("交蓝签草稿"),"Natural overview request: "+request);
+        string tomorrow = ask("现在能看见我明天的待办吗？");
+        Check(tomorrow.Contains("还漫画") && !tomorrow.Contains("交蓝签草稿"),"An access question keeps its explicit date");
+        string retryTomorrow = ask("再看看呢？");
+        Check(retryTomorrow.Contains("还漫画") && !retryTomorrow.Contains("交蓝签草稿"),"Refreshing a date must retain that date");
+        string work = ask("你看得到工作目录里的待办吗？");
+        Check(work.Contains("交蓝签草稿") && !work.Contains("还漫画"),"An access question keeps its named folder");
+        string byPriority = ask("帮我读一下待办，整理成三项优先级");
+        Check(byPriority.Contains("交蓝签草稿") && byPriority.Contains("还漫画") && byPriority.Contains("没有记录优先级"),
+            "A priority request should show the actual tasks and the available ordering");
+        Check(!ask("能看见「并不存在」这条待办吗？").Contains("交蓝签草稿"),"An unknown requested task cannot broaden access");
+        foreach (string topic in new[]{"现在能看到我的屏幕吗？","这张图还是看不到吗？","不要再看我的待办","不用帮我查看待办","我不是要你看我的待办",
+            "解释‘你能看到我的待办吗’这句话","我不是想让你查我的待办","这件事是什么时候发生的，知知？"})
+            Check(!pet.IsLocalFactQuestion(topic),"Do not read the agenda for "+topic);
+        foreach (var item in store.Read()) store.SetDone(item.Id,true);
+        string done = ask(question);
+        Check(done.Contains("交蓝签草稿") && done.Contains("已完成"),"Visibility includes real, completed-only journal rows");
+        Check(ask("我的待办里都写了些什么？").Contains("交蓝签草稿"),"A general inventory includes completed-only rows");
+        foreach (var item in store.Read()) store.Delete(item.Id);
+        Check(ask(retry).Contains("空"),"A refresh must not repeat a deleted title");
+        using (var busy = new FileStream(Path.Combine(directory,"agenda.json.lock"),FileMode.Open,FileAccess.ReadWrite,FileShare.None)) {
+            string failed = ask(question);
+            Check(failed.Contains("没能读到") && !failed.Contains("空"),"A read error is distinguishable from an empty agenda");
+        }
+        store.Add("重新读到这一项",null,now);
+        Check(ask(retry).Contains("重新读到这一项"),"A retry after a transient file error can read the recovered store");
+    }
+
     private static void SendFromPanel(DeskPanel panel,string question)
     {
         var composer = (TextBox)typeof(DeskPanel).GetField("composer",Private).GetValue(panel);
@@ -117,9 +180,13 @@ internal static class AgendaChatTests
         var app = new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         string root=Path.Combine(Path.GetTempPath(),"ZhihuDeskPet-agenda-chat-"+Guid.NewGuid().ToString("N"));
         try {
+            ReadAccessConversation(Path.Combine(root,"visibility"));
             QueryStore(Path.Combine(root,"local"));
             OpenChatWindows(app,Path.Combine(root,"windows"));
             Console.WriteLine("Agenda chat passed: Beijing dates, status, details, edits, no-key journal and mini chat, isolated history and restart.");
+        } catch (Exception error) {
+            Console.Error.WriteLine(error.GetBaseException().Message);
+            throw;
         } finally {
             app.Shutdown(); if (Directory.Exists(root)) Directory.Delete(root,true);
         }

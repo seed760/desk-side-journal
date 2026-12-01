@@ -371,19 +371,20 @@ namespace ZhihuPet
                         return receipt;
                     }, true, cleanPictures: true);
                 }
-                var agenda = !forwarded && image == null && discussion == null ? AgendaChat.Parse(userText,persona.Turns) : null;
-                var agendaReply = agenda == null ? null : agenda.Answer(DataDirectory,question.SentAtUtc.Value);
-                if (agendaReply != null)
+                var facts = !forwarded && image == null && discussion == null
+                    ? LocalChatFacts.Parse(userText,persona.Turns,question.SentAtUtc.Value) : null;
+                var localReply = facts == null ? null : facts.Answer(DataDirectory,question.SentAtUtc.Value);
+                if (localReply != null)
                 {
                     return Access(s => {
                         cancellation.ThrowIfCancellationRequested();
                         if (s.ConversationRevision != atStart.ConversationRevision)
                             throw new OperationCanceledException("会话已变更，请再试一次。");
                         question.ExcludeFromContext = true; question.LearningReviewed = true;
-                        agendaReply.Role = "assistant"; agendaReply.ExcludeFromContext = true;
-                        AppendTurns(s.Character(persona.Id), question, agendaReply);
+                        localReply.Role = "assistant"; localReply.ExcludeFromContext = true;
+                        AppendTurns(s.Character(persona.Id), question, localReply);
                         s.ConversationRevision++;
-                        return agendaReply;
+                        return localReply;
                     }, true);
                 }
                 var lookup = !forwarded && image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;

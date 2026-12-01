@@ -92,8 +92,13 @@ namespace ZhihuPet
                 pet.GreetKanshan();
                 RunDispatcher(TimeSpan.FromMilliseconds(250));
                 Check(pet.CurrentAction == PetAction.Sleep && heart.Opacity == 0, "Sleep cancels and blocks greetings");
+                pet.Hide(); pet.Recall();
+                Check(reply.IsVisible && ((TextBlock)reply.Child).Text == "看这里" && DesktopPreferences.Load(data).Sleeping,
+                    "Reopening a sleeping pet uses the opening greeting and preserves rest");
                 sleep.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(!DesktopPreferences.Load(data).Sleeping, "Wake via same button");
+                pet.Recall();
+                Check(reply.IsVisible && ((TextBlock)reply.Child).Text == "看这里", "Relaunching the running pet uses the opening greeting");
                 dock.Visibility = Visibility.Visible;
                 buttons.Last().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(dock.Visibility != Visibility.Visible, "Escape command dismisses tools");

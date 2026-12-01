@@ -421,7 +421,7 @@ namespace ZhihuPet
             if (text.Length == 0 && image == null) return;
             var active = service.ActiveProfile;
             if (!active.HasKey && !IsLoopback(active.BaseUrl) && (post != null || image != null ||
-                (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) && !service.IsAgendaQuestion(text) &&
+                (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) && !service.IsLocalFactQuestion(text) &&
                  ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected, service.Zhihu.ReadingScope, service.Zhihu.ProfileWebOwner) == null)))
             { chatError = "请先在「设置 → 接口」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); SetSending(cts);

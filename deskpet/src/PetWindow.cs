@@ -16,6 +16,7 @@ namespace ZhihuPet
 {
     internal sealed partial class PetWindow : Window
     {
+        const string OpeningGreeting = "看这里";
         readonly DeskPanel panel;
         readonly string dataDir;
         readonly DesktopPreferences prefs;
@@ -117,7 +118,7 @@ namespace ZhihuPet
             {
                 ReanchorTools();
                 RefreshFigureMotion();
-                ShowBubble(prefs.Sleeping ? "我再眯一会儿。点我就醒。" : "看这里", 7);
+                ShowBubble(OpeningGreeting, 7);
             };
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
             {
@@ -662,7 +663,7 @@ namespace ZhihuPet
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             PlacePet(new Point(Left, Top));
             Activate();
-            ShowBubble(prefs.Sleeping ? "我在这儿。点一下就醒。" : "在呢。", 4);
+            ShowBubble(OpeningGreeting, 4);
         }
 
         void Persist()

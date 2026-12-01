@@ -25,7 +25,7 @@ namespace ZhihuPet
         internal static string ForConversation(DateTime utc)
         {
             return "\n当前北京时间（UTC+8）" + FromUtc(utc).ToString("yyyy年M月d日 dddd HH:mm", CultureInfo.GetCultureInfo("zh-CN")) +
-                "。今天、昨天和明天按这个日期理解。只在用得上时间时提起，不能据钟点推断对方是否该睡觉或正在做什么。";
+                "。这是程序在本轮发问时读到的时钟。涉及现在或今天，以这一行换算；前面聊天里提过的钟点只代表当时。只在用得上时间时提起，不能据钟点推断对方是否该睡觉或正在做什么。";
         }
     }
 }
