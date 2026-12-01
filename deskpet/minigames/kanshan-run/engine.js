@@ -11,6 +11,8 @@
     const TAP_SPEED = 412;
     const BIRD_CLEARANCE = 55;
     const START_SPEED = 324.8;
+    const SPEED_AT_900M = 602.6;
+    const TOP_SPEED = 782.6;
     const METRE = 16;
     const MAX_SPEED_DISTANCE = 8000 * METRE;
     const ROCK_SIZES = {
@@ -26,20 +28,20 @@
 
     function speedAt(travel) {
         const distance = Math.min(travel, MAX_SPEED_DISTANCE) / METRE;
-        if (distance <= 900) return START_SPEED + (510 - START_SPEED) * distance / 900;
-        return 510 + 120 * (distance - 900) / (8000 - 900);
+        if (distance <= 900) return START_SPEED + (SPEED_AT_900M - START_SPEED) * distance / 900;
+        return SPEED_AT_900M + (TOP_SPEED - SPEED_AT_900M) * (distance - 900) / (8000 - 900);
     }
 
-    function makeObstacle(type, x) {
+    function makeObstacle(type, x, speed) {
         if (type === "bird") return { kind: type, x, y: GROUND - BIRD_CLEARANCE - 27, w: 59, h: 27 };
         if (type === "flock") {
-            // Both birds carry the same trail banner. The actual rectangles
-            // overlap at the ties, and their common span exceeds a full jump
-            // at this height even at top speed.
+            // Extend the flag at high speeds so the flock stays overhead for
+            // longer than a full jump can clear at this height.
+            const width = Math.max(336, speed * .535);
             return {
-                kind: type, x, y: GROUND - BIRD_CLEARANCE - 34, w: 336, h: 34,
-                birds: [{ x: 0, y: 0, w: 70, h: 34 }, { x: 266, y: 0, w: 70, h: 34 }],
-                banner: { x: 57, y: 5, w: 222, h: 28 }
+                kind: type, x, y: GROUND - BIRD_CLEARANCE - 34, w: width, h: 34,
+                birds: [{ x: 0, y: 0, w: 70, h: 34 }, { x: width - 70, y: 0, w: 70, h: 34 }],
+                banner: { x: 57, y: 5, w: width - 114, h: 28 }
             };
         }
         const [w, h] = ROCK_SIZES[type];
@@ -172,7 +174,7 @@
         }
 
         placeObstacle(type, x, speed) {
-            const obstacle = makeObstacle(type, x);
+            const obstacle = makeObstacle(type, x, speed);
             this.obstacles.push(obstacle);
             const middle = x + obstacle.w / 2;
             const stride = type === "flock" ? 116 : speed * 0.16;
@@ -186,9 +188,9 @@
         placeDropPair(x, speed) {
             // Scale horizontal separation with speed so the gap keeps a
             // playable input window. The two high summits force distinct jumps.
-            const separation = speed * (.535 + .015 * this.random());
+            const separation = speed * (.515 + .015 * this.random());
             for (const left of [x, x + separation]) {
-                const rock = makeObstacle("large", left);
+                const rock = makeObstacle("large", left, speed);
                 rock.h = 120;
                 rock.y = GROUND - rock.h;
                 this.obstacles.push(rock);

@@ -1,6 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Game, GROUND } = require("./engine.js");
+const START_SPEED = 324.8;
+const SPEED_AT_900M = 602.6;
+const TOP_SPEED = 782.6;
 
 function seededRandom(seed) {
     return () => {
@@ -110,7 +113,7 @@ test("pause holds an airborne pose and pending movement, resume continues the ju
 });
 
 function approachBird(topSpeed, leadTime) {
-    const game = encounterAt("bird", topSpeed ? 630 : 324.8, 680);
+    const game = encounterAt("bird", topSpeed ? TOP_SPEED : START_SPEED, 680);
     const bird = game.obstacles[0];
     while (bird.x + bird.w / 2 - game.player.x > game.speed * leadTime) game.tick(1 / 120);
     return { game, bird };
@@ -160,16 +163,25 @@ test("a run plays the same across render rates", () => {
     assert.deepEqual(sample(60), sample(120));
 });
 
-test("speed climbs all the way to 8000 m, holds there and resets on a new run", () => {
-    for (const [metres, expected] of [[0, 324.8], [900, 510], [4450, 570], [8000, 630], [12000, 630]]) {
-        const game = new Game();
-        game.start();
-        game.travel = metres * 16;
+test("each section gains 1.5 times its previous speed per metre through the 8000 m cap", () => {
+    const game = new Game();
+    game.start();
+    assert.equal(game.speed, START_SPEED);
+    game.obstacles = [];
+    game.nextObstacleAt = Infinity;
+    // Sample the speed at these exact distances after a real physics step.
+    // The reference speeds come from the v0.3.0 curve at the same distances.
+    for (const [metres, previousSpeed] of [
+        [225, 371.1], [450, 417.4], [900, 510], [2675, 540], [4450, 570],
+        [6225, 600], [8000, 630], [12000, 630]
+    ]) {
+        game.travel = metres * 16 - game.speed / 120;
         game.tick(1 / 120);
-        assert.ok(Math.abs(game.speed - expected) < .05);
-        game.start();
-        assert.equal(game.speed, 324.8);
+        const expected = START_SPEED + (previousSpeed - START_SPEED) * 1.5;
+        assert.ok(Math.abs(game.speed - expected) < 1e-8, `${metres} m: ${game.speed} vs ${expected}`);
     }
+    game.start();
+    assert.equal(game.speed, START_SPEED);
 });
 
 // Record the real fixed-step jump arcs and the actual rock collisions at every
@@ -193,7 +205,7 @@ function jumpArcs() {
     return [...arcs.values()];
 }
 
-function canClearPairWithoutDrop(metres, random, arcs) {
+function canClearPairWithoutDrop(metres, random, arcs, arrivalPhase) {
     const game = new Game(() => random);
     game.start();
     game.travel = metres * 16;
@@ -202,7 +214,7 @@ function canClearPairWithoutDrop(metres, random, arcs) {
     const initialTravel = game.travel, initialSpeed = game.speed;
     game.obstacles = [];
     game.tokens = [];
-    game.nextObstacleAt = initialTravel + game.player.x + initialSpeed * 1.05;
+    game.nextObstacleAt = initialTravel + game.player.x + initialSpeed * (1.05 + arrivalPhase / 120);
     game.obstacleCount = 10;
     game.extendCourse();
     const rocks = game.obstacles.slice(0, 2);
@@ -253,7 +265,10 @@ test("neither one jump nor two naturally landing jumps can clear the late rock p
     const arcs = jumpArcs();
     for (const metres of [3500, 5750, 8000]) {
         for (const random of [0, .5, .999999]) {
-            assert.equal(canClearPairWithoutDrop(metres, random, arcs), false, `${metres} m, roll ${random}`);
+            for (const phase of [0, .25, .5, .75]) {
+                assert.equal(canClearPairWithoutDrop(metres, random, arcs, phase), false,
+                    `${metres} m, roll ${random}, arrival phase ${phase}`);
+            }
         }
     }
 });
@@ -297,7 +312,7 @@ test("random courses stay playable through and beyond 8000 m at 30, 60 and 120 H
             game.tick(1 / rate);
             assert.equal(game.phase, "running", `seed ${seed}, ${game.distance}m, ${next?.kind}/${next?.variant}`);
             if (game.distance < 8000) assert.ok(game.speed > previousSpeed);
-            else assert.equal(game.speed, 630);
+            else assert.equal(game.speed, TOP_SPEED);
         }
         assert.deepEqual([...seen].sort(), ["bird", "flock", "large", "small", "tall", "wide"]);
         assert.ok(pairCount >= 5);
@@ -313,8 +328,8 @@ function encounterAt(type, speed, left) {
     const game = new Game(seededRandom(20));
     game.start();
     const order = ["small", "tall", "bird", "wide", "flock", "large"];
-    const metres = speed <= 510 ? 900 * (speed - 324.8) / (510 - 324.8) :
-        900 + 7100 * (speed - 510) / 120;
+    const metres = speed <= SPEED_AT_900M ? 900 * (speed - START_SPEED) / (SPEED_AT_900M - START_SPEED) :
+        900 + 7100 * (speed - SPEED_AT_900M) / (TOP_SPEED - SPEED_AT_900M);
     game.travel = 16 * metres;
     game.speed = speed;
     game.nextObstacleAt = game.travel + left;
@@ -329,7 +344,7 @@ function encounterAt(type, speed, left) {
 }
 
 test("all rock profiles can be cleared with a normal jump started either side of the ideal apex", () => {
-    for (const speed of [324.8, 510, 630]) {
+    for (const speed of [START_SPEED, SPEED_AT_900M, TOP_SPEED]) {
         for (const type of ["small", "wide", "tall", "large"]) {
             for (const lead of [0.36, 0.43, 0.5]) {
                 const game = encounterAt(type, speed, 600);
@@ -349,15 +364,16 @@ test("all rock profiles can be cleared with a normal jump started either side of
 });
 
 test("both birds and the intervening banner stay solid above a continuous crouching lane", () => {
-    const flock = encounterAt("flock", 324.8, 320).obstacles[0];
-    const parts = [flock.birds[0], flock.banner, flock.birds[1]];
-    const clearance = Math.min(...parts.map(p => GROUND - (flock.y + p.y + p.h)));
-    assert.equal(clearance, 55);
-    for (let i = 1; i < parts.length; i++) {
-        assert.ok(parts[i-1].x + parts[i-1].w - 5 >= parts[i].x + 5, "no gap between actual colliders");
-    }
-    for (const speed of [324.8, 630]) {
+    for (const speed of [START_SPEED, SPEED_AT_900M, TOP_SPEED]) {
         const game = encounterAt("flock", speed, 280);
+        const flock = game.obstacles[0];
+        assert.equal(flock.kind, "flock");
+        const parts = [flock.birds[0], flock.banner, flock.birds[1]];
+        const clearance = Math.min(...parts.map(p => GROUND - (flock.y + p.y + p.h)));
+        assert.equal(clearance, 55);
+        for (let i = 1; i < parts.length; i++) {
+            assert.ok(parts[i-1].x + parts[i-1].w - 5 >= parts[i].x + 5, "no gap between actual colliders");
+        }
         game.setDuck(true);
         runFrames(game, 110);
         assert.equal(game.phase, "running");
@@ -371,9 +387,10 @@ test("both birds and the intervening banner stay solid above a continuous crouch
 });
 
 test("no take-off phase or shortened jump crosses the two-bird flight at any sampled speed", () => {
-    for (const speed of [324.8, 510, 630]) {
+    for (const speed of [START_SPEED, SPEED_AT_900M, TOP_SPEED]) {
         for (let offset = 0; offset <= 104; offset++) {
-            for (const release of [0, 17, Infinity]) {
+            // Beyond 20 physics steps, releasing the key cannot shorten this arc.
+            for (let release = 0; release <= 20; release++) {
                 const game = encounterAt("flock", speed, 164 + speed * offset / 120);
                 game.jump();
                 for (let frame = 0; frame < 360 && game.phase === "running"; frame++) {
@@ -437,7 +454,7 @@ test("an airborne drop hits the first bird, banner or rock and cannot collect co
 
 test("a jump pressed after an airborne drop within the same step preserves press and release order", () => {
     for (const mode of ["hold", "tap", "pause", "crash"]) {
-        const game = encounterAt("large", 630, 900);
+        const game = encounterAt("large", TOP_SPEED, 900);
         game.jump();
         runFrames(game, 24);
         game.setDuck(true);
