@@ -11,6 +11,7 @@ using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using ZhihuPet;
 
 internal static class RelationshipTests
@@ -54,8 +55,109 @@ internal static class RelationshipTests
     private static void Play(CompanionService service,string who,DateTime when,int last)
     { service.RecordChessResult(who,new[]{1,1,1,0,-1,0,0,-1,0},last,new[]{0,1,2},when); }
 
+    // Hold the clock, current message and prior visible dialogue fixed. Vary the
+    // old notebook so a model's request shows exactly which information changed.
+    private static void WordingAtSend(string root,TcpListener server)
+    {
+        var pet=new CompanionService("我在学折纸灯罩。",root);
+        pet.SaveProfile(null,"本机口吻测试","http://127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port,"local-chat","",true);
+        string who=pet.ActivePersona.Id, other=pet.SavePersona(null,"新同桌","我喜欢做木工。");
+        string path=Path.Combine(root,"companion.json");
+        var state=CompanionService.ReadState(path);
+        var owner=state.Character(who);
+        DateTime when=DateTime.UtcNow;
+        const string words="看，灯罩上这道折痕像个小酒窝。";
+        const string privateNote="旧账号的粉笔抽屉";
+        const string privatePage="柜子里的旧银纽扣";
+        const string before="你来当今天的折纸裁判。", after="那我先给自己这边扣一分。";
+        owner.Turns.Add(new ChatEntry {Role="user",Content="上一份私人阅读",SentAtUtc=when.AddMinutes(-6)});
+        owner.Turns.Add(new ChatEntry {Role="assistant",Content=privateNote,ReadingScope="another-account",SentAtUtc=when.AddMinutes(-6)});
+        var priorUser=new ChatEntry {Role="user",Content=before,SentAtUtc=when.AddMinutes(-2)};
+        var priorReply=new ChatEntry {Role="assistant",Content=after,SentAtUtc=when.AddMinutes(-2)};
+        owner.Turns.Add(priorUser); owner.Turns.Add(priorReply);
+        owner.SharedMoments=new List<SharedMoment>();
+        state.LearningDay=BeijingTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+        state.LearningAttempts=CompanionService.DailyLearningLimit;
+        var serializer=new JavaScriptSerializer();
+        Action restore=()=> File.WriteAllText(path,serializer.Serialize(state),new UTF8Encoding(false));
+        const string response="那道折痕留着吧。";
+        Func<string,Dictionary<string,string>[]> send=input=>{
+            restore();
+            var capture=Task.Run(()=>Answer(server,response));
+            using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(6))) {
+                Check(pet.SendAsync(input,timeout.Token,when).GetAwaiter().GetResult()==response,"The synthetic model's wording reached the normal reply");
+            }
+            Check(capture.Wait(5000) && !server.Pending(),"Only one ordinary model request made for this turn");
+            string wire=capture.Result;
+            Check(!wire.Contains(privateNote) && !wire.Contains(privatePage),"Manner of speaking exposed unrelated account text or relationship history");
+            var envelope=serializer.Deserialize<Dictionary<string,object>>(wire);
+            return ((System.Collections.IList)envelope["messages"]).Cast<Dictionary<string,object>>()
+                .Select(m=>m.ToDictionary(p=>p.Key,p=>(string)p.Value)).ToArray();
+        };
+        var first=send(words);
+        string system=first[0]["content"];
+        Check(system.Contains("【这轮怎样接话】") && system.Contains("相处阶段：初识") && system.Contains("心情平稳") &&
+            system.Contains("自嘲") && system.Contains("较真") && system.Contains("好奇") && system.Contains("只用刚说过的细节") &&
+            first.Any(m=>m["role"]=="user" && m["content"]==before) &&
+            first.Any(m=>m["role"]=="assistant" && m["content"]==after) && first.Last()["content"].Contains(words),
+            "The same request gives the reply model character state, relationship and both speakers' recent words");
+        owner.Feeling=new CharacterFeeling {First="开心",Second="挂心",Quote="那道折痕是我们留在灯罩上的",AtUtc=when.AddMinutes(-4),TurnId="fold-light"};
+        var mixed=send(words);
+        Check(mixed[0]["content"].Contains("开心和挂心") && !mixed[0]["content"].Contains(owner.Feeling.Quote),
+            "A current, relevant mixed reaction changes the speaking context; evidence remains outside system instructions");
+        for(int i=0;i<6;i++)
+            owner.SharedMoments.Add(new SharedMoment {Kind=i%2==0?"shared":"chess",Detail=privatePage+i,AtUtc=when.AddDays(-8+i)});
+        var close=send(words);
+        Check(close[0]["content"].Contains("相处阶段：默契") && close[0]["content"].Contains("开心和挂心") &&
+            close.Last()["content"]==mixed.Last()["content"] && close[0]["content"]!=mixed[0]["content"],
+            "The stage changes a normal chat even if none of its six notebook events matches the subject");
+        priorUser.Content="折错的地方我想记下来，下回再试一次。";
+        priorReply.Content="好，先看看边上这一道。";
+        var changedScene=send(words);
+        Check(changedScene.Any(m=>m["content"]==priorUser.Content) && changedScene.Any(m=>m["content"]==priorReply.Content) &&
+            changedScene.All(m=>m["content"]!=before && m["content"]!=after) &&
+            changedScene[0]["content"].Contains("相处阶段：默契") && changedScene[0]["content"].Contains("开心和挂心"),
+            "The same user line follows the actual preceding situation; the model has both utterances and the unchanged stage and mood");
+        foreach(string input in new[]{"你刚才理解错了。","我今天很难过，只想听个人说话。","我现在不想开玩笑。"}) {
+            string restrained=send(input)[0]["content"];
+            Check(restrained.Contains("先接眼前的事") && restrained.Contains("把改对的字或结果直接写给他") &&
+                !restrained.Contains("自嘲") && !restrained.Contains("开心和挂心"),
+                "Correction, distress and declining jokes hold the optional styles back: "+input);
+        }
+        owner.Feeling.Quote=privatePage;
+        var switched=send(words);
+        Check(!switched[0]["content"].Contains("开心和挂心") && !switched[0]["content"].Contains("心情平稳"),
+            "On a new subject only the residual mood is available, with no memory of its private cause");
+        state.PersonaId=other;
+        var fresh=send(words);
+        Check(fresh[0]["content"].Contains("我喜欢做木工") && fresh[0]["content"].Contains("相处阶段：初识") &&
+            fresh[0]["content"].Contains("心情平稳") && !fresh[0]["content"].Contains("相处阶段：默契") &&
+            fresh.All(m=>m["content"]!=priorUser.Content), "Another active character owns a fresh mood, stage and history");
+
+        state.PersonaId=who; owner.Feeling.Quote="那道折痕是我们留在灯罩上的"; restore();
+        var panel=new DeskPanel(pet) {Opacity=0,ShowActivated=false,ShowInTaskbar=false};
+        var original=SynchronizationContext.Current;
+        try {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(panel.Dispatcher));
+            panel.Navigate("chat"); panel.Show(); panel.UpdateLayout();
+            var capture=Task.Run(()=>Answer(server,response));
+            Find<TextBox>(panel).Single(b=>Equals(b.Tag,who)).Text=words;
+            Find<Button>(panel).Single(b=>Equals(b.Content,"发送")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var timer=System.Diagnostics.Stopwatch.StartNew();
+            while(panel.WaitingForReply && timer.Elapsed<TimeSpan.FromSeconds(8)) {
+                panel.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle,new Action(delegate {}));
+                Thread.Sleep(10);
+            }
+            panel.UpdateLayout();
+            Check(!panel.WaitingForReply && capture.Wait(1000) && !server.Pending() &&
+                capture.Result.Contains("相处阶段：默契") && capture.Result.Contains("开心和挂心") &&
+                Find<TextBox>(panel).Any(b=>b.IsReadOnly && b.Text==response),
+                "The journal Send button uses the combined request and displays the model's text on its own");
+        } finally { panel.ShutdownPanel(); SynchronizationContext.SetSynchronizationContext(original); }
+    }
+
     [STAThread]
-    public static void Main()
+    public static int Main()
     {
         var root=Path.Combine(Path.GetTempPath(),"ZhihuPet-relation-"+Guid.NewGuid().ToString("N"));
         var server=new TcpListener(IPAddress.Loopback,0);
@@ -138,7 +240,12 @@ internal static class RelationshipTests
             var oldBook=new CompanionService("升级",root).RelationshipFor(who);
             Check(oldBook.Stage=="熟悉" && oldBook.Pages.Count==2 && !oldBook.Pages.Any(m=>m.Detail.Contains("私人")),
                 "Older scoped discussions cannot become an enduring personal page");
-            Console.WriteLine("Relationship journal passed: verified sources, three stages, deduplication, live prompts, boundaries, evidence in WPF, restart and erasure.");
+            WordingAtSend(Path.Combine(root,"wording"),server);
+            Console.WriteLine("Relationship journal passed: stages, evidence, mood and dialogue on the same request, boundaries, real Send, restart and erasure.");
+            return 0;
+        } catch(Exception ex) {
+            Console.Error.WriteLine(ex.GetBaseException().Message);
+            return 1;
         } finally {
             server.Stop(); if(panel!=null) panel.ShutdownPanel(); app.Shutdown(); if(Directory.Exists(root)) Directory.Delete(root,true);
         }

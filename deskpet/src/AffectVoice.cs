@@ -11,20 +11,39 @@ namespace ZhihuPet
         private static readonly Regex ConversationalPause = new Regex(@"给我一点空间|我想(?:自己)?(?:静一静|静静|待会儿|待一会)|让我(?:静静|一个人待|说完)|先不(?:聊|说|问)|(?:先|请)?(?:别|不要|不用)(?:再)?(?:问|说|安慰|劝|开玩笑)|不需要安慰|晚安|先走了|回头见");
         private static readonly Regex PracticalSpeech = new Regex(@"[0-9零一二三四五六七八九十两]+(?:点|时|分|秒|分钟|小时).{0,12}(?:多久|多长|多少|提前|延后|相差)|(?:换算|计算|翻译|复述|检查错误|校对|排查|列出|说明原理)|(?:多少钱|是什么(?:意思|原理)|怎么(?:样才|用|选)|区别在哪|为什么会|有什么区别)|(?:只|仅)(?:用|需|列|发|回)(?:一|结论|答案)|严格按|代码块|固定格式|帮忙.{0,4}(?:算|写|做|改)");
 
-        // These exclusions keep optional personal material out of tasks, quotations and
-        // sensitive exchanges. They never decide how the user feels or choose a voice.
+        // The model sees the attributed turns themselves. This frame contains only
+        // application-owned descriptions, never raw quotes from memories or prior replies.
         private static string ConversationColour(StoredPersona owner, string input, List<MemoryNode> notes, bool sharedMaterial,
-            DateTime now, IList<string> recentVisible)
+            DateTime now, IList<string> recentVisible, out SharedMoment relationshipSource)
         {
-            if (owner.PauseEmotionalContinuity || sharedMaterial || String.IsNullOrWhiteSpace(input) ||
-                ConcreteRequest.IsMatch(input) || PracticalSpeech.IsMatch(input) || AttributedSpeech.IsMatch(input) ||
-                PrivateDetails.IsMatch(input) || CorrectFeeling.IsMatch(input) || DropTopic.IsMatch(input) ||
-                ConversationalPause.IsMatch(input) || DirectDistress.IsMatch(input)) return "";
+            relationshipSource = null;
+            if (owner.PauseEmotionalContinuity || sharedMaterial || String.IsNullOrWhiteSpace(input) || PrivateDetails.IsMatch(input)) return "";
 
-            bool related = FeelingContext(owner,input,now) != null;
-            string disposition = CharacterAffect.At(owner,now).PresentDisposition(related);
-            string guidance = disposition.Length == 0 ? "" : "\n【知乎娘自己此刻的心境】" + disposition +
-                " 这只是你自己的余味。跟对方这次想聊的事合拍才自然流露，可以完全不提。";
+            // Other attribution markers still win if a quoted speaker asks for no
+            // jokes. Mentioning jokes in one's own message does not imply a quotation.
+            if (AttributedSpeech.IsMatch(input.Replace("开玩笑",""))) return "";
+            bool acknowledgedBoundary = NoTeasing.IsMatch(input) || HasTeasingBoundary(owner,input);
+            var relationship = new RelationshipJournal(RelationshipPages(owner));
+            var mood = CharacterAffect.At(owner,now);
+            string guidance = "\n【这轮怎样接话】相处阶段：" + relationship.Stage + "。";
+            bool holdBack = acknowledgedBoundary || PracticalSpeech.IsMatch(input) || ConcreteRequest.IsMatch(input) ||
+                CorrectFeeling.IsMatch(input) || DropTopic.IsMatch(input) || RelationshipPause.IsMatch(input) ||
+                ConversationalPause.IsMatch(input) || DirectDistress.IsMatch(input);
+            string disposition = mood.PresentDisposition(!holdBack && FeelingContext(owner,input,now) != null);
+            if (holdBack) {
+                if (acknowledgedBoundary) guidance += "在这个话题上对方有不想被打趣的边界。";
+                return guidance + (disposition.Length == 0 ? "心情平稳。" : "你自己的状态：" + disposition) +
+                    "先接眼前的事。他求助就把事说清。他请你改错时，把改对的字或结果直接写给他。文字聊天里，能给他的是这份改稿；只有软件确实做完的操作才能告诉他已经改好或检查过。之前为何弄错，没有依据就略过。他只想说完就听着。心情和熟悉程度都不用表现出来。";
+            }
+
+            guidance += disposition.Length == 0 ? "心情平稳。" : "\n【知乎娘自己此刻的心境】" + disposition + "这是你带进这一轮的感受。";
+            guidance += "读完前后两个人的原话，自己决定怎样回应。自己有个无伤大雅的小失手，可以自嘲一句；真给对方添了麻烦就先补救。" +
+                "较真只落在值得辨清的细节上，他只是倾诉就把道理放下。好奇时挑一个真想知道的地方，他刚回答过或想停就留白。" +
+                "有偏爱可以直率地说出理由，话还没听完可以慢热一点，先接半句。开玩笑也可以只用刚说过的细节；想添一笔，就说成你的设想。对方的想法留给他自己讲。";
+            guidance += relationship.Level == 0 ? "刚认识，别预设你俩有私下的玩笑。" :
+                relationship.Level == 1 ? "已经熟悉，用双方听得懂的说法；他主动开玩笑才顺势接梗。" :
+                "已经默契，他先逗你时可以用一本正经的冷幽默接梗；要用你俩的老梗，得有当时的原话。";
+            guidance += RelationshipGuidance(owner,relationship,input,out relationshipSource);
             guidance += ConversationVoice.VaryRecentDelivery(recentVisible,input);
             int memory = RelevantChatMemory(input,notes,owner.Turns);
             if (memory >= 0)

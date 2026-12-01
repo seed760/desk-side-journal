@@ -56,7 +56,7 @@ namespace ZhihuPet
         }
         private static readonly Regex NameGiven = new Regex(@"^(?:(?:以后|今后)[，, ]*)?(?:你(?:以后|可以)?|请)?(?:叫我|喊我|称呼我)(?!(?:帮|去|来|做|写|拿|交|吃|喝|醒|起床|回|发|[今明后]天|[早中晚]上))(?<name>[\p{L}\p{N}·]{1,12}?)(?:就好|就行|吧|就可以)?[。！!～~]?$");
         private static readonly Regex ChessTalk = new Regex(@"三子棋|井字棋|棋[盘局子]|下棋|这盘|那盘|棋输了|输棋|赢棋|[左右][上下]角.{0,5}(?:漏|堵|落|连)");
-        private static readonly Regex NoTeasing = new Regex(@"(?:别|不要|不用|我不喜欢你|我不想让你).{0,4}(?:逗我|拿我开玩笑|开玩笑|笑话我|调侃我|打趣我)");
+        private static readonly Regex NoTeasing = new Regex(@"(?:别|不要|不用|我不喜欢你|我不想让你).{0,4}(?:逗我|拿我开玩笑|开玩笑|笑话我|调侃我|打趣我)|(?:我(?:现在|这会儿|今天|这次)?|^)(?:不想|不喜欢)(?:再|被|你再?|跟你|和你|让人|别人|被人){0,2}(?:开玩笑|被?打趣|被?调侃)");
         private static readonly Regex RelationshipPause = new Regex(@"难受|难过|委屈|好烦|有点烦|很烦|不开心|不高兴|别逗|别闹|说正事|认真点|严肃点");
         private static readonly Regex GiftOrCheckIn = new Regex(@"签到|打卡|刷(?:分|好感|亲密)|送(?:你|给你|了你|了个|份|个).{0,5}(?:礼物|礼品)|(?:金币|礼物).{0,6}(?:兑换|送给|购买)");
 
@@ -90,7 +90,7 @@ namespace ZhihuPet
             if (words.Length < 3 || words.Length > 300 || AttributedSpeech.IsMatch(words) || QuestionOrHypothesis.IsMatch(words) ||
                 PrivateDetails.IsMatch(words) || CorrectFeeling.IsMatch(words) || DropTopic.IsMatch(words) || GiftOrCheckIn.IsMatch(words) ||
                 NoTeasing.IsMatch(words) || DirectDistress.IsMatch(words) || RelationshipPause.IsMatch(words)) return;
-            var source = owner.Memories.FirstOrDefault(n => question.MemoryIds != null && question.MemoryIds.Contains(n.Id) &&
+            var source = owner.Memories == null ? null : owner.Memories.FirstOrDefault(n => question.MemoryIds != null && question.MemoryIds.Contains(n.Id) &&
                 n.Kind == MemoryKind.Shared && n.Binding == null && n.ReadAccess == null && n.Text == words.TrimEnd('。','！','!'));
             string kind = source!=null && NameGiven.IsMatch(words) ? "name" : source != null && SharedStatement.IsMatch(words) ? "shared" : null;
             if (kind != null) SaveMoment(owner,kind,words,question.SentAtUtc.Value,source == null ? null : source.Id);
@@ -167,18 +167,19 @@ namespace ZhihuPet
             return null;
         }
 
-        private static string RelationshipGuidance(StoredPersona owner,string input,out SharedMoment source)
+        private static bool HasTeasingBoundary(StoredPersona owner, string input)
+        {
+            bool chess = ChessTalk.IsMatch(input);
+            return owner.Memories != null && owner.Memories.Any(n => n.Binding==null && n.ReadAccess==null &&
+                IsInteractionPreference(n) && NoTeasing.IsMatch(n.Text) && (!ChessTalk.IsMatch(n.Text) || chess));
+        }
+
+        private static string RelationshipGuidance(StoredPersona owner, RelationshipJournal state, string input, out SharedMoment source)
         {
             source = null;
-            var related = RelatedMoment(owner,input);
-            if (related==null) return "";
-            var state = new RelationshipJournal(RelationshipPages(owner));
             if (state.Level == 0) return "";
-            // A remembered boundary takes precedence even if that star is not among
-            // the three notes selected for ordinary recall.
-            if (owner.Memories.Any(n => n.Binding==null && n.ReadAccess==null && IsInteractionPreference(n) &&
-                NoTeasing.IsMatch(n.Text) && (!ChessTalk.IsMatch(n.Text) || related.Kind=="chess"))) return "";
-            source = related;
+            source = RelatedMoment(owner,input);
+            if (source == null) return "";
             return state.Level == 1 ? "\n【相处手记 · 熟悉】这件事你们有过交集。可以少一点重新介绍，顺着他这次的话接。" :
                 "\n【相处手记 · 默契】对方自己提起了熟悉的事。若他主动打趣，可以轻轻接住。需要认真听就照他这次的意思。只用说过的称呼和玩笑。";
         }

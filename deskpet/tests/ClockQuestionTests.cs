@@ -21,6 +21,83 @@ internal static class ClockQuestionTests
         File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
     }
 
+    private static void PreviousRound(string dir)
+    {
+        var pet = new CompanionService("虚构的桌宠",dir);
+        string path = Path.Combine(dir,"companion.json");
+        DateTime last = new DateTime(2026,12,1,15,58,0,DateTimeKind.Utc);
+        DateTime now = last.AddMinutes(65);
+        string exact = "嗯 你现在能知道我们上次说话是什么时候吗";
+        Func<string,string> ask = q => pet.SendAsync(q,CancellationToken.None,now).GetAwaiter().GetResult();
+        Func<string,string> local = q => {
+            Check(pet.IsLocalFactQuestion(q,now),"Chat window would block without API key: "+q);
+            return ask(q);
+        };
+        Check(!pet.IsLocalFactQuestion("隔了多久"),"An elapsed-time follow-up has no subject in an empty notebook");
+        Check(local(exact).Contains("查不到"),"No earlier conversation; the current input is not the previous one");
+        pet.ClearHistory();
+        AddOldRound(dir,"晚点把书拿过来","我记着啦",last);
+        var state=CompanionService.ReadState(path);
+        var owner=state.Character(state.PersonaId);
+        owner.Turns[1].SentAtUtc=last.AddMinutes(3);
+        owner.Letters=new System.Collections.Generic.List<ChatLetter> { new ChatLetter { Receipt="quiet:"+Guid.NewGuid().ToString("N"),
+            Body="第一次见到会开花的石头。",MemoryId="fiction",AfterRound=owner.CompletedRounds, SentAtUtc=now.AddMinutes(-1) } };
+        long expectedRound=owner.CompletedRounds;
+        File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+        string answer=local(exact);
+        Check(answer.Contains("北京时间 2026年12月1日 23:58") && answer.Contains("2026年12月2日 00:01") &&
+            !answer.Contains("01:02") && !answer.Contains("石头"),"Direct screenshot question must use the journal, not the latest letter: "+answer);
+        var saved=pet.History.Last();
+        Check(saved.ExcludeFromContext && saved.ConversationTimeRound==expectedRound,"Read-only receipt anchors follow-ups without entering ordinary chat");
+        pet=new CompanionService("重开",dir);
+        foreach(string q in new[]{"那具体几点呢？","上次聊天是什么时候","我们上次是什么时候聊天的？","我们上次聊天距现在多久了", "距离上次聊天多久了？","咱俩多久没说话了？",
+            "你上次跟我聊天是什么时候","你还记得上一次和我聊天的时间吗","我们最后一次聊天是在什么时候","我上次找你是什么时候","我们上次说话到现在有多久了"}) {
+            string line=local(q);
+            Check(line.Contains("23:58") && (!q.Contains("多久") || line.Contains("1 小时 5 分钟")),q+" => "+line);
+        }
+        Check(local("我上一条消息是几点发的？").Contains("01:03"),"A literal last message includes the most recent time question");
+        now=now.AddDays(1);
+        pet=new CompanionService("隔天重开",dir);
+        Check(!PreviousChatTime.IsQuestion("具体几点呢",CompanionService.ReadState(path).Character(pet.ActivePersona.Id),now) &&
+            local("具体几点呢")=="现在是北京时间 01:03。", "Reopening the next day must not reuse yesterday's lookup for a bare clock question");
+        foreach(string q in new[]{"上次聊了什么？","你上次写给我的信是什么时候？","你上次发消息是什么时候？","我和小陈上次说话是什么时候？","你上次和小刘聊天是什么时候","小美上次找你是什么时候",
+            "他问：我们上次说话是什么时候？","翻译“我们上次说话是什么时候”","我们上次聊天是什么时候？再给我写首诗。",
+            "你知道我们上次是几点到站的吗","记得我们上次聊天的内容吗","我不知道我们上次聊天是什么时候"}) {
+            Check(!pet.IsLocalFactQuestion(q),"Ordinary request mistaken for a timestamp lookup: "+q);
+        }
+        string before=pet.ActivePersona.Id;
+        string other=pet.SavePersona(null,"另一本手记","这是另一个测试角色");
+        pet.SelectPersona(other);
+        Check(local(exact).Contains("查不到"),"Another persona has no access to this time");
+        pet.SelectPersona(before);
+        // A new dated conversation is a new reference. A hidden private round cannot supply timing.
+        AddOldRound(dir,"我来取书啦","给",now.AddMinutes(-4));
+        AddOldRound(dir,"虚构的私人话题","答复",now.AddMinutes(-1));
+        state=CompanionService.ReadState(path); owner=state.Character(before);
+        owner.Turns.Last().ReadingScope="other-account";
+        File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+        Check(local(exact).Contains("00:59"),"Ignore hidden history just like the visible journal");
+        AddOldRound(dir,"一段测试用的旧交谈","一次有据可查的答复",now.AddMinutes(-2));
+        state=CompanionService.ReadState(path); owner=state.Character(before);
+        owner.Turns.Last().ExcludeFromContext=true;
+        owner.Turns.Last().RelationshipKey="forgotten-moment";
+        File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+        string visibleTime=local("我们上次聊天是什么时候");
+        Check(visibleTime.Contains("01:01") && !visibleTime.Contains("旧交谈") && !visibleTime.Contains("答复"),
+            "A forgotten relationship remains visible in the journal; disclose only the timestamp, not its retired words");
+        now=now.AddMinutes(5);
+        Check(local("具体几点呢")=="现在是北京时间 01:08。","Five minutes begins a new group for a bare question");
+        AddOldRound(dir,"这是一轮没有时间戳的旧记录","收到了",now);
+        state=CompanionService.ReadState(path); owner=state.Character(before);
+        owner.Turns[owner.Turns.Count-2].SentAtUtc=null; owner.Turns.Last().SentAtUtc=null;
+        File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+        Check(local(exact).Contains("没留下") && local("那是几点？").Contains("没留下"),"Do not substitute an older stamped round for undated history");
+        AddOldRound(dir,"下面是我领导发过来的原话","你发过来。",now);
+        Check(!pet.IsLocalFactQuestion(exact),"A forwarded question is not this user's query");
+        pet.ClearHistory();
+        Check(local(exact).Contains("查不到"),"A cleared transcript cannot be recovered from previous answers or letters");
+    }
+
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(),"ZhihuDeskPet-clock-"+Guid.NewGuid().ToString("N"));
@@ -77,7 +154,8 @@ internal static class ClockQuestionTests
             Check(!pet.IsLocalFactQuestion(screenshot),"Pasted text announced in the preceding turn is another person's question");
             Check(pet.History.Any(t => t.Content.Contains("北京时间 14:13") && t.Role=="assistant" && t.ExcludeFromContext),
                 "Local answer retained in journal and excluded from replay");
-            Console.WriteLine("Local clock passed: screenshot messages with changed settings and accuracy requests, stale history, no-key chat, mixed questions, quote boundaries, Beijing 14:13 and midnight.");
+            PreviousRound(Path.Combine(dir,"previous-round"));
+            Console.WriteLine("Local clock passed: current and previous Beijing times, screenshot wording, no-key chat, follow-ups, midnight, letters, privacy, restart and legacy history.");
         } catch (Exception ex) {
             Console.Error.WriteLine(ex.GetBaseException().Message); Environment.ExitCode=1;
         } finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }

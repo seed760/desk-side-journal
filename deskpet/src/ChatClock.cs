@@ -122,11 +122,15 @@ namespace ZhihuPet
     public sealed partial class CompanionService
     {
         internal bool IsLocalFactQuestion(string text)
+        { return IsLocalFactQuestion(text,DateTime.UtcNow); }
+
+        internal bool IsLocalFactQuestion(string text, DateTime nowUtc)
         {
             return Access(s => {
                 var owner = s.Character(s.PersonaId);
                 if (FollowsQuoteAnnouncement(owner,text,Zhihu.ReadingScope)) return false;
-                var facts = LocalChatFacts.Parse(text,owner.Turns,DateTime.UtcNow);
+                if (PreviousChatTime.IsQuestion(text,owner,nowUtc)) return true;
+                var facts = LocalChatFacts.Parse(text,owner.Turns,nowUtc);
                 return facts != null && facts.AvailableWithoutModel(DataDirectory);
             });
         }

@@ -101,7 +101,7 @@ namespace ZhihuPet
             },true);
         }
 
-        private string AddExperience(StoredPersona owner, string input, string scope, ZhihuPost discussion,
+        private string AddExperience(StoredPersona owner, string input, string scope, ZhihuPost discussion, DateTime sentAtUtc,
             HashSet<string> permissions, out bool scoped)
         {
             scoped = false;
@@ -124,7 +124,7 @@ namespace ZhihuPet
             if (discussion == null && ReadingQuestion.Latest(input))
                 return "\n这个时间范围没有可引用的个人阅读记录。要是被问到就如实说，不编帖子或心得。";
             if (discussion == null) {
-                string experience = DesktopExperienceContext(owner,input,DateTime.UtcNow);
+                string experience = DesktopExperienceContext(owner,input,sentAtUtc);
                 if (experience != null) return "\n" + experience;
             }
             return "";
@@ -165,7 +165,7 @@ namespace ZhihuPet
 
         // One optional machine-readable line rides on the normal chat response. The question,
         // display text and source of the feeling are kept separate in the local transaction.
-        private const string ReactionGuidance = "\n【此刻的反应】先听对方这一句想跟你做什么，按你的人设回这句话。你自己的心情合适时自然带出来。" +
+        private const string ReactionGuidance = "\n【此刻的反应】读完这句，你原先的心情可能变了。按这句话带来的反应、你们的熟悉程度和刚才的话头来决定怎么接；动心也可以说得很平常。" +
             "回执单独给程序看。对方只在分享时不诊断成因、不布置补救步骤。" + EverydayReaction;
         internal const string InTurnFeeling = ReactionGuidance +
             "\n【程序回执，不显示在气泡】上面的人设管你说出口的正文。正文写完后，最后一行必须另给程序一种回执：" +

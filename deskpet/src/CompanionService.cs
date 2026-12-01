@@ -46,6 +46,7 @@ namespace ZhihuPet
         public string ProfileRequestKey { get; set; }
         public string[] ProfilePermissions { get; set; }
         public string[] AgendaItemIds { get; set; }
+        public long? ConversationTimeRound { get; set; }
         public string ProfileWebOwner { get; set; }
         public string LearningId { get; set; }
         public string MoodReview { get; set; }
@@ -376,18 +377,23 @@ namespace ZhihuPet
                         return receipt;
                     }, true, cleanPictures: true);
                 }
-                var facts = !forwarded && image == null && discussion == null
-                    ? LocalChatFacts.Parse(userText,persona.Turns,question.SentAtUtc.Value) : null;
+                bool plainChat = !forwarded && image == null && discussion == null;
+                bool timeInHistory = plainChat && PreviousChatTime.IsQuestion(userText,persona,question.SentAtUtc.Value);
+                var facts = plainChat && !timeInHistory ? LocalChatFacts.Parse(userText,persona.Turns,question.SentAtUtc.Value) : null;
                 var localReply = facts == null ? null : facts.Answer(DataDirectory,question.SentAtUtc.Value);
-                if (localReply != null)
+                if (timeInHistory || localReply != null)
                 {
                     return Access(s => {
                         cancellation.ThrowIfCancellationRequested();
                         if (s.ConversationRevision != atStart.ConversationRevision)
                             throw new OperationCanceledException("会话已变更，请再试一次。");
+                        var owner = s.Character(persona.Id);
+                        if (timeInHistory)
+                            localReply = PreviousChatTime.Answer(userText,owner,question.SentAtUtc.Value,
+                                a => CanUseProfileEntry(a,Zhihu.ReadingScope) && !HiddenReadingEvidence(owner,a));
                         question.ExcludeFromContext = true; question.LearningReviewed = true;
                         localReply.Role = "assistant"; localReply.ExcludeFromContext = true;
-                        AppendTurns(s.Character(persona.Id), question, localReply);
+                        AppendTurns(owner, question, localReply);
                         s.ConversationRevision++;
                         return localReply;
                     }, true);
@@ -413,7 +419,7 @@ namespace ZhihuPet
                     bool readingScoped = false, usesScopedHistory;
                     var requestedProfilePermissions = new HashSet<string>(StringComparer.Ordinal);
                     bool repairingOrigins = Zhihu.UnresolvedReadingOrigins;
-                    string experience = image == null && !forwarded ? AddExperience(persona,userText,scope,discussion,requestedProfilePermissions,out readingScoped) : "";
+                    string experience = image == null && !forwarded ? AddExperience(persona,userText,scope,discussion,question.SentAtUtc.Value,requestedProfilePermissions,out readingScoped) : "";
                     if (repairingOrigins && !Zhihu.UnresolvedReadingOrigins) persona = Access(s => s.Character(atStart.PersonaId));
                     recalled = RecallMemories(persona, userText, scope, DateTime.UtcNow, Zhihu);
                     if (discussion != null || ReadingQuestion.Latest(userText) || ReadingQuestion.Offline(userText))
@@ -423,7 +429,7 @@ namespace ZhihuPet
                     var timeline = new ChatTemporalContext(question.SentAtUtc.Value);
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory,
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
-                        moment => relationshipSource=moment, timeline);
+                        moment => relationshipSource=moment, timeline, question.SentAtUtc.Value);
                     context[0]["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
                     bool personalChat = !forwarded && image == null && discussion == null;
                     string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
@@ -597,7 +603,7 @@ namespace ZhihuPet
         internal List<Dictionary<string, string>> Context(StoredPersona persona, string input, bool zhihuConnected,
             string scope, List<MemoryNode> recalled, out bool usesScopedHistory, bool sharedPost = false, int[] previousVisibleLengths = null,
             ISet<string> requestedProfilePermissions = null, bool imageAttached = false, bool? forwardedQuote = null,
-            Action<SharedMoment> usingRelationship = null, ChatTemporalContext timeline = null)
+            Action<SharedMoment> usingRelationship = null, ChatTemporalContext timeline = null, DateTime? sentAtUtc = null)
         {
             usesScopedHistory = false;
             var messages = new List<Dictionary<string, string>>();
@@ -667,9 +673,8 @@ namespace ZhihuPet
             SharedMoment relationshipSource = null;
             if (forwarded) messages[0]["content"] += ConversationVoice.ForwardedQuoteHint;
             else {
-                messages[0]["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached, DateTime.UtcNow, recentVisible);
-                if (!sharedPost && !imageAttached)
-                    messages[0]["content"] += RelationshipGuidance(persona,input,out relationshipSource);
+                messages[0]["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached,
+                    sentAtUtc ?? DateTime.UtcNow, recentVisible, out relationshipSource);
                 messages[0]["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost, lastOwnMessage);
             }
             foreach (var pair in pairs)

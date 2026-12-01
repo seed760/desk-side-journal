@@ -96,10 +96,12 @@ namespace ZhihuPet
                 Check(request.Count == 4 && request[1]["role"] == "user" && request[1]["content"] == scene[0] &&
                     request[2]["role"] == "assistant" && request[2]["content"] == scene[1] && request[3]["content"] == input,
                     "The ordinary request carries enough attributed context to distinguish banter, criticism and a forwarded quote.");
-                if (guidance == null) guidance = request[0]["content"];
+                string system = request[0]["content"];
+                if (guidance == null) guidance = system;
                 bool forwarded = scene == scenes[2];
-                Check(request[0]["content"] == guidance + (forwarded ? ConversationVoice.ForwardedQuoteHint : "") &&
-                    !request[0]["content"].Contains(scene[0]) && !request[0]["content"].Contains(scene[1]),
+                Check(system.Contains(ConversationVoice.ForwardedQuoteHint) == forwarded &&
+                    system.Contains("【这轮怎样接话】") != forwarded &&
+                    !system.Contains(scene[0]) && !system.Contains(scene[1]),
                     "History changes the conversation the model sees, without smuggling dialogue into instructions.");
             }
             Check(guidance.Contains("谁对谁说") && guidance.Contains("至多带一种") && guidance.Contains("别给他定心情"),
