@@ -20,6 +20,7 @@ namespace ZhihuPet
     internal sealed class DesktopOccasion
     {
         internal string Kind, Key, Fact, Memory, Binding, Cue;
+        internal Dictionary<string,string> AgendaRow;
         internal ZhihuPost Post;
         internal ReadingAccess Access;
         internal int AccountRevision;
@@ -86,7 +87,7 @@ namespace ZhihuPet
                             var wall = BeijingTime.At(due);
                             string day = wall.Date == BeijingTime.At(stamp).Date ? "今天" : "明天";
                             occasions.Add(new DesktopOccasion("agenda",item.Id,"手记上的「"+title+"」排在"+day+" "+wall.ToString("HH:mm",CultureInfo.InvariantCulture)+"。",
-                                "一起看过手记里的一项安排。"){ Cue="手记里接下来的一项安排" });
+                                "一起看过手记里的一项安排。"){ Cue="手记里接下来的一项安排", AgendaRow=AgendaChat.ModelRow(item) });
                             if (occasions.Count == 6) break;
                         }
                     }
@@ -161,6 +162,8 @@ namespace ZhihuPet
                 return false;
             var current = previous.Kind == "profile" ? Zhihu.RecentProfileOccasions(now) : DesktopOccasion.FromDesk(this,now);
             return current.Any(o => o.Key == previous.Key && o.Fact == previous.Fact &&
+                (previous.AgendaRow == null || o.AgendaRow != null && previous.AgendaRow.Count == o.AgendaRow.Count &&
+                    previous.AgendaRow.All(p => o.AgendaRow.ContainsKey(p.Key) && o.AgendaRow[p.Key] == p.Value)) &&
                 (previous.Access == null || o.Access != null && previous.Access.Sources.SequenceEqual(o.Access.Sources) && o.Access.WebOwner == previous.Access.WebOwner));
         }
     }

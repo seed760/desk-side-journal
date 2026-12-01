@@ -54,7 +54,8 @@ namespace ZhihuPet
                 var notice = File.ReadAllText(Path.Combine(path,"agenda.json"));
                 var draft=s.Offer();
                 Check(draft!=null && draft.Text.Contains("午睡") && draft.Text.Contains("今天 15:00") &&
-                    !s.Input.Contains("午睡") && !s.Input.Contains("15:00") && !s.Input.Contains("北楼") && !s.Input.Contains("乙组"),"Only the local renderer receives agenda facts");
+                    s.Input.Contains("午睡") && s.Input.Contains("15:00") && s.Input.Contains("北楼五层") && s.Input.Contains("乙组保密备注"),
+                    "The enabled agenda occasion gives the letter model the selected live task");
                 Check(File.ReadAllText(Path.Combine(path,"agenda.json"))==notice,"Letters never acknowledge or change deadline reminders");
                 agenda.Reschedule(first.Id,now.AddHours(1),now);
                 Check(!s.Reader.MarkShown(draft) && s.Pet.Transcript.Count==0,"Rescheduled task invalidates pending letter");

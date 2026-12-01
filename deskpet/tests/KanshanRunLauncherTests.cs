@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -6,6 +7,7 @@ using System.Reflection;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
 using Forms = System.Windows.Forms;
@@ -56,13 +58,38 @@ namespace ZhihuPet
             Check(ready(), reason);
         }
 
+        private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
+        {
+            for (int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++) {
+                var child=VisualTreeHelper.GetChild(root,i);
+                if (child is T) yield return (T)child;
+                foreach (var item in Find<T>(child)) yield return item;
+            }
+        }
+
+        private static void BuyCandy(DeskPanel panel, CompanionService service)
+        {
+            var who=service.ActivePersona.Id;
+            int score=service.RelationshipFor(who).Score;
+            int joy=service.AffectFor(who,DateTime.UtcNow).Joy;
+            panel.Navigate("game"); panel.Show(); panel.UpdateLayout();
+            var candy=Find<Button>(panel).Single(b=>Equals(b.Content,"送奶糖 · 3"));
+            Check(candy.IsEnabled && Find<TextBlock>(panel).Any(t=>t.Text=="Token 币  3"),"Runner earnings can be spent in the notebook game page");
+            candy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            panel.UpdateLayout();
+            Check(service.CoinPurse.Balance==0 && service.AffectFor(who,DateTime.UtcNow).Joy>joy &&
+                service.RelationshipFor(who).Score==score,"Buying candy with real runner coins lifts mood and preserves intimacy");
+            Check(Find<TextBlock>(panel).Any(t=>t.Text=="已送出奶糖。") && Find<TextBlock>(panel).Any(t=>t.Text=="Token 币  0") &&
+                !Find<Button>(panel).Single(b=>Equals(b.Content,"送奶糖 · 3")).IsEnabled,"The purchase updates the visible balance, feedback and affordability");
+        }
+
         private static void CheckTray(Application app, string root)
         {
             string data = Path.Combine(root, "data");
             var service = new CompanionService("test", data);
             var panel = new DeskPanel(service);
             var pet = new PetWindow(panel, data) { Opacity = 0, ShowActivated = false };
-            var install = Path.Combine(root, "installed");
+            var install = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"runner-fixture");
             try
             {
                 pet.Show();
@@ -70,34 +97,44 @@ namespace ZhihuPet
                     BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pet);
                 var items = tray.ContextMenuStrip.Items;
                 int before = items.Count;
-                pet.AddKanshanRun(install);
+                pet.AddKanshanRun(Path.Combine(root,"empty-install"));
                 Check(items.Count == before, "No entry for an absent game.");
-                MakeGame(install);
                 pet.AddKanshanRun(install);
                 var launch = items.OfType<Forms.ToolStripMenuItem>().Last(i => i.Text == "看山快跑");
                 launch.PerformClick();
                 var game = app.Windows.OfType<KanshanRunWindow>().Single();
                 var view = ((Grid)game.Content).Children.OfType<WebView2>().Single();
-                Wait(() => view.CoreWebView2 != null && view.CoreWebView2.DocumentTitle == "Kanshan offline",
-                    "The real game window loads a relative offline script.");
-                var probe = view.ExecuteScriptAsync("window.keepRound = 21");
-                Wait(() => probe.IsCompleted, "The running game accepts input.");
-                Check(probe.GetAwaiter().GetResult() == "21", "An active round is established.");
+                Wait(() => view.CoreWebView2 != null && view.CoreWebView2.DocumentTitle == "看山快跑",
+                    "The runner opens its production offline page and relative assets.");
+                // The first three coins are on the ground before the first rock. Drive the real
+                // start button, then let engine.js and runner.js produce the result without input.
+                var start = view.ExecuteScriptAsync(@"let startProbe=setInterval(()=>{
+                    const action=document.getElementById('action');
+                    if(action && !action.disabled && action.textContent.includes('开始奔跑')){
+                        clearInterval(startProbe); document.getElementById('sound').click(); action.click();
+                    }
+                },40);");
+                Wait(() => start.IsCompleted && service.CoinPurse.Balance == 3, "Starting a real run, collecting three coins and hitting a rock pays the purse.");
+                var result = view.ExecuteScriptAsync("document.getElementById('result').textContent.includes('捡到 3 枚 Token') && document.getElementById('message').textContent==='撞到啦！'");
+                Wait(() => result.IsCompleted, "The visible result is available");
+                Check(result.GetAwaiter().GetResult()=="true","The game and the purse report the same three coins");
                 game.WindowState = WindowState.Minimized;
                 launch.PerformClick();
-                var current = view.ExecuteScriptAsync("window.keepRound");
+                var current = view.ExecuteScriptAsync("document.getElementById('action').textContent.includes('再跑一次')");
                 Wait(() => current.IsCompleted, "Read the resumed round.");
                 Check(app.Windows.OfType<KanshanRunWindow>().Single() == game &&
-                    game.WindowState == WindowState.Normal && current.GetAwaiter().GetResult() == "21",
+                    game.WindowState == WindowState.Normal && current.GetAwaiter().GetResult() == "true",
                     "Repeated tray clicks restore the same round.");
+                Check(service.CoinPurse.Balance == 3, "Reopening an active window never pays again.");
                 game.Close();
                 launch.PerformClick();
                 var fresh = app.Windows.OfType<KanshanRunWindow>().Single();
                 Check(fresh != game && fresh.Owner == pet, "Closing and reopening creates a fresh owned window.");
                 var freshView = ((Grid)fresh.Content).Children.OfType<WebView2>().Single();
-                Wait(() => freshView.CoreWebView2 != null && freshView.CoreWebView2.DocumentTitle == "Kanshan offline",
+                Wait(() => freshView.CoreWebView2 != null && freshView.CoreWebView2.DocumentTitle == "看山快跑",
                     "The renderer starts again after closing an earlier instance.");
                 fresh.Close();
+                BuyCandy(panel,service);
             }
             finally { pet.Cleanup(); panel.ShutdownPanel(); app.Shutdown(); }
         }
@@ -110,7 +147,7 @@ namespace ZhihuPet
             {
                 CheckPaths(root);
                 CheckTray(new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }, root);
-                Console.WriteLine("Kanshan runner discovery, tray, WebView and window lifetime passed.");
+                Console.WriteLine("Kanshan runner discovery, tray launch, three real pickups, collision payout, window lifetime and notebook candy purchase passed.");
                 return 0;
             }
             catch (Exception ex)

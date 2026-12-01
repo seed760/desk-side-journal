@@ -34,7 +34,7 @@ namespace ZhihuPet
         internal static bool IsQuestion(string input, StoredPersona owner, DateTime nowUtc)
         {
             string text = Wording(input);
-            return Direct.IsMatch(text) || (Followup.IsMatch(text) && RecentQueryRound(owner,nowUtc).HasValue);
+            return QuotedMessageTime.Parse(input)!=null || Direct.IsMatch(text) || (Followup.IsMatch(text) && RecentQueryRound(owner,nowUtc).HasValue);
         }
 
         // The chat timeline starts a new group after five minutes or a Beijing date
@@ -51,8 +51,11 @@ namespace ZhihuPet
                 turns[turns.Count-1].ConversationTimeRound : null;
         }
 
-        internal static ChatEntry Answer(string input, StoredPersona owner, DateTime nowUtc, Func<ChatEntry,bool> visible)
+        internal static ChatEntry Answer(string input, StoredPersona owner, DateTime nowUtc, Func<ChatEntry,bool> visible,
+            Func<ChatLetter,bool> visibleLetter = null)
         {
+            var quoted = QuotedMessageTime.Parse(input);
+            if (quoted!=null) return quoted.Find(owner,nowUtc,visible,visibleLetter);
             string text = Wording(input);
             var turns = owner.Turns;
             long end = Math.Max(owner.CompletedRounds, turns.Count / 2);

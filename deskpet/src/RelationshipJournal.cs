@@ -35,14 +35,17 @@ namespace ZhihuPet
     {
         internal readonly List<SharedMoment> Pages;
         internal readonly int Level;
+        internal readonly int Score;
+        internal readonly List<BondChange> Changes;
         internal string Stage { get { return Level == 2 ? "默契" : Level == 1 ? "熟悉" : "初识"; } }
         internal int Days { get; private set; }
-        internal RelationshipJournal(List<SharedMoment> moments)
+        internal RelationshipJournal(StoredPersona owner, List<SharedMoment> moments)
         {
             Pages = moments.OrderByDescending(m => m.AtUtc).ToList();
             Days = Pages.Select(m => BeijingTime.FromUtc(m.AtUtc).Date).Distinct().Count();
-            Level = Pages.Count >= 6 && Days >= 4 && Pages.Select(m => m.Kind).Distinct().Count() >= 2 ? 2 :
-                Pages.Count >= 2 && Days >= 2 ? 1 : 0;
+            Score = DialogueBond.Score(owner);
+            Changes = (owner.BondChanges ?? new List<BondChange>()).AsEnumerable().Reverse().ToList();
+            Level = Score >= 700 ? 2 : Score >= 400 ? 1 : 0;
         }
     }
 
@@ -125,7 +128,7 @@ namespace ZhihuPet
         }
 
         internal RelationshipJournal RelationshipFor(string persona)
-        { return Access(s => new RelationshipJournal(RelationshipPages(s.Character(persona)))); }
+        { return Access(s => { var owner = s.Character(persona); return new RelationshipJournal(owner,RelationshipPages(owner)); }); }
 
         internal void ClearRelationship(string persona)
         {
@@ -133,6 +136,7 @@ namespace ZhihuPet
                 var owner=s.Character(persona);
                 foreach (var turn in owner.Turns.Where(t => t.RelationshipKey!=null)) turn.ExcludeFromContext=true;
                 owner.SharedMoments = new List<SharedMoment>();
+                DialogueBond.Reset(owner);
                 s.ConversationRevision++;
                 return true;
             },true);

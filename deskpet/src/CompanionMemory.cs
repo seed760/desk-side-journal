@@ -273,6 +273,12 @@ namespace ZhihuPet
                     (node.Evidence != null && node.Evidence.Any(q => turn.Content.IndexOf(q, StringComparison.Ordinal) >= 0)) ||
                     (node.Topic != null && turn.Role == "user" && turn.Content.IndexOf(node.Topic, StringComparison.OrdinalIgnoreCase) >= 0))
                     turn.ExcludeFromContext = true;
+            if (owner.BondChanges != null) {
+                var retired = new HashSet<string>(owner.Turns.Where(t => t.Role=="user" && t.ExcludeFromContext)
+                    .Select(t => t.LearningId));
+                owner.BondChanges.RemoveAll(c => retired.Contains(c.TurnId) || c.Quote == node.Text ||
+                    (node.Evidence != null && node.Evidence.Any(q => q != null && q.Contains(c.Quote))));
+            }
         }
 
         private static MemoryNode SaveUserNote(StoredPersona owner, MemoryKind kind, string text, bool pinned)

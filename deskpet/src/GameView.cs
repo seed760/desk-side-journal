@@ -20,6 +20,8 @@ namespace ZhihuPet
         internal event Action<PetAction> GameReaction;
         private bool thinking, challenge;
         private string gamePersona;
+        private Guid chessRound;
+        private string giftFeedback;
         private int gameEpoch;
         private static int[] WinningLine(int[] cells)
         { return lines.FirstOrDefault(l => cells[l[0]] != 0 && cells[l[0]] == cells[l[1]] && cells[l[0]] == cells[l[2]]); }
@@ -59,7 +61,7 @@ namespace ZhihuPet
         }
         private void ResetGame()
         {
-            gameEpoch++; thinking = false; gamePersona = null; Array.Clear(board, 0, board.Length);
+            gameEpoch++; thinking = false; gamePersona = null; chessRound = Guid.Empty; Array.Clear(board, 0, board.Length);
             if (currentPage == "game") RefreshStage();
         }
         private void PlaySquare(int i)
@@ -67,6 +69,7 @@ namespace ZhihuPet
             string persona = service.ActivePersona.Id;
             if (gamePersona != null && gamePersona != persona) ResetGame();
             if (thinking || board[i] != 0 || WinningLine(board) != null) return;
+            if (chessRound == Guid.Empty) chessRound = service.StartCoinRound(CoinGame.Chess);
             gamePersona = persona;
             board[i] = 1;
             bool won = WinningLine(board) != null;
@@ -74,7 +77,7 @@ namespace ZhihuPet
             if (react != null && (won || !board.Contains(-1)))
                 react(won ? PetAction.Sad : PetAction.Chess);
             if (won || !board.Contains(0)) {
-                service.RecordChessResult(persona, board, i, WinningLine(board), DateTime.UtcNow);
+                service.RecordChessResult(persona, board, i, WinningLine(board), DateTime.UtcNow, chessRound);
                 RefreshStage(); return;
             }
             thinking = true; RefreshStage();
@@ -87,14 +90,14 @@ namespace ZhihuPet
                 int last = NextMove();
                 board[last] = -1; thinking = false;
                 var line = WinningLine(board);
-                if (line != null || !board.Contains(0)) service.RecordChessResult(persona, board, last, line, DateTime.UtcNow);
+                if (line != null || !board.Contains(0)) service.RecordChessResult(persona, board, last, line, DateTime.UtcNow, chessRound);
                 if (currentPage == "game") RefreshStage();
             }; delay.Start();
         }
         private UIElement GameView()
         {
             var layout = new Grid();
-            layout.RowDefinitions.Add(Paper.Row()); layout.RowDefinitions.Add(Paper.Row(true));
+            layout.RowDefinitions.Add(Paper.Row()); layout.RowDefinitions.Add(Paper.Row(true)); layout.RowDefinitions.Add(Paper.Row());
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
             var reset = Paper.Button("重新开局", ResetGame); DockPanel.SetDock(reset, Dock.Right); head.Children.Add(reset);
             head.Children.Add(Paper.Text("三子棋", 26, Paper.Ink, true)); Paper.Put(layout, head);
@@ -140,7 +143,41 @@ namespace ZhihuPet
             choice.SelectionChanged += delegate { challenge = choice.SelectedIndex == 1; };
             System.Windows.Automation.AutomationProperties.SetName(choice, "对手棋力");
             difficulty.Children.Add(choice); Paper.Put(area, difficulty, 2);
-            Paper.Put(layout, Paper.Card(area, new Thickness(14, 11, 14, 10), NotebookInserts.Ruled, Paper.Line, 5), 1); return layout;
+            Paper.Put(layout, Paper.Card(area, new Thickness(14, 11, 14, 10), NotebookInserts.Ruled, Paper.Line, 5), 1);
+            Paper.Put(layout, GiftShelf(), 2);
+            return layout;
+        }
+
+        private UIElement GiftShelf()
+        {
+            var wallet = service.CoinPurse;
+            string persona = service.ActivePersona.Id;
+            var shelf = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            var row = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            var balance = Paper.Text("Token 币  " + wallet.Balance, 16, Paper.Blue, true);
+            balance.VerticalAlignment = VerticalAlignment.Center;
+            balance.Margin = new Thickness(0, 0, 12, 0);
+            row.Children.Add(balance);
+            foreach (var gift in DeskGift.Shelf) {
+                var give = Paper.Button("送" + gift.Name + " · " + gift.Price, delegate {
+                    giftFeedback = service.GiveGameGift(persona, gift, wallet.Revision) ?? ("已送出" + gift.Name + "。");
+                    RefreshStage();
+                });
+                give.ToolTip = gift.Effect == GiftAffect.Cheer ? "添一点好心情" :
+                    gift.Effect == GiftAffect.Novelty ? "添点新鲜感，解解闷" : "松口气，提一点精神";
+                give.Margin = new Thickness(2);
+                give.IsEnabled = wallet.Balance >= gift.Price;
+                row.Children.Add(give);
+            }
+            shelf.Children.Add(row);
+            shelf.Children.Add(Paper.Text(giftFeedback ?? "下完一局棋或在看山快跑中捡币，就能送她一份小礼物。", 12, Paper.Soft));
+            return shelf;
+        }
+
+        internal Guid StartRunnerRound() { return service.StartCoinRound(CoinGame.Runner); }
+        internal void FinishRunnerRound(Guid round, int coins)
+        {
+            if (service.FinishRunner(round, coins) && currentPage == "game") RefreshStage();
         }
     }
 }

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -37,12 +36,13 @@ namespace ZhihuPet
         private static readonly Regex OldReading = new Regex(@"^(?:(?:你|我)说(?:刚才|刚刚|之前)|(?:刚才|刚刚|之前)(?:你|我)?(?:还)?(?:说)?)" +
             @"(?:是|才|都|已经)*(?:凌晨|早上|上午|中午|下午|傍晚|晚上)?(?:[一二两三四五六七八九十零〇\d]{1,3}点(?:半|[一二三四五六七八九十零〇\d]{1,3}分?)?|\d{1,2}[:：]\d{2})(?:钟|左右|了)?[，,。；;]");
         private static readonly Regex Address = new Regex(@"^(?:知知|知乎娘)[，,！!：:]+|[，,？?](?:知知|知乎娘)[?？!！。～~]*$");
+        private static readonly Regex OnlyClockAfterCorrection = new Regex(@"^(?:我)?(?:不是想让你|不是要你|没有让你|不想让你|不用|不要|别)(?:再|去|帮我|你)*(?:查|看|读|列)(?:一下|一眼|看|出)?(?:我(?:的)?|手记里的)?(?:待办(?:清单|内容|事项)?|日程)(?:了|啦|啊)?[，,。；;]+");
         private static readonly CultureInfo Chinese = CultureInfo.GetCultureInfo("zh-CN");
 
         internal static string Answer(string input, DateTime stamp)
         {
             if (String.IsNullOrWhiteSpace(input) || input.Length > 160) return null;
-            string text = Address.Replace(input.Trim(), "").Trim();
+            string text = OnlyClockAfterCorrection.Replace(Address.Replace(input.Trim(), "").Trim(), "");
             text = Afterword.Replace(Framing.Replace(text,""),"");
             var match = MatchClock(text);
             if (!match.Success) {
@@ -70,55 +70,6 @@ namespace ZhihuPet
         }
     }
 
-    internal sealed class LocalChatFacts
-    {
-        private readonly string clock;
-        private readonly AgendaChat agenda;
-        private static readonly Regex Separator = new Regex(@"[，,？?。；;！!\n]+|(?:顺便|顺带|再帮我|再查一下|并且|同时|另外|还有)");
-        private static readonly Regex LeadingJoin = new Regex(@"^(?:顺便|顺带|再帮我|并且|同时|另外|还有|也帮我)");
-        private static readonly Regex AnotherClause = new Regex(@"[，,？?。；;！!\n]\s*\S|顺便|顺带|并且|另外");
-        private static readonly Regex DeclinesAgenda = new Regex(@"^(?:我)?(?:不是想让你|没(?:有)?让你|不想让你|不用|不要|别)(?:再|去|帮我|你)*(?:查|看|读|列)(?:一下|一眼|看|出)?(?:我(?:的)?|手记里的)?(?:待办(?:清单|内容|事项)?|日程)(?:了|啦|啊)?$");
-
-        private LocalChatFacts(string clock, AgendaChat agenda)
-        { this.clock = clock; this.agenda = agenda; }
-
-        internal static LocalChatFacts Parse(string text, List<ChatEntry> history, DateTime stamp)
-        {
-            if (String.IsNullOrWhiteSpace(text) || text.Length > 220) return null;
-            string clock = ChatClock.Answer(text, stamp);
-            if (clock != null) return new LocalChatFacts(clock, null);
-
-            // An explicit request for both facts can be answered locally in one turn.
-            // A second, unrelated request must still reach normal chat in full.
-            foreach (Match join in Separator.Matches(text)) {
-                string left = text.Substring(0,join.Index).Trim();
-                string right = LeadingJoin.Replace(text.Substring(join.Index+join.Length).Trim(),"").Trim();
-                if (left.Length==0 || right.Length==0) continue;
-                string other = right;
-                clock = ChatClock.Answer(left,stamp);
-                if (clock == null) { clock = ChatClock.Answer(right,stamp); other = left; }
-                if (clock == null) continue;
-                if (DeclinesAgenda.IsMatch(other)) return new LocalChatFacts(clock,null);
-                if (AnotherClause.IsMatch(other.TrimEnd('？','?','。','！','!'))) return null;
-                var second = AgendaChat.Parse(other,history);
-                return second == null ? null : new LocalChatFacts(clock,second);
-            }
-            var query = AgendaChat.Parse(text,history);
-            return query == null ? null : new LocalChatFacts(null,query);
-        }
-
-        internal bool AvailableWithoutModel(string directory)
-        { return agenda == null || agenda.AvailableWithoutModel(directory); }
-
-        internal ChatEntry Answer(string directory, DateTime stamp)
-        {
-            if (agenda == null) return new ChatEntry { Content = clock };
-            var reply = agenda.Answer(directory,stamp);
-            if (reply != null && clock != null) reply.Content = clock + "\n" + reply.Content;
-            return reply;
-        }
-    }
-
     public sealed partial class CompanionService
     {
         internal bool IsLocalFactQuestion(string text)
@@ -130,8 +81,7 @@ namespace ZhihuPet
                 var owner = s.Character(s.PersonaId);
                 if (FollowsQuoteAnnouncement(owner,text,Zhihu.ReadingScope)) return false;
                 if (PreviousChatTime.IsQuestion(text,owner,nowUtc)) return true;
-                var facts = LocalChatFacts.Parse(text,owner.Turns,nowUtc);
-                return facts != null && facts.AvailableWithoutModel(DataDirectory);
+                return ChatClock.Answer(text,nowUtc) != null;
             });
         }
     }

@@ -55,6 +55,51 @@ internal static class RelationshipTests
     private static void Play(CompanionService service,string who,DateTime when,int last)
     { service.RecordChessResult(who,new[]{1,1,1,0,-1,0,0,-1,0},last,new[]{0,1,2},when); }
 
+    private static void BondJudgements()
+    {
+        var now=DateTime.UtcNow;
+        var serializer=new JavaScriptSerializer();
+        var owner=new StoredPersona();
+        int id=0;
+        Func<string,string,string,BondChange> assess=(words,direction,quote)=>{
+            var question=new ChatEntry {Role="user",Content=words,SentAtUtc=now,LearningId="talk-"+(++id)};
+            string reply=serializer.Serialize(new {reply="我听到了。",feeling=(object)null,rapport=new {direction,quote}});
+            var receipt=CompanionService.TakeStructuredFeeling(ref reply,question);
+            Check(receipt.Feeling==null && reply=="我听到了。","The relationship judgement is independent of mood and absent from the bubbles");
+            return receipt.Bond;
+        };
+        const string walk="今天路上看到一只小蜗牛，第一个就想讲给你听";
+        const string insult="我就想拿你出气，你就是个废物";
+        var ordinary=assess(walk,"closer",walk);
+        DialogueBond.Record(owner,ordinary,25);
+        Check(DialogueBond.Score(owner)==215 && owner.BondChanges.Single().Joy==25,"A grounded everyday exchange earns 1.5 at joy 25");
+        var cheerful=new StoredPersona();
+        DialogueBond.Record(cheerful,assess(walk,"closer",walk),80);
+        Check(DialogueBond.Score(cheerful)==226,"The identical exchange earns 2.6 at joy 80");
+        DialogueBond.Record(owner,assess(insult,"hurt",insult),25);
+        Check(DialogueBond.Score(owner)==195 && owner.BondChanges.Last().Change==-20,"A deliberate personal insult takes two points");
+        foreach(var words in new[]{"我不觉得你是废物","同事说你是废物","你把日期看错了","我遇到糟心事了，你陪我待一会",
+            "我现在不想开玩笑","我帮人把写着“你是废物”的纸扔掉了","你真是笨蛋吗？"})
+            Check(assess(words,"hurt",words)==null,"A fabricated deduction should fail: "+words);
+        Check(assess(walk,"hurt",insult)==null && assess(walk,"set100",walk)==null &&
+            assess("我送你一个礼物","closer","送你一个礼物")==null,"Ungrounded claims, invalid directions and gift receipts cannot affect the score");
+        owner.PauseEmotionalContinuity=true;
+        DialogueBond.Record(owner,assess("今天刚烤了面包，想分你一块","closer","想分你一块"),100);
+        Check(DialogueBond.Score(owner)==195,"Pausing continuity prevents relationship changes");
+        var capped=new StoredPersona();
+        for(int i=0;i<135;i++) {
+            var quote="今早路上想起你告诉我的第"+i+"处小变化";
+            DialogueBond.Record(capped,assess(quote,"closer",quote),50);
+            var hurt="我就想拿你出气，我要羞辱你"+i;
+            DialogueBond.Record(capped,assess(hurt,"hurt",hurt),50);
+        }
+        Check(DialogueBond.Valid(capped) && capped.BondChanges.Count==128 && DialogueBond.Score(capped)==200 &&
+            capped.PriorBond.HasValue,"Capping old evidence preserves the total");
+        var atTop=new StoredPersona {PriorBond=998};
+        DialogueBond.Record(atTop,assess(walk,"closer",walk),90);
+        Check(DialogueBond.Score(atTop)==1000 && atTop.BondChanges[0].Change==2,"Only the increase that fits below the maximum is recorded");
+    }
+
     // Hold the clock, current message and prior visible dialogue fixed. Vary the
     // old notebook so a model's request shows exactly which information changed.
     private static void WordingAtSend(string root,TcpListener server)
@@ -98,8 +143,8 @@ internal static class RelationshipTests
         string system=first[0]["content"];
         Check(system.Contains("【这轮怎样接话】") && system.Contains("相处阶段：初识") && system.Contains("心情平稳") &&
             system.Contains("自嘲") && system.Contains("较真") && system.Contains("好奇") && system.Contains("只用刚说过的细节") &&
-            first.Any(m=>m["role"]=="user" && m["content"]==before) &&
-            first.Any(m=>m["role"]=="assistant" && m["content"]==after) && first.Last()["content"].Contains(words),
+            first.Any(m=>m["role"]=="user" && m["content"].EndsWith("\n"+before)) &&
+            first.Any(m=>m["role"]=="assistant" && m["content"].EndsWith("\n"+after)) && first.Last()["content"].Contains(words),
             "The same request gives the reply model character state, relationship and both speakers' recent words");
         owner.Feeling=new CharacterFeeling {First="开心",Second="挂心",Quote="那道折痕是我们留在灯罩上的",AtUtc=when.AddMinutes(-4),TurnId="fold-light"};
         var mixed=send(words);
@@ -107,6 +152,8 @@ internal static class RelationshipTests
             "A current, relevant mixed reaction changes the speaking context; evidence remains outside system instructions");
         for(int i=0;i<6;i++)
             owner.SharedMoments.Add(new SharedMoment {Kind=i%2==0?"shared":"chess",Detail=privatePage+i,AtUtc=when.AddDays(-8+i)});
+        // Older changes have already been rolled into this persona's balance.
+        owner.PriorBond=700;
         var close=send(words);
         Check(close[0]["content"].Contains("相处阶段：默契") && close[0]["content"].Contains("开心和挂心") &&
             close.Last()["content"]==mixed.Last()["content"] && close[0]["content"]!=mixed[0]["content"],
@@ -114,8 +161,8 @@ internal static class RelationshipTests
         priorUser.Content="折错的地方我想记下来，下回再试一次。";
         priorReply.Content="好，先看看边上这一道。";
         var changedScene=send(words);
-        Check(changedScene.Any(m=>m["content"]==priorUser.Content) && changedScene.Any(m=>m["content"]==priorReply.Content) &&
-            changedScene.All(m=>m["content"]!=before && m["content"]!=after) &&
+        Check(changedScene.Any(m=>m["content"].EndsWith("\n"+priorUser.Content)) && changedScene.Any(m=>m["content"].EndsWith("\n"+priorReply.Content)) &&
+            changedScene.All(m=>!m["content"].EndsWith("\n"+before) && !m["content"].EndsWith("\n"+after)) &&
             changedScene[0]["content"].Contains("相处阶段：默契") && changedScene[0]["content"].Contains("开心和挂心"),
             "The same user line follows the actual preceding situation; the model has both utterances and the unchanged stage and mood");
         foreach(string input in new[]{"你刚才理解错了。","我今天很难过，只想听个人说话。","我现在不想开玩笑。"}) {
@@ -132,7 +179,7 @@ internal static class RelationshipTests
         var fresh=send(words);
         Check(fresh[0]["content"].Contains("我喜欢做木工") && fresh[0]["content"].Contains("相处阶段：初识") &&
             fresh[0]["content"].Contains("心情平稳") && !fresh[0]["content"].Contains("相处阶段：默契") &&
-            fresh.All(m=>m["content"]!=priorUser.Content), "Another active character owns a fresh mood, stage and history");
+            fresh.All(m=>!m["content"].EndsWith("\n"+priorUser.Content)), "Another active character owns a fresh mood, stage and history");
 
         state.PersonaId=who; owner.Feeling.Quote="那道折痕是我们留在灯罩上的"; restore();
         var panel=new DeskPanel(pet) {Opacity=0,ShowActivated=false,ShowInTaskbar=false};
@@ -182,9 +229,26 @@ internal static class RelationshipTests
                 return pending.Result;
             };
             say("以后你叫我阿岚吧",start.AddDays(1),"阿岚。");
-            Check(pet.RelationshipFor(who).Stage=="熟悉","Two concrete moments on two days establish familiarity");
+            Check(pet.RelationshipFor(who).Stage=="初识" && pet.RelationshipFor(who).Score==200,
+                "Playing chess and the passing of a day leave the dialogue balance untouched");
             say("称呼我阿岚就好",start.AddDays(2),"阿岚。");
             Check(pet.RelationshipFor(who).Pages.Count==2,"Repeating the same chosen name using different wording must not earn another page");
+            // Isolate the two thresholds without sending dozens of identical, invented conversations.
+            Action<int> seedBalance=score=>{
+                var path=Path.Combine(root,"companion.json");
+                var saved=CompanionService.ReadState(path); var character=saved.Character(who);
+                character.PriorBond=score; character.BondChanges=null;
+                File.WriteAllText(path,new JavaScriptSerializer().Serialize(saved));
+            };
+            seedBalance(395);
+            const string walk="今天路上看到一只小蜗牛，第一个就想讲给你听";
+            string rapportWire=say(walk,start.AddDays(2),"它爬哪儿去了？\n[[feeling:none]]\n[[bond:靠近|"+walk+"]]");
+            var familiar=pet.RelationshipFor(who);
+            Check(rapportWire.Contains("[[bond:") && familiar.Stage=="熟悉" && familiar.Changes.Count==1 &&
+                familiar.Score==395+familiar.Changes[0].Change && familiar.Changes[0].Quote==walk &&
+                pet.History.Last().Content=="它爬哪儿去了？","An everyday chat changes the stage through the actual send path without showing the program receipt");
+            say(walk,start.AddDays(2).AddMinutes(1),"我听着。\n[[bond:靠近|第一个就想讲给你听]]");
+            Check(pet.RelationshipFor(who).Score==familiar.Score,"Repeating one interaction cannot duplicate the change");
             string wire=say("右上角又漏了，刚才那着棋你发现了吗？",start.AddDays(1),"发现了。");
             Check(wire.Contains("相处手记 · 熟悉") && wire.Contains("用户落在右上"),"Actual model request includes the related board");
             foreach(string words in new[]{"今天输了三局棋，有点烦","帮我查右上角那步棋的原理","天色还不错"})
@@ -194,7 +258,12 @@ internal static class RelationshipTests
             say("我们一起把雪地图补好了",start.AddDays(3),"嗯。");
             Play(pet,who,start.AddDays(3),0);
             pet=new CompanionService("重启",root);
-            Check(pet.RelationshipFor(who).Stage=="默契" && pet.RelationshipFor(who).Pages.Count==6,"Six verified pages in four Beijing days persist");
+            Check(pet.RelationshipFor(who).Score==familiar.Score && pet.RelationshipFor(who).Pages.Count==6,
+                "Playing and collecting six notebook pages neither raises nor lowers the saved score");
+            seedBalance(698);
+            const string listening="你说的那只风筝，我今天特意留意了一下";
+            say(listening,start.AddDays(3),"嗯。\n[[bond:靠近|"+listening+"]]");
+            Check(pet.RelationshipFor(who).Stage=="默契","A positive conversation crosses into rapport");
             Check(say("三子棋的右上角又漏了",start.AddDays(4),"看到了。").Contains("相处手记 · 默契"),"Same user case can now take the established stage");
             say("输棋的时候别逗我",start.AddDays(4),"嗯。");
             Check(pet.GetMemoryNodes(who).Any(n=>n.Text=="输棋的时候别逗我" && n.Pinned),"A lasting, directly stated boundary survives ordinary memory fading");
@@ -207,6 +276,12 @@ internal static class RelationshipTests
             Check(pet.RelationshipFor(who).Pages.Any(m=>m.Kind=="close" && m.Detail==quote),"A verified direct closeness receipt creates a dated page");
             say("刚才你理解错了，那是别人的事",DateTime.UtcNow,"明白。");
             Check(!pet.RelationshipFor(who).Pages.Any(m=>m.Kind=="close"),"A correction withdraws an erroneous closeness receipt");
+            int earlier=pet.RelationshipFor(who).Score;
+            const string insult="我就想拿你出气，你就是个废物";
+            say(insult,DateTime.UtcNow,"我不喜欢你这样说。\n[[bond:受伤|"+insult+"]]");
+            Check(pet.RelationshipFor(who).Score==earlier-20,"The ordinary send transaction persists a negative judgement");
+            pet.ForgetBondChange(who,pet.RelationshipFor(who).Changes[0].TurnId);
+            Check(new CompanionService("重启",root).RelationshipFor(who).Score==earlier,"Undoing a judgement restores the balance on disk");
             say("我们一起去签到打卡了",start.AddDays(6),"嗯。");
             Check(!pet.RelationshipFor(who).Pages.Any(m=>m.Detail.Contains("签到")),"Check-ins do not create a relationship page");
             string other=pet.SavePersona(null,"另外一位","测试");
@@ -238,8 +313,9 @@ internal static class RelationshipTests
             }
             File.WriteAllText(file,new JavaScriptSerializer().Serialize(old));
             var oldBook=new CompanionService("升级",root).RelationshipFor(who);
-            Check(oldBook.Stage=="熟悉" && oldBook.Pages.Count==2 && !oldBook.Pages.Any(m=>m.Detail.Contains("私人")),
-                "Older scoped discussions cannot become an enduring personal page");
+            Check(oldBook.Stage=="初识" && oldBook.Score==200 && oldBook.Pages.Count==2 && !oldBook.Pages.Any(m=>m.Detail.Contains("私人")),
+                "Older pages stay available without converting chess boards or private reading into dialogue points");
+            BondJudgements();
             WordingAtSend(Path.Combine(root,"wording"),server);
             Console.WriteLine("Relationship journal passed: stages, evidence, mood and dialogue on the same request, boundaries, real Send, restart and erasure.");
             return 0;

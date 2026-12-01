@@ -45,7 +45,6 @@ namespace ZhihuPet
         public string ReadingScope { get; set; }
         public string ProfileRequestKey { get; set; }
         public string[] ProfilePermissions { get; set; }
-        public string[] AgendaItemIds { get; set; }
         public long? ConversationTimeRound { get; set; }
         public string ProfileWebOwner { get; set; }
         public string LearningId { get; set; }
@@ -84,6 +83,8 @@ namespace ZhihuPet
         public OpenConversation OpenTopic { get; set; }
         public ChessExperience LastGame { get; set; }
         public List<SharedMoment> SharedMoments { get; set; }
+        public int? PriorBond { get; set; }
+        public List<BondChange> BondChanges { get; set; }
         public long CompletedRounds { get; set; }
         public List<ChatLetter> Letters { get; set; }
         public List<OccasionAttempt> OccasionAttempts { get; set; }
@@ -104,6 +105,7 @@ namespace ZhihuPet
 
     internal sealed class CompanionState
     {
+        public GameWallet Wallet { get; set; }
         public int Version { get; set; }
         public string ApiId { get; set; }
         public string PersonaId { get; set; }
@@ -302,6 +304,7 @@ namespace ZhihuPet
                 persona.Turns.Clear();
                 persona.Feeling = null; persona.OpenTopic = null; persona.LastGame = null;
                 persona.SharedMoments = new List<SharedMoment>();
+                DialogueBond.Reset(persona);
                 persona.AffectEvents = null; persona.AffectTrimmedThroughUtc = null; persona.FeelingClearedUtc = DateTime.UtcNow;
                 ClearChatLetters(persona);
                 s.ConversationRevision++;
@@ -379,8 +382,8 @@ namespace ZhihuPet
                 }
                 bool plainChat = !forwarded && image == null && discussion == null;
                 bool timeInHistory = plainChat && PreviousChatTime.IsQuestion(userText,persona,question.SentAtUtc.Value);
-                var facts = plainChat && !timeInHistory ? LocalChatFacts.Parse(userText,persona.Turns,question.SentAtUtc.Value) : null;
-                var localReply = facts == null ? null : facts.Answer(DataDirectory,question.SentAtUtc.Value);
+                string clockReply = plainChat && !timeInHistory ? ChatClock.Answer(userText,question.SentAtUtc.Value) : null;
+                var localReply = clockReply == null ? null : new ChatEntry { Content = clockReply };
                 if (timeInHistory || localReply != null)
                 {
                     return Access(s => {
@@ -390,7 +393,8 @@ namespace ZhihuPet
                         var owner = s.Character(persona.Id);
                         if (timeInHistory)
                             localReply = PreviousChatTime.Answer(userText,owner,question.SentAtUtc.Value,
-                                a => CanUseProfileEntry(a,Zhihu.ReadingScope) && !HiddenReadingEvidence(owner,a));
+                                a => CanUseProfileEntry(a,Zhihu.ReadingScope) && !HiddenReadingEvidence(owner,a),
+                                letter => VisibleLetter(letter,Zhihu.ReadingScope));
                         question.ExcludeFromContext = true; question.LearningReviewed = true;
                         localReply.Role = "assistant"; localReply.ExcludeFromContext = true;
                         AppendTurns(owner, question, localReply);
@@ -401,6 +405,7 @@ namespace ZhihuPet
                 var lookup = !forwarded && image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
                 var recalled = new List<MemoryNode>();
                 FeelingReceipt moodReceipt = null;
+                int joyAtSend = 0;
                 ChatEntry answer;
                 if (lookup != null)
                 {
@@ -431,6 +436,7 @@ namespace ZhihuPet
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
                         moment => relationshipSource=moment, timeline, question.SentAtUtc.Value);
                     context[0]["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
+                    AddLiveAgenda(context);
                     bool personalChat = !forwarded && image == null && discussion == null;
                     string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
                     context[0]["content"] += timeline.Describe(userText,personalChat,letterStatus);
@@ -455,6 +461,7 @@ namespace ZhihuPet
                     bool offerFeeling = !forwarded && !persona.PauseEmotionalContinuity && image == null && discussion == null &&
                         !readingScoped && CanOfferFeeling(userText) && (!accountContext || CanAssessIsolatedFeeling(userText));
                     bool inChat = offerFeeling && !accountContext;
+                    if (offerFeeling) joyAtSend = CharacterAffect.At(persona,question.SentAtUtc.Value).Joy;
                     if (discussion != null || accountContext) CheckZhihuAccount(accountRevision, cancellation);
                     if (offerFeeling) question.LearningId = Guid.NewGuid().ToString("N");
                     string key = UnprotectKey(api.ProtectedKey);
@@ -534,6 +541,7 @@ namespace ZhihuPet
                     if (!forwarded && lookup == null && image == null && discussion == null)
                         OnUserExperience(owner,userText,question.SentAtUtc.Value,answer.ReadingScope != null || answer.ProfilePermissions != null);
                     if (!owner.PauseEmotionalContinuity) {
+                        if (moodReceipt != null) DialogueBond.Record(owner,moodReceipt.Bond,joyAtSend);
                         if (moodReceipt != null) KeepFeeling(owner,moodReceipt.Feeling,DateTime.UtcNow);
                         answer.MoodReview = moodReceipt == null ? "skipped" : moodReceipt.StatusAfterCommit(owner);
                         if (!forwarded && lookup == null && image == null && discussion == null)
@@ -644,6 +652,10 @@ namespace ZhihuPet
                     (history[i+1].Sources == null || history[i+1].Sources.Count == 0))
                     lastOwnMessage = history[i].Content;
                 if (pairs.Count == 0) lastReplyWasQuestion = ConversationVoice.EndsWithQuestion(reply);
+                if (timeline != null && reply.Length > 0 && reply == history[i+1].Content && history[i+1].Sources != null) {
+                    var links = ChatSource.Displayed(history[i+1].Sources).Select(s => new { title=Clip(s.Title,160), url=s.Url }).ToArray();
+                    if (links.Length>0) reply += "\n【随这条回复附上的知乎链接】" + Serializer().Serialize(links);
+                }
                 if (question.Length + reply.Length > remaining)
                 {
                     if (pairs.Count != 0) break;
@@ -654,15 +666,19 @@ namespace ZhihuPet
                     }
                     else reply = Clip(reply, remaining - question.Length);
                 }
+                remaining -= question.Length + reply.Length;
+                if (timeline != null) {
+                    timeline.NoteHistory(history[i],history[i+1],i == history.Count - 2);
+                    question = timeline.Label("用户发送",history[i].SentAtUtc,question);
+                    if (reply.Length > 0) reply = timeline.Label("知乎娘回复",history[i+1].SentAtUtc,reply);
+                }
                 pairs.Push(new KeyValuePair<string,string>(question, reply));
-                if (timeline != null) timeline.NoteHistory(history[i],history[i+1],i == history.Count - 2);
                 if (requestedProfilePermissions != null && history[i+1].ProfilePermissions != null)
                     requestedProfilePermissions.UnionWith(history[i+1].ProfilePermissions);
                 if (requestedProfilePermissions != null && history[i+1].MemoryIds != null)
                     foreach (var note in persona.Memories.Where(n => n.ReadAccess != null && history[i+1].MemoryIds.Contains(n.Id)))
                         requestedProfilePermissions.UnionWith(note.ReadAccess.Sources);
                 if (history[i+1].ReadingScope != null) usesScopedHistory = true;
-                remaining -= question.Length + reply.Length;
             }
             bool useDefaultExamples = persona.Id == "default" && persona.Prompt == defaultPersona &&
                 persona.CompletedRounds == 0 && history.Count == 0;
@@ -682,6 +698,7 @@ namespace ZhihuPet
                 messages.Add(Message("user", pair.Key));
                 if (pair.Value.Length != 0) messages.Add(Message("assistant", pair.Value));
             }
+            if (timeline != null) input = timeline.Current(input);
             var latestLetter = forwarded ? null : FollowupLetter(persona, scope);
             if (latestLetter != null)
             {
@@ -689,7 +706,8 @@ namespace ZhihuPet
                 if (latestLetter.ReadAccess != null && requestedProfilePermissions != null)
                     requestedProfilePermissions.UnionWith(latestLetter.ReadAccess.Sources);
                 input = "【你刚发给主人的来信，可以接着这句话聊】" +
-                    Serializer().Serialize(new { title = latestLetter.Title, letter = Clip(latestLetter.Body, MaxLetterBodyLength) }) +
+                    Serializer().Serialize(new { title = latestLetter.Title, sent = timeline == null ? null : timeline.Stamp(latestLetter.SentAtUtc),
+                        letter = Clip(latestLetter.Body, MaxLetterBodyLength) }) +
                     "\n【主人回复】" + input;
             }
             if (recalled.Count > 0)
@@ -1042,6 +1060,7 @@ namespace ZhihuPet
                 || state.Apis.Any(a => a == null || String.IsNullOrWhiteSpace(a.Id))
                 || state.Characters.Any(p => p == null || p.Memories == null || p.Memories.Any(n => !ValidStoredMemory(n)) ||
                     (p.SharedMoments != null && (p.SharedMoments.Count>48 || p.SharedMoments.Any(m => !SharedMoment.Valid(m)))) ||
+                    !DialogueBond.Valid(p) ||
                     !ValidLetters(p) || p.Turns == null || p.Turns.Count % 2 != 0 ||
                     p.Turns.Where((turn, index) => turn == null || (String.IsNullOrEmpty(turn.Content) &&
                         !(index % 2 == 1 && turn.Silent && turn.Content == "" && turn.ExcludeFromContext))

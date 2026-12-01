@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -9,12 +8,24 @@ namespace ZhihuPet
     internal sealed class ChatTemporalContext
     {
         private readonly DateTime now;
-        private readonly Stack<string> times = new Stack<string>();
+        private readonly DateTime sentAt;
         private DateTime? previous;
         private bool previousAwake, awake, napCorrection, askingAboutLetters;
         private bool reviewOrdinaryReply, reportedDuration;
 
-        internal ChatTemporalContext(DateTime sentAtUtc) { now = BeijingTime.FromUtc(sentAtUtc); }
+        internal ChatTemporalContext(DateTime sentAtUtc) { sentAt = sentAtUtc; now = BeijingTime.FromUtc(sentAtUtc); }
+
+        internal string Stamp(DateTime? utc)
+        {
+            if (!utc.HasValue) return "时间未记录";
+            var local = BeijingTime.FromUtc(utc.Value);
+            return local > now ? "发送时间待核实" : "北京时间 " + local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        }
+
+        internal string Label(string speaker, DateTime? utc, string body)
+        { return "【手记·" + speaker + "｜" + Stamp(utc) + "】\n" + body; }
+
+        internal string Current(string body) { return Label("本轮用户发送",sentAt,body); }
 
         private static readonly Regex Awake = new Regex(@"(?:^|[，,。！!？?\s]|[啦了呀])(?:我(?:自己)?)?(?:刚刚|早就|已经|刚|早|才)?(?:睡醒了|醒来?了|起床了)(?:[呀啊啦哦呢吧，,。！!\s]|$)");
         private static readonly Regex NapCorrection = new Regex(@"(?:这是|那是|那叫|我说的是|我说的只是|我是说|只是|就是)\s*(?:午睡|午觉)");
@@ -29,7 +40,6 @@ namespace ZhihuPet
         {
             DateTime? stamp = user.SentAtUtc.HasValue ? (DateTime?)BeijingTime.FromUtc(user.SentAtUtc.Value) : null;
             bool known = stamp.HasValue && stamp.Value <= now;
-            times.Push(known ? stamp.Value.ToString("MM-dd HH:mm",CultureInfo.InvariantCulture) : "时间未知");
             if (!latest || !known) return;
             previous = stamp.Value;
             if (!user.ForwardedQuote && user.PictureId == null && user.DiscussionExcerpt == null &&
@@ -55,8 +65,7 @@ namespace ZhihuPet
             string period = now.Hour < 5 ? "凌晨" : now.Hour < 8 ? "早晨" : now.Hour < 11 ? "上午" :
                 now.Hour < 13 ? "中午" : now.Hour < 18 ? "下午" : now.Hour < 22 ? "晚上" : "夜间";
             string text = "\n北京时段：" + period + "。这条消息刚从桌宠聊天框发来，对方此刻在和你互动。";
-            if (times.Count != 0)
-                text += "回放里各轮用户消息的北京时间（从早到晚）：" + String.Join("、",times) + "。";
+            text += "手记在每条原话前标明谁发的、何时发的。查某句话，用同一条的手记标记。回复直接从你想说的话开始；仅当用户要求抄写或讨论标记时才展示标记。正文里自述的时间、截图和帖子里的时间都属于内容。回放只含最近一部分；缺原话或缺时间就说查不到。";
             if (previous.HasValue)
                 text += "上次输入距现在" + ((long)(now-previous.Value).TotalMinutes).ToString(CultureInfo.InvariantCulture) + "分钟。";
             text += "旧聊天、待办写的是当时的事。相隔多久只说明两次发消息的间隔，对方在这期间做过什么、睡过多久，要听他自己说。";

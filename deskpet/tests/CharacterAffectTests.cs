@@ -303,16 +303,22 @@ internal static class CharacterAffectTests
 
     private static void StructuredFallback()
     {
+        var sample=System.Text.RegularExpressions.Regex.Match(CompanionService.StructuredFeeling,@"\{[^{}]*""reply""[^{}]*\}").Value;
+        var fields=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(sample);
+        Check(fields!=null && fields.ContainsKey("reply") && fields["reply"] is string &&
+            fields.ContainsKey("feeling") && fields.ContainsKey("rapport"),
+            "The official model gets a complete response envelope including both independent judgements, even when previous bubbles were plain text");
         var q = new ChatEntry {Content="给你留了半张车票",Role="user",SentAtUtc=Start,LearningId="fixture"};
-        foreach (var unusable in new[]{"", "{\"feeling\":null}", "{\"reply\":", "[[next]]"}) {
+        foreach (var unusable in new[]{"", "  \n     \n  ", "{\"feeling\":null}", "{\"reply\":", "[[next]]"}) {
             var calls = new List<bool>();
             var speech = CompanionService.RequestSpokenReactionAsync(json => {
                 calls.Add(json);
                 if (json && unusable == "") throw new CompanionService.MissingChatTextException();
-                return Task.FromResult(json ? unusable : "那我收好了。\n[[feeling:感动||留了半张车票|轻]]");
+                return Task.FromResult(json ? unusable : "那我收好了。\n[[feeling:感动||留了半张车票|轻]]\n[[bond:靠近|给你留了半张车票]]");
             },true,q,CancellationToken.None).GetAwaiter().GetResult();
-            Check(calls.SequenceEqual(new[]{true,false}) && speech.Text == "那我收好了。" && speech.Receipt.Feeling.First == "感动",
-                "a single fallback recovers missing speech and preserves one grounded feeling");
+            Check(calls.SequenceEqual(new[]{true,false}) && speech.Text == "那我收好了。" && speech.Receipt.Feeling.First == "感动" &&
+                speech.Receipt.Bond != null && speech.Receipt.Bond.Quote==q.Content,
+                "a single fallback recovers missing speech, mood and an independently grounded relationship judgement");
         }
         foreach (Exception failure in new Exception[]{new TimeoutException(),new InvalidOperationException("401"),new OperationCanceledException(),
             new InvalidDataException("invalid transport envelope")}) {

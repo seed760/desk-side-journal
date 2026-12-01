@@ -383,10 +383,8 @@ namespace ZhihuPet
 
         private void AddSourceLinks(Panel panel, List<ChatSource> sources)
         {
-            if (sources == null) return;
-            foreach (var source in sources.Take(3))
+            foreach (var source in ChatSource.Displayed(sources))
             {
-                if (source == null || String.IsNullOrWhiteSpace(source.Title) || !ZhihuOfficialClient.IsChatSourceUrl(source.Url)) continue;
                 string url = source.Url, title = source.Title;
                 string kind = ZhihuOfficialClient.IsPostUrl(url) ? "原帖" : ZhihuProfileWeb.IsPerson(url) ? "用户主页" : "页面";
                 var link = Paper.Button("", delegate { OpenZhihuBrowser(url); });

@@ -34,7 +34,7 @@ namespace ZhihuPet
                 JournalFeedback.Play("button-tap");
                 if (kanshanRunWindow == null)
                 {
-                    kanshanRunWindow = new KanshanRunWindow(page, dataDir) { Owner = this };
+                    kanshanRunWindow = new KanshanRunWindow(page, dataDir, panel.StartRunnerRound, panel.FinishRunnerRound) { Owner = this };
                     kanshanRunWindow.Closed += delegate { kanshanRunWindow = null; };
                     kanshanRunWindow.Show();
                 }
@@ -55,6 +55,9 @@ namespace ZhihuPet
         };
         private readonly TextBlock status = Paper.Text("正在打开看山快跑…", 16);
         private readonly string page, profile;
+        private readonly Func<Guid> startRound;
+        private readonly Action<Guid, int> finishRound;
+        private Guid round;
         private bool closed;
 
         internal static string FindPage(string executableDirectory)
@@ -75,9 +78,11 @@ namespace ZhihuPet
             return File.Exists(source) ? source : null;
         }
 
-        internal KanshanRunWindow(string page, string dataDirectory)
+        internal KanshanRunWindow(string page, string dataDirectory, Func<Guid> startRound, Action<Guid, int> finishRound)
         {
             this.page = page;
+            this.startRound = startRound;
+            this.finishRound = finishRound;
             profile = Path.Combine(dataDirectory, "kanshan-run-web");
             Title = "看山快跑";
             var work = SystemParameters.WorkArea;
@@ -108,7 +113,8 @@ namespace ZhihuPet
                 core.SetVirtualHostNameToFolderMapping(Host, Path.GetDirectoryName(page),
                     CoreWebView2HostResourceAccessKind.Deny);
                 core.Settings.AreHostObjectsAllowed = false;
-                core.Settings.IsWebMessageEnabled = false;
+                core.Settings.IsWebMessageEnabled = true;
+                core.WebMessageReceived += OnGameMessage;
                 core.ProcessFailed += delegate(object source, CoreWebView2ProcessFailedEventArgs e) {
                     if (!closed && (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
                         e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)) ShowBrowserOption();
@@ -118,6 +124,7 @@ namespace ZhihuPet
                 };
                 core.NavigationStarting += delegate(object source, CoreWebView2NavigationStartingEventArgs e) {
                     e.Cancel = e.Uri != Address;
+                    if (!e.Cancel) round = Guid.Empty;
                 };
                 core.NavigationCompleted += delegate(object source, CoreWebView2NavigationCompletedEventArgs e) {
                     if (closed) return;
@@ -133,11 +140,26 @@ namespace ZhihuPet
             }
         }
 
+        private void OnGameMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            if (closed || e.Source != Address) return;
+            string message;
+            try { message = e.TryGetWebMessageAsString(); }
+            catch (ArgumentException) { return; }
+            if (message == "start") { round = startRound(); return; }
+            int coins;
+            if (round == Guid.Empty || !message.StartsWith("finish:", StringComparison.Ordinal) ||
+                !int.TryParse(message.Substring(7), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out coins)) return;
+            finishRound(round, coins);
+            round = Guid.Empty;
+        }
+
         private void ShowBrowserOption()
         {
             view.Visibility = Visibility.Collapsed;
             notice.Visibility = Visibility.Visible;
-            status.Text = "内置窗口未能载入游戏，可用默认浏览器继续。";
+            status.Text = "可用默认浏览器继续游玩。Token 币仅在内置游戏窗口结算。";
             if (notice.Children.Count > 1) return;
             var open = Paper.Button("用浏览器打开", delegate {
                 try { Process.Start(new ProcessStartInfo(page) { UseShellExecute = true }); Close(); }

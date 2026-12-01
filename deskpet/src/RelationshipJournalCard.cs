@@ -46,14 +46,28 @@ namespace ZhihuPet
             try { journal=service.RelationshipFor(persona); }
             catch (IOException) { title.Text="相处手记 · 暂时读不到记录"; body.Children.Clear(); return; }
             catch (UnauthorizedAccessException) { title.Text="相处手记 · 暂时读不到记录"; body.Children.Clear(); return; }
-            title.Text="相处手记 · "+journal.Stage; body.Children.Clear();
+            title.Text="相处手记 · "+journal.Stage+"　亲密度 "+(journal.Score/10m).ToString("0.#"); body.Children.Clear();
             if (!IsExpanded) return;
-            string detail = journal.Pages.Count==0 ? "一起下完一盘三子棋，或告诉她以后怎么称呼你，就可以在这里翻到那次记录。" :
-                "记下了 "+journal.Pages.Count+" 件事，发生在 "+journal.Days+" 个不同的日子。";
-            body.Children.Add(Paper.Text(detail,13,Paper.Ink));
-            string next = journal.Level==0 ? "两天里各留下一件经历，就会从初识走到熟悉。" :
-                journal.Level==1 ? "至少四天、六件经历，包含两种不同的相处方式，就会走到默契。" : "熟悉的事再被提起时，她可以接得更自然。";
+            body.Children.Add(Paper.Text("亲密度随聊天变化。她开心的时候，聊到投缘的事会多涨一点。",13,Paper.Ink));
+            string next = journal.Level==0 ? "到 40 分会变得熟悉。" :
+                journal.Level==1 ? "到 70 分会更有默契。" : "再提起共同熟悉的事，她可以顺着你们以前的聊法接话。";
             var caption=Paper.Text(next,12,Paper.Soft); caption.Margin=new Thickness(0,3,0,6); body.Children.Add(caption);
+            foreach (var change in journal.Changes.Take(display)) {
+                var entry = change;
+                var date = BeijingTime.FromUtc(entry.AtUtc).ToString("MM.dd HH:mm");
+                var amount = (entry.Change/10m).ToString("+0.#;-0.#");
+                var row = new Expander {Header=date+"　"+(entry.Change>0 ? "聊得亲近了一点　" : "这句话伤到了她　")+amount,
+                    Margin=new Thickness(0,4,0,2)};
+                var inside = new StackPanel {Margin=new Thickness(16,3,0,6)};
+                inside.Children.Add(Paper.Text("你的原话　"+entry.Quote,14,Paper.Ink));
+                if (entry.Change>0) inside.Children.Add(Paper.Text("这句话发来时，她的愉快值是 "+entry.Joy+"。",12,Paper.Soft));
+                var remove = Paper.Button("撤销这次判断",delegate {
+                    if (confirm("撤销这句话带来的亲密度变化？")) Change(delegate { service.ForgetBondChange(persona,entry.TurnId); });
+                });
+                remove.HorizontalAlignment=HorizontalAlignment.Left; inside.Children.Add(remove);
+                row.Content=inside; body.Children.Add(row);
+            }
+            if (journal.Pages.Count>0) body.Children.Add(Paper.Text("共同经历",13,Paper.Ink,true));
             foreach (var moment in journal.Pages.Take(display)) {
                 var entry=moment;
                 var row=new Expander {Header=BeijingTime.FromUtc(entry.AtUtc).ToString("yyyy.MM.dd")+"  "+entry.Title, Margin=new Thickness(0,4,0,2)};
@@ -66,8 +80,8 @@ namespace ZhihuPet
                 forget.HorizontalAlignment=HorizontalAlignment.Left;
                 inside.Children.Add(forget); row.Content=inside; body.Children.Add(row);
             }
-            if (journal.Pages.Count>display) body.Children.Add(more);
-            if (journal.Pages.Count>0) {
+            if (journal.Pages.Count>display || journal.Changes.Count>display) body.Children.Add(more);
+            if (journal.Pages.Count>0 || journal.Changes.Count>0 || journal.Score!=DialogueBond.Start) {
                 var reset=Paper.Button("重置相处手记",delegate {
                     if (confirm("清空这份人设的相处手记，并从初识重新开始？")) Change(delegate { service.ClearRelationship(persona); });
                 });

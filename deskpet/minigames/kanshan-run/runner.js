@@ -16,6 +16,9 @@
     const storageKey = "kanshan-run.v1.";
     let lastTime = 0, frame = 0, clock = 0, audio = null, ready = false;
     let scale = 1, cropY = 0;
+    function reportRound(message) {
+        if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(message);
+    }
 
     function read(key) {
         try { return localStorage.getItem(storageKey + key); } catch { return null; }
@@ -86,7 +89,7 @@
         if (!ready || game.phase === "running") return;
         enableAudio(); releaseInputs();
         if (game.phase === "paused") game.resume();
-        else { particles.length = 0; clock = 0; game.start(); }
+        else { particles.length = 0; clock = 0; game.start(); reportRound("start"); }
         syncPhase();
         screen.focus({preventScroll: true});
         lastTime = 0;
@@ -251,6 +254,7 @@
                 note(835, 835, .085, .07); note(1250, 1250, .13, .055, .055);
             }
             if (game.phase === "over") {
+                reportRound("finish:" + game.coins);
                 note(265, 115, .28, .09);
                 if (game.distance > best) {
                     best = game.distance; $("best").textContent = best; write("best", best);

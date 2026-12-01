@@ -160,6 +160,8 @@ namespace ZhihuPet
             bool mine = turn.Role == "user";
             var side = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             var row = new DockPanel { Margin = new Thickness(mine ? 20 : 0, 1, mine ? 0 : 20, 11) };
+            row.ToolTip = turn.SentAtUtc.HasValue ? "发送于北京时间 " + BeijingTime.FromUtc(turn.SentAtUtc.Value)
+                .ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) : "旧手记没有记录发送时间";
             var avatar = Portrait(mine ? UserPortrait() : Art.Portrait, 32, mine ? "我的头像" : persona.Name + "头像");
             avatar.Margin = new Thickness(mine ? 6 : 0, 0, mine ? 0 : 6, 0);
             DockPanel.SetDock(avatar, mine ? Dock.Right : Dock.Left); row.Children.Add(avatar);

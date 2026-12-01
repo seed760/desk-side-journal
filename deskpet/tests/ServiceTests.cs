@@ -166,7 +166,8 @@ internal static class ServiceTests
             var parts = (System.Collections.IList)user["content"];
             var text = (Dictionary<string, object>)parts[0];
             var picture = (Dictionary<string, object>)parts[1];
-            Check((string)user["role"] == "user" && (string)text["type"] == "text" && (string)text["text"] == ChatImageAttachment.DefaultQuestion &&
+            Check((string)user["role"] == "user" && (string)text["type"] == "text" && ((string)text["text"]).StartsWith("【手记·本轮用户发送｜北京时间 ") &&
+                ((string)text["text"]).EndsWith("\n"+ChatImageAttachment.DefaultQuestion) &&
                 (string)picture["type"] == "image_url" && (string)((Dictionary<string,object>)picture["image_url"])["url"] == image.DataUrl(),
                 "Only the final question carries Chat Completions text and image_url parts");
             string stored = File.ReadAllText(database);
@@ -976,7 +977,8 @@ internal static class ServiceTests
         {
             service.SaveProfile(null, "本地接口", api.Url, "chat", "", true);
             string[] parts = { "终于等到那片小叶子了。", "看山凑过去看了半天。" };
-            api.Body = json.Serialize(new { choices = new[] { new { message = new { content = String.Join("\n[[next]]\n",parts) } } } });
+            string[] echoed=parts.Select(p=>"【手记·知乎娘回复｜北京时间 2026-12-02 00:16】\n"+p).ToArray();
+            api.Body = json.Serialize(new { choices = new[] { new { message = new { content = String.Join("\n[[next]]\n",echoed) } } } });
             Check(Send(api, service, "窗台的小薄荷长出新叶子了。") == String.Join("\n", parts), "One clean text from a natural multi-bubble reply");
             var restarted = new CompanionService("人设",dir);
             var history = restarted.History;
@@ -995,7 +997,7 @@ internal static class ServiceTests
             var request = json.Deserialize<Dictionary<string,object>>(api.LastRequest);
             var messages = ((System.Collections.IEnumerable)request["messages"]).Cast<Dictionary<string,object>>().ToArray();
             Check(messages.Length == 4 && (string)messages[2]["role"] == "assistant" &&
-                (string)messages[2]["content"] == history[1].Content, "Context replays one complete clean assistant turn");
+                ((string)messages[2]["content"]).EndsWith("\n"+history[1].Content), "Context replays one time-labelled complete assistant turn");
             Check(((string)messages[0]["content"]).Contains("实际发几条") && !demonstration.Contains("只回一条") &&
                 ChatReplyBubbles.Read(restarted.History.Last()).Length == 2, "The reported capability question actually demonstrates two messages even on a single-message model denial");
             string[] ten = "春风轻轻吹过小小书桌".Select(c => c.ToString()).ToArray();
@@ -1014,8 +1016,14 @@ internal static class ServiceTests
         var path = Path.Combine(dir,"companion.json");
         var state = CompanionService.ReadState(path);
         var owner = state.Character(state.PersonaId);
+        const string postUrl="https://www.zhihu.com/question/12345/answer/54321";
+        owner.Turns.Add(new ChatEntry {Role="user", Content="［图片］ 这张旧车票给你看。"});
+        owner.Turns.Add(new ChatEntry {Role="assistant", Content="像一只蓝纸船。", SentAtUtc=now.AddHours(-5),
+            Sources=new List<ChatSource> {new ChatSource {Title="折纸车票",Url=postUrl}}});
+        owner.Turns.Add(new ChatEntry {Role="user", Content="不应出现的私人问题",SentAtUtc=now.AddHours(-4)});
+        owner.Turns.Add(new ChatEntry {Role="assistant", Content="不应出现的私人页面",ReadingScope="another-account",SentAtUtc=now.AddHours(-4)});
         owner.Turns.Add(new ChatEntry {Role="user", Content="我去午睡一会儿", SentAtUtc=now.AddMinutes(-178)});
-        owner.Turns.Add(new ChatEntry {Role="assistant", Content="嗯，去吧。", SentAtUtc=now.AddMinutes(-178)});
+        owner.Turns.Add(new ChatEntry {Role="assistant", Content="嗯，去吧。", SentAtUtc=now.AddMinutes(-176)});
         state.LearningDay = BeijingTime.Now.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
         state.LearningAttempts = 6;
         File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
@@ -1047,10 +1055,17 @@ internal static class ServiceTests
                 var request = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(requests[0]);
                 var messages = ((System.Collections.IEnumerable)request["messages"]).Cast<Dictionary<string,object>>().ToArray();
                 string system=(string)messages[0]["content"];
-                Check(system.Contains("北京时段：下午") && system.Contains("12-01 14:50") &&
+                Check(system.Contains("北京时段：下午") && !system.Contains("12-01 14:50") &&
+                    messages.Any(m=>(string)m["role"]=="user" && (string)m["content"]=="【手记·用户发送｜北京时间 2026-12-01 14:50】\n我去午睡一会儿") &&
+                    messages.Any(m=>(string)m["role"]=="assistant" && (string)m["content"]=="【手记·知乎娘回复｜北京时间 2026-12-01 14:52】\n嗯，去吧。") &&
                     system.Contains("上次输入距现在"+(i==0 ? 178 : 1)+"分钟") &&
-                    ((string)messages.Last()["content"]).EndsWith(questions[i]),"Time and gap describe real sends; the user's exact words stay last");
+                    ((string)messages.Last()["content"]).EndsWith("【手记·本轮用户发送｜北京时间 "+BeijingTime.FromUtc(now.AddMinutes(i)).ToString("yyyy-MM-dd HH:mm")+"】\n"+questions[i]),
+                    "Each original message owns its own real timestamp and role, independently of the model's answer");
                 if(i==0) Check(system.Contains("【来信记录】") && system.Contains("还没有记录") &&
+                    messages.Any(m=>(string)m["role"]=="user" && (string)m["content"]=="【手记·用户发送｜时间未记录】\n［图片］ 这张旧车票给你看。") &&
+                    messages.Any(m=>(string)m["role"]=="assistant" && ((string)m["content"]).StartsWith("【手记·知乎娘回复｜北京时间 2026-12-01 12:48】\n像一只蓝纸船。") &&
+                        ((string)m["content"]).Contains(postUrl) && ((string)m["content"]).Contains("折纸车票")) &&
+                    !requests[0].Contains("不应出现的私人") &&
                     !pet.Transcript.Any(t=>t.Content.Contains("还睁着眼")),"Use available status, not an invented cause");
                 else Check(system.Contains("对方已经亲口说自己醒了"),"Waking report survives the following nap correction");
             }
@@ -1068,7 +1083,7 @@ internal static class ServiceTests
         timeline=new ChatTemporalContext(now);
         timeline.NoteHistory(new ChatEntry {SentAtUtc=now.AddMinutes(-2),Content="你好"},new ChatEntry(),true);
         string crossing=timeline.Describe("接着聊",true,"");
-        Check(crossing.Contains("12-01 23:59") && crossing.Contains("距现在2分钟") && crossing.Contains("时段：凌晨"),"Crossing Beijing midnight only takes the measured two minutes");
+        Check(timeline.Label("用户发送",now.AddMinutes(-2),"你好").Contains("12-01 23:59") && crossing.Contains("距现在2分钟") && crossing.Contains("时段：凌晨"),"Crossing Beijing midnight only takes the measured two minutes");
     }
 
     public static void Main()

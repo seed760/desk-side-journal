@@ -124,6 +124,12 @@ namespace ZhihuPet
                 Check(DisplayRows(panel).SequenceEqual(new[] {"旧消息", "旧回复", prefix + "20:52",
                     "一问", "一答", "二问", "二答", prefix + "21:14", body}),
                     "Completed rounds and letters share group labels; unknown times stay blank");
+                var conversation = Find<StackPanel>(panel).Single(s => AutomationProperties.GetName(s) == "聊天记录");
+                var tips = conversation.Children.OfType<DockPanel>().ToDictionary(row => Find<TextBox>(row).Single().Text,
+                    row => (string)row.ToolTip);
+                Check(tips["旧消息"].Contains("没有记录") && tips["一问"].EndsWith("20:52") &&
+                    tips["一答"].EndsWith("20:53") && tips[body].EndsWith("21:14"),
+                    "Even when group labels are hidden, each bubble keeps its independently verifiable time.");
                 Console.WriteLine("Chat time display passed: five-minute groups, Beijing dates, legacy rows and letters in WPF.");
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }

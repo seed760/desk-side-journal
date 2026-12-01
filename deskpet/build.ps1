@@ -156,6 +156,9 @@ if ($Test) {
     try {
         Copy-WebViewSdk $testDir
         Copy-MotionClips (Join-Path $project "art") $testDir
+        $testGames = Join-Path $testDir 'runner-fixture\minigames'
+        $null = New-Item -ItemType Directory -Force -Path $testGames
+        Copy-Item -LiteralPath (Join-Path $project 'minigames\kanshan-run') -Destination $testGames -Recurse -Exclude '*.test.cjs'
         foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
             $testExe = Join-Path $testDir ($suite.BaseName + '.exe')
             $raw = [IO.File]::ReadAllText($suite.FullName)

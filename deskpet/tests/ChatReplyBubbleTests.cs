@@ -28,6 +28,13 @@ namespace ZhihuPet
         {
             Func<string,string,string[]> parse = ChatReplyBubbles.Parse;
             Check(parse("在。","在吗").Single() == "在。", "Short ordinary replies stay single");
+            const string stamp="【手记·知乎娘回复｜北京时间 2026-12-02 00:16】";
+            Check(parse(stamp+"\r\n给你留着。\n[[next]]\n【手记·知乎娘回复｜时间未记录】\n纸还挺厚。","你看").SequenceEqual(new[]{"给你留着。","纸还挺厚。"}) &&
+                parse("第一张。\n\n"+stamp+"\n第二张。","你看").SequenceEqual(new[]{"第一张。","第二张。"}),"Remove a machine header only at the start of each ordinary bubble");
+            Check(parse(stamp+"\n就是这样的标记。","解释一下时间戳的样式").Single().StartsWith(stamp) &&
+                parse(stamp,"请抄写上一条的第一行").Single()==stamp &&
+                parse("这是原来的行：\n"+stamp+"\n括号是蓝的。","你看").Single().Contains(stamp) &&
+                parse(stamp+" 后面有正文","你看").Single().StartsWith(stamp),"Literal requests, examples in prose and non-header lines survive");
             Check(parse("嗯。那我再等等。","我不急").Length == 1, "Unmarked ordinary punctuation is not a split request");
             Check(parse("嗯\r\n[[next]]\r\n到了。","到哪了").SequenceEqual(new[] { "嗯","到了。" }), "Model can choose brief bubbles");
             Check(parse("我看见了。\n[[next]]右边那个折角。","你看").SequenceEqual(new[] { "我看见了。","右边那个折角。" }),

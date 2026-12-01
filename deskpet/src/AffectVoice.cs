@@ -23,7 +23,7 @@ namespace ZhihuPet
             // jokes. Mentioning jokes in one's own message does not imply a quotation.
             if (AttributedSpeech.IsMatch(input.Replace("开玩笑",""))) return "";
             bool acknowledgedBoundary = NoTeasing.IsMatch(input) || HasTeasingBoundary(owner,input);
-            var relationship = new RelationshipJournal(RelationshipPages(owner));
+            var relationship = new RelationshipJournal(owner,RelationshipPages(owner));
             var mood = CharacterAffect.At(owner,now);
             string guidance = "\n【这轮怎样接话】相处阶段：" + relationship.Stage + "。";
             bool holdBack = acknowledgedBoundary || PracticalSpeech.IsMatch(input) || ConcreteRequest.IsMatch(input) ||

@@ -226,8 +226,7 @@ namespace ZhihuPet
         internal static bool Record(StoredPersona owner, CharacterFeeling f, DateTime now)
         { return AddEvent(owner,FromFeeling(f),now); }
 
-        // A future gift purchase must call this inside its own successful ledger transaction
-        // with the purchase's stable ID and original timestamp. Words typed into chat never call it.
+        // The wallet applies the mood change and debits the purchase in the same transaction.
         internal static bool ApplyGift(StoredPersona owner, Guid receipt, GiftAffect effect, DateTime givenUtc, DateTime now)
         {
             if (receipt == Guid.Empty || !Enum.IsDefined(typeof(GiftAffect),effect)) return false;

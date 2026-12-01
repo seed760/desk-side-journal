@@ -168,11 +168,12 @@ namespace ZhihuPet
         private const string ReactionGuidance = "\n【此刻的反应】读完这句，你原先的心情可能变了。按这句话带来的反应、你们的熟悉程度和刚才的话头来决定怎么接；动心也可以说得很平常。" +
             "回执单独给程序看。对方只在分享时不诊断成因、不布置补救步骤。" + EverydayReaction;
         internal const string InTurnFeeling = ReactionGuidance +
-            "\n【程序回执，不显示在气泡】上面的人设管你说出口的正文。正文写完后，最后一行必须另给程序一种回执：" +
+            "\n【程序回执，不显示在气泡】上面的人设管你说出口的正文。正文写完后，另起一行给程序一条 feeling 回执：" +
             "有可延续的真实反应，写 [[feeling:主要感受|次要感受|用户原话|程度]]；平常应答、转述、依据薄或根本没有特别感受，写 [[feeling:none]]。" +
             "主要感受与可留空的次要感受从" + FeelingNames + "选，指你自己的反应。程度只填轻、明显、强之一。" + ClosenessRule +
             "符合时可在程度后追加 |亲近，放在结束的 ]] 之前。其他时候只写原来四项。" +
-            QuoteRule + "不添引号、改字或概括。动作标记若有，放在回执上一行。";
+            QuoteRule + "不添引号、改字或概括。动作标记若有，放在回执上一行。" + RapportRule +
+            "关系有变化时另起一行给程序 [[bond:靠近|本轮用户连续原话]] 或 [[bond:受伤|本轮用户连续原话]]；没有变化就省略该行。";
 
         internal const string StructuredFeeling = ReactionGuidance +
             "\n本次是桌宠的 JSON 接口，消息里只有 reply 的内容会给对方看到。返回单个 JSON 对象，包含 reply 和 feeling。" +
@@ -180,7 +181,10 @@ namespace ZhihuPet
             "同一件事里确实动了心，feeling 填对象。first 是你自己的主要反应，second 是第二种反应或空字符串；" +
             "从" + FeelingNames + "里选。" + QuoteRule + "不加引号、不换叙述者。" +
             "strength 为轻、明显、强之一。" + ClosenessRule + "符合时 feeling 里可带布尔值 close:true，其他时候省略 close。" +
-            "办事、只是在更新物品位置或没有可核对的触动，feeling 填 null。";
+            "办事、只是在更新物品位置或没有可核对的触动，feeling 填 null。" + RapportRule +
+            "顶层字段 rapport 填 null，或填对象 {\"direction\":\"closer\",\"quote\":\"本轮用户连续原话\"}。确实受到了针对自己的伤害时 direction 用 hurt。" +
+            "\n完整 JSON 的格式是 {\"reply\":\"这一轮你想说的话\",\"feeling\":null,\"rapport\":null}。" +
+            "先写左花括号，直接在 reply 字符串里写正文。两个 null 分别按本轮判断填写，历史消息的显示格式不用仿写。";
 
         internal static bool SupportsStructuredFeeling(Uri endpoint, string model)
         {
@@ -194,10 +198,14 @@ namespace ZhihuPet
             internal static readonly FeelingReceipt Unconfirmed = new FeelingReceipt(null);
             internal static readonly FeelingReceipt Settled = new FeelingReceipt(null, true);
             internal readonly CharacterFeeling Feeling;
+            internal readonly BondChange Bond;
             private readonly bool explicitlySettled;
 
-            internal FeelingReceipt(CharacterFeeling feeling, bool settled = false)
-            { Feeling = feeling; explicitlySettled = settled; }
+            internal FeelingReceipt(CharacterFeeling feeling, bool settled = false, BondChange bond = null)
+            { Feeling = feeling; explicitlySettled = settled; Bond = bond; }
+
+            internal FeelingReceipt WithBond(BondChange bond)
+            { return bond == Bond ? this : new FeelingReceipt(Feeling,explicitlySettled,bond); }
 
             internal string StatusAfterCommit(StoredPersona owner)
             {
@@ -263,7 +271,8 @@ namespace ZhihuPet
                 throw new System.IO.InvalidDataException("这次只收到标记，没有收到正文，可以重新发送。");
             // A model may repeat the legacy tag inside its speech. Never expose it or count both.
             var legacy = TakeReplyFeeling(ref reply,question);
-            return envelope.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : legacy;
+            var result = envelope.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : legacy;
+            return result.WithBond(envelope.TryGetValue("rapport",out field) ? ReadBond(question,field) : legacy.Bond);
         }
 
         private static FeelingReceipt ReadFeelingNote(ChatEntry question, object field)
@@ -299,7 +308,8 @@ namespace ZhihuPet
                 EverydayReaction + "这里没有前文。连说话对象都拿不准时，返回 {\"feeling\":null}。" +
                 "有触动时返回 {\"feeling\":{\"first\":\"主要感受\",\"second\":\"次要感受或空字符串\",\"quote\":\"用户原话\",\"strength\":\"轻、明显、强三选一\"}}。" +
                 ClosenessRule + "符合时可以在 feeling 里另给 close:true。" +
-                "感受从" + FeelingNames + "中选。" + QuoteRule + "仅报告事物位置时直接返回 {\"feeling\":null}；意外的变化、亲手做的尝试、有意思的想象都可以按人设反应。";
+                "感受从" + FeelingNames + "中选。" + QuoteRule + "仅报告事物位置时 feeling 填 null；意外的变化、亲手做的尝试、有意思的想象都可以按人设反应。" +
+                RapportRule + "可带顶层 rapport 对象，direction 为 closer 或 hurt，quote 为当前这句话的原文。单看当前这句话分不清就省略。";
             using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
                 budget.CancelAfter(TimeSpan.FromSeconds(12));
                 try {
@@ -308,7 +318,8 @@ namespace ZhihuPet
                         jsonReply:SupportsStructuredFeeling(endpoint,model)).ConfigureAwait(false);
                     var obj = Serializer().DeserializeObject(raw) as Dictionary<string,object>;
                     object field;
-                    return obj != null && obj.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : FeelingReceipt.Unconfirmed;
+                    var reaction = obj != null && obj.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : FeelingReceipt.Unconfirmed;
+                    return obj != null && obj.TryGetValue("rapport",out field) ? reaction.WithBond(ReadBond(question,field)) : reaction;
                 }
                 catch (Exception e) {
                     if (!(e is OperationCanceledException || e is TimeoutException || e is InvalidOperationException ||
@@ -321,6 +332,12 @@ namespace ZhihuPet
         private static readonly Regex FeelingLine = new Regex(@"[ \t]*\[\[feeling[:：](?<value>[^\r\n]*)\r?$",RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
         private static FeelingReceipt TakeReplyFeeling(ref string reply, ChatEntry question)
+        {
+            var bond = TakeBondLine(ref reply,question);
+            return TakeFeelingLine(ref reply,question).WithBond(bond);
+        }
+
+        private static FeelingReceipt TakeFeelingLine(ref string reply, ChatEntry question)
         {
             var lines = FeelingLine.Matches(reply);
             if (lines.Count != 0) reply = FeelingLine.Replace(reply,"").TrimEnd();
@@ -372,8 +389,14 @@ namespace ZhihuPet
             if (p.PauseEmotionalContinuity || String.IsNullOrWhiteSpace(input)) return;
             bool correction = CorrectFeeling.IsMatch(input) && (!AttributedSpeech.IsMatch(input) ||
                 Regex.IsMatch(input,@"^(?:我)?刚才.{0,6}(?:引用|转述|在开玩笑)"));
-            if (correction)
+            if (correction) {
+                // A clarification about the last turn withdraws just that turn's judgement.
+                var previous = p.Turns == null ? null : p.Turns.LastOrDefault(t=>t.Role=="user");
+                if (p.BondChanges != null && previous != null && previous.LearningId != null &&
+                    Regex.IsMatch(input,@"误会|听错|理解错|理解反|转述|引用|开玩笑|不是我|没有?说|没这个意思"))
+                    p.BondChanges.RemoveAll(c=>c.TurnId==previous.LearningId);
                 CharacterAffect.Retract(p,utc);
+            }
             var thread = p.OpenTopic;
             if (thread != null && utc >= thread.UntilUtc) p.OpenTopic = thread = null;
             if (input.Length > 300 || AttributedSpeech.IsMatch(input) || PrivateDetails.IsMatch(input)) return;
@@ -472,7 +495,7 @@ namespace ZhihuPet
             return null;
         }
 
-        internal void RecordChessResult(string persona, int[] cells, int last, int[] line, DateTime at)
+        internal void RecordChessResult(string persona, int[] cells, int last, int[] line, DateTime at, Guid round = default(Guid))
         {
             string[] places = { "左上","正上","右上","左侧","正中","右侧","左下","正下","右下" };
             if (cells == null || cells.Length != 9 || last < 0 || last >= 9 || cells[last] == 0 ||
@@ -482,6 +505,8 @@ namespace ZhihuPet
                 !won && cells.Contains(0)) return;
             bool recorded=Access(s => {
                 if (s.PersonaId != persona) return false;
+                if (round != Guid.Empty && !FinishCoinRound(s, CoinGame.Chess, round, won ? (cells[last] == 1 ? 4 : 1) : 2))
+                    return false;
                 var game = new ChessExperience { GameId = Guid.NewGuid().ToString("N"), AtUtc = at.ToUniversalTime(),
                     Result = won ? (cells[last] == 1 ? "用户胜" : "知乎娘胜") : "平局",
                     LastMove = (cells[last] == 1 ? "用户落在" : "知乎娘落在")+places[last],

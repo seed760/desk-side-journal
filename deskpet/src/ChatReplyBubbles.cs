@@ -23,6 +23,8 @@ namespace ZhihuPet
         private static readonly Regex Structured = new Regex(@"(?m)^(?:[ \t]*(?:`{3,}|~{3,}|[>#|]|[-*+]\s|\d+[.、)]\s*)| {4}|\t)|^\s*[{\[]|https?://|[`「」『』“”""]", RegexOptions.IgnoreCase);
         private static readonly Regex FenceOrMarker = new Regex(@"(?m)^ {0,3}(?:(?<fence>`{3,}|~{3,})[^\r\n]*\r?$|(?<marker>\[\[next\]\])[ \t]*)");
         private static readonly Regex BlankLine = new Regex(@"(?:\r\n|\n|\r(?!\n))(?:[^\S\r\n]*(?:\r\n|\n|\r(?!\n)))+");
+        private static readonly Regex JournalPrefix = new Regex(@"\A(?:[ \t]*【手记·(?:本轮用户发送|用户发送|知乎娘回复)｜(?:北京时间 [0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]) (?:[01][0-9]|2[0-3]):[0-5][0-9]|时间未记录|发送时间待核实)】[ \t]*(?:\r\n|\n|\r|\z))+");
+        private static readonly Regex DiscussesLabel = new Regex(@"【手记·|时间(?:戳|标签|标记|标注|格式)|手记.{0,6}(?:标记|标注|标签)|抄写|复述|照着念|复制.{0,8}(?:原文|行|标)|一字不差");
         private static readonly Regex InlineQuote = new Regex(@"“[^“”\r\n]*”|「[^「」\r\n]*」|『[^『』\r\n]*』|""[^""\r\n]*""");
 
         internal static bool Requested(string user)
@@ -58,9 +60,12 @@ namespace ZhihuPet
             if (ExactFormat.IsMatch(user) || user.Contains(Marker)) return new[] { reply };
             var parts = reply.Contains(Marker) ? MarkedParts(reply) : new List<string> { reply };
             if (parts.Count == 0) throw new System.IO.InvalidDataException("模型只返回了分隔符，请再发一次。");
-            if (DeclinesParts.IsMatch(user)) return new[] { String.Join("\n", parts) };
-            parts = parts.SelectMany(Paragraphs).ToList();
+            bool single = DeclinesParts.IsMatch(user);
+            if (!single) parts = parts.SelectMany(Paragraphs).ToList();
+            if (reply.Contains("【手记·") && !DiscussesLabel.IsMatch(user))
+                parts = parts.Select(p => JournalPrefix.Replace(p,"")).Where(p => !String.IsNullOrWhiteSpace(p)).ToList();
             if (parts.Count == 0) throw new System.IO.InvalidDataException("模型没有返回可显示的文字，请再发一次。");
+            if (single) return new[] { String.Join("\n", parts) };
             bool requested = Requested(user);
             bool demo = requested && DemoOnly.IsMatch(user);
             int desired = MaxParts;

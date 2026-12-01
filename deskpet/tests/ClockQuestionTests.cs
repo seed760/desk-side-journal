@@ -98,6 +98,58 @@ internal static class ClockQuestionTests
         Check(local(exact).Contains("查不到"),"A cleared transcript cannot be recovered from previous answers or letters");
     }
 
+    private static void QuotedRound(string dir)
+    {
+        var pet=new CompanionService("虚构角色，会故意把每个时间都说成五点。",dir);
+        DateTime now=new DateTime(2026,12,2,4,0,0,DateTimeKind.Utc), earlier=now.AddHours(-15);
+        string path=Path.Combine(dir,"companion.json");
+        const string caption="不对，我发错演出票了。抱歉，我说的是这件事";
+        const string link="https://www.zhihu.com/question/12345/answer/54321";
+        AddOldRound(dir,"［图片］ "+caption,"我看到那只纸船了。",earlier);
+        var state=CompanionService.ReadState(path); var owner=state.Character(state.PersonaId);
+        owner.Turns[1].SentAtUtc=earlier.AddMinutes(2);
+        owner.Turns[1].Sources=new System.Collections.Generic.List<ChatSource> { new ChatSource {Title="做一艘蓝色纸船", Url=link},
+            null, new ChatSource {Title="格式错误的隐藏门票",Url="not-a-zhihu-url"},
+            new ChatSource {Title="第四张隐藏的紫色门票",Url="https://www.zhihu.com/question/321/answer/456"} };
+        owner.Letters=new System.Collections.Generic.List<ChatLetter> {
+            new ChatLetter {Receipt="quiet:"+Guid.NewGuid().ToString("N"),Body="蓝纸卷起来很像浪。",SentAtUtc=earlier.AddMinutes(9)} };
+        File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+        for(int i=0;i<13;i++) AddOldRound(dir,"之后去看第"+i+"个沙丘","好。",earlier.AddHours(2).AddMinutes(i));
+        Func<string,string> local=q=>{
+            Check(pet.IsLocalFactQuestion(q,now),"Quoted question must be available without a model key: "+q);
+            return pet.SendAsync(q,CancellationToken.None,now).GetAwaiter().GetResult();
+        };
+        string q1="好 你现在对一下这条是什么时候发的“"+caption+"”";
+        Check(local(q1).Contains("你发这条消息的时间是北京时间 2026年12月1日 21:00") &&
+            local(q1).Contains("21:00"),"A dated caption beyond twelve rounds resolves to the same record on repeat");
+        Check(local("我上次说「"+caption+"」是什么时候？").Contains("21:00"),"Explicit sender of an old image caption");
+        Check(local("你说“我看到那只纸船了”是几点？").Contains("我发这条回复的时间是北京时间 2026年12月1日 21:02"),"The assistant's own later timestamp");
+        Check(local("“"+link+"”是什么时候发的？").Contains("21:02") &&
+            local("“蓝纸卷起来很像浪。”是什么时候发的？").Contains("这封来信的时间是北京时间 2026年12月1日 21:09"),"A link or a letter owns its own timestamp");
+        Check(local("「第四张隐藏的紫色门票」是什么时候发的").Contains("没找到") &&
+            local("「格式错误的隐藏门票」是什么时候发的").Contains("没找到"),"Only links the notebook actually rendered have a lookup time");
+        Check(local("「好。」是什么时候发的").Contains("多条") && local("「窗边那张橙色票根」是什么时候发的").Contains("没找到"),"Repeated and missing text cannot receive a guessed time");
+        AddOldRound(dir,"信封上贴着银色海星","那一笔少了点墨。",earlier);
+        state=CompanionService.ReadState(path); owner=state.Character(state.PersonaId);
+        owner.Turns[owner.Turns.Count-2].SentAtUtc=null;
+        File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+        Check(local("我说“信封上贴着银色海星”是什么时候？").Contains("没留下"),"Legacy text has no fabricated timestamp");
+        AddOldRound(dir,"帮我看看下周的校对安排","先校对青花图案。",earlier.AddMinutes(15));
+        state=CompanionService.ReadState(path); owner=state.Character(state.PersonaId);
+        owner.Turns[owner.Turns.Count-2].ExcludeFromContext=owner.Turns.Last().ExcludeFromContext=true;
+        File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+        Check(local("「帮我看看下周的校对安排」是什么时候发的").Contains("21:15"),"A visible legacy local answer is outside replay but still dated in the notebook");
+        AddOldRound(dir,"蓝伞还在车站吗","带回来了。",earlier);
+        state=CompanionService.ReadState(path); owner=state.Character(state.PersonaId);
+        owner.Turns.Last().ReadingScope="other-account";
+        File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+        Check(local("「蓝伞还在车站吗」是什么时候发的").Contains("没找到"),"Revoked text is unavailable to quoted lookup");
+        string other=pet.SavePersona(null,"新角色","这是另一份手记。"); pet.SelectPersona(other);
+        Check(local(q1).Contains("没找到"),"Selected character owns the quoted record");
+        foreach(string text in new[]{"帮我翻译“什么时候发的？”","如果有人问“信封”的发送时间该怎么回答？","“信封”是几点发的？再解释一下故事。"})
+            Check(!pet.IsLocalFactQuestion(text,now),"Quoting a time query or asking for another task stays in chat: "+text);
+    }
+
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(),"ZhihuDeskPet-clock-"+Guid.NewGuid().ToString("N"));
@@ -134,10 +186,9 @@ internal static class ClockQuestionTests
             var stamp = new DateTimeOffset(now);
             store.Add("校对周报", stamp.AddMinutes(25), stamp);
             foreach (string q in new[]{"现在几点了？顺便看看我今天有哪些待办？","我今天有哪些待办？顺便告诉我现在几点。"}) {
-                string answer = ask(q);
-                Check(answer.Contains("北京时间 00:00") && answer.Contains("校对周报") && answer.Contains("00:25"),"Mixed local query lost part: "+q);
+                Check(!pet.IsLocalFactQuestion(q),"A mixed clock and agenda question must reach the conversation model in full: "+q);
             }
-            Check(ask("第一项几点截止？").Contains("00:25"),"Still follows the mixed reply's task references");
+            Check(!pet.IsLocalFactQuestion("第一项几点截止？"),"A task follow-up uses the model's live task list");
             Check(ChatClock.Answer("不要猜测，我的待办明天几点截止？",now)==null,"The time of a task is not the current clock");
             foreach (string other in new[]{"纽约现在几点？","你觉得我今天几点睡？","你知道我昨天几点到的吗？","现在几点开门？",
                 "下午三点提前二十分钟是几点","不知道现在几点也挺好。","不要告诉我现在几点。","帮我翻译：现在几点？",
@@ -155,6 +206,7 @@ internal static class ClockQuestionTests
             Check(pet.History.Any(t => t.Content.Contains("北京时间 14:13") && t.Role=="assistant" && t.ExcludeFromContext),
                 "Local answer retained in journal and excluded from replay");
             PreviousRound(Path.Combine(dir,"previous-round"));
+            QuotedRound(Path.Combine(dir,"quoted-time"));
             Console.WriteLine("Local clock passed: current and previous Beijing times, screenshot wording, no-key chat, follow-ups, midnight, letters, privacy, restart and legacy history.");
         } catch (Exception ex) {
             Console.Error.WriteLine(ex.GetBaseException().Message); Environment.ExitCode=1;

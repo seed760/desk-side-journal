@@ -13,6 +13,12 @@ namespace ZhihuPet
     {
         public string Title { get; set; }
         public string Url { get; set; }
+
+        internal static IEnumerable<ChatSource> Displayed(List<ChatSource> sources)
+        {
+            return sources == null ? Enumerable.Empty<ChatSource>() : sources.Take(3)
+                .Where(s => s != null && !String.IsNullOrWhiteSpace(s.Title) && ZhihuOfficialClient.IsChatSourceUrl(s.Url));
+        }
     }
 
     internal enum ZhihuChatAction { Favorites, Search, Recommend, Capabilities, Profile }
@@ -84,6 +90,9 @@ namespace ZhihuPet
         {
             if (String.IsNullOrWhiteSpace(input) || input.Length > 180) return false;
             string text = ProfileText(input);
+            // A question about several desk features needs a single conversational answer.
+            // Explicit Zhihu searches have already been parsed before this permissions fallback.
+            if (Regex.IsMatch(text, @"待办|日程|天气|主动(?:开口|发言|来信|发消息)")) return false;
             if (!Regex.IsMatch(text, @"我(?:的)?(?:知乎|(?:个人)?主页)|我在知乎(?:上)?的?(?:主页|账号|账户)|知乎(?:上)?我的")) return false;
             if (Regex.IsMatch(text, @"[「」『』“”‘’""'：:]|不要|不想|不许|不希望|不用|别(?:人|看|读|查|去|再|打开|访问)|禁止|拒绝|不同意|" +
                 @"朋友|同事|同学|大家|路人|对方|其[他它]人|所有人|陌生人|(?<!其)他|她|翻译|转述|举例|设计|开发|写代码|假设|假如")) return false;
