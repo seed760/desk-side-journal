@@ -18,6 +18,14 @@ function Copy-MotionClips([string]$artDirectory, [string]$target) {
         Copy-Item -LiteralPath (Join-Path $artDirectory ("motions\" + $name + '.zip')) -Destination $destination -Force
     }
 }
+function Copy-Minigames([string]$projectDirectory, [string]$target) {
+    $destination = Join-Path $target 'minigames'
+    $null = New-Item -ItemType Directory -Path $destination -Force
+    foreach ($name in @('kanshan-run','kanshan-fight')) {
+        $source = Join-Path $projectDirectory ('minigames\' + $name)
+        Copy-Item -LiteralPath $source -Destination $destination -Recurse -Force -Exclude '*.test.cjs'
+    }
+}
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (-not (Test-Path (Join-Path $framework 'csc.exe'))) {
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'
@@ -69,9 +77,7 @@ if ($Release) {
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\maoken-zhuyuan\LICENSE.txt') -Destination (Join-Path $package 'MaokenZhuyuan-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\851mkpop\NOTICE.txt') -Destination (Join-Path $package '851MkPOP-NOTICE.txt')
         Copy-MotionClips (Join-Path $export "deskpet\art") $package
-        $games = Join-Path $package 'minigames'
-        $null = New-Item -ItemType Directory -Path $games
-        Copy-Item -LiteralPath (Join-Path $export 'deskpet\minigames\kanshan-run') -Destination $games -Recurse -Exclude '*.test.cjs'
+        Copy-Minigames (Join-Path $export 'deskpet') $package
         Copy-WebViewSdk $package
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\vendor\mood-tone\LICENSE.txt') -Destination (Join-Path $package 'mood-tone-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\naikai\LICENSE.txt') -Destination (Join-Path $package 'Naikai-LICENSE.txt')
@@ -97,6 +103,7 @@ $null = New-Item -ItemType Directory -Force -Path $outDir
 $argsBase = @('/nologo','/langversion:5','/utf8output','/codepage:65001','/optimize+','/platform:anycpu')
 Copy-WebViewSdk $outDir
 Copy-MotionClips (Join-Path $project "art") $outDir
+Copy-Minigames $project $outDir
 foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll')) {
     $argsBase += '/reference:' + (Join-Path $outDir $name)
 }

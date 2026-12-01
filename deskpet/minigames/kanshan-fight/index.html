@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f2e8">
+  <title>看山快打 · v0.1.0</title>
+  <link rel="icon" href="assets/hero-idle.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="engine.js" defer></script>
+  <script src="wallet.js" defer></script>
+  <script src="arena.js" defer></script>
+  <script src="fight.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+    <symbol id="mountain" viewBox="0 0 24 24"><path d="m2 19 8-14 4.5 8 2.5-4 5 10Zm5-8 3 2 2-2"/></symbol>
+    <symbol id="audio" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="silent" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4Zm5 4 6 6m0-6-6 6"/></symbol>
+    <symbol id="pause-icon" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.5"/></symbol>
+    <symbol id="guide-icon" viewBox="0 0 24 24"><path d="M3 5c4-1 6-.5 9 2 3-2.5 5-3 9-2v14c-4-1-6-.5-9 1-3-1.5-5-2-9-1ZM12 7v13"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+  </defs></svg>
+  <main>
+    <header class="mast">
+      <div class="brand">
+        <span class="seal" aria-hidden="true">武</span>
+        <div><h1>看山<span>快打</span></h1><p>单人街机 <i></i> v0.1.0</p></div>
+      </div>
+      <div class="utilities">
+        <div class="wallet" title="本机累计赢得的快打蓝币"><img src="assets/token.svg" alt=""><span id="wallet-label">我的蓝币</span><strong id="balance">0</strong></div>
+        <button class="icon-btn" id="sound" type="button" aria-label="关闭音效" title="关闭音效" aria-pressed="true"><svg><use href="#audio"/></svg></button>
+        <button class="icon-btn" id="help" type="button" aria-label="操作说明" title="操作说明"><svg><use href="#guide-icon"/></svg></button>
+      </div>
+    </header>
+
+    <section class="cabinet" aria-label="格斗擂台">
+      <div class="scoreboard">
+        <div class="fighter-hud" id="player">
+          <div class="who"><b class="side">1P</b><strong>刘看山</strong><span class="health"><b>10</b> / 10</span></div>
+          <div class="life" role="meter" aria-label="刘看山血量" aria-valuemin="0" aria-valuemax="10" aria-valuenow="10"></div>
+          <div class="energy"><div class="charges"></div><span class="ammo-label">气波 6/6</span></div>
+        </div>
+        <div class="round-clock"><span>ROUND</span><b id="round-num">01</b><small>/ 03</small></div>
+        <div class="fighter-hud enemy" id="cpu">
+          <div class="who"><b class="side">CPU</b><strong>赤衣师兄</strong><span class="health"><b>10</b> / 10</span></div>
+          <div class="life" role="meter" aria-label="赤衣师兄血量" aria-valuemin="0" aria-valuemax="10" aria-valuenow="10"></div>
+          <div class="energy"><div class="charges"></div><span class="ammo-label">气波 6/6</span></div>
+        </div>
+      </div>
+      <div class="arena" id="arena" tabindex="-1" aria-label="云顶道场，左右移动，上跳下蹲，J 普攻，K 发波">
+        <canvas id="world" width="960" height="370" aria-hidden="true"></canvas>
+        <span class="venue"><svg><use href="#mountain"/></svg>云顶道场</span>
+        <button class="arena-pause" type="button" id="pause" aria-label="暂停游戏" title="暂停游戏（P）" hidden><svg><use href="#pause-icon"/></svg></button>
+        <div class="overlay" id="overlay">
+          <div class="card">
+            <span class="eyebrow" id="eyebrow">第一局 · 轻松</span>
+            <h2 id="message">三局挑战</h2>
+            <p id="detail"><img src="assets/token.svg" alt="">每胜一局 +50 蓝币</p>
+            <button class="action" id="action" type="button" disabled><span>准备中</span><svg><use href="#arrow"/></svg></button>
+          </div>
+        </div>
+        <output id="announce" aria-live="polite" class="sr"></output>
+      </div>
+      <div class="rounds" aria-label="三局挑战进度">
+        <div class="round-chip" data-round="1" aria-current="step"><b>01</b><span>轻松</span><i></i><small>待开打</small></div>
+        <div class="round-chip" data-round="2"><b>02</b><span>吃力</span><i></i><small>待上场</small></div>
+        <div class="round-chip" data-round="3"><b>03</b><span>艰难</span><i></i><small>待上场</small></div>
+      </div>
+    </section>
+    <section class="controls" aria-label="操作台">
+      <div class="control-group"><div class="keypair"><button data-key="left" aria-label="向左移动">←</button><button data-key="right" aria-label="向右移动">→</button></div><span>移动</span></div>
+      <div class="control-group"><button data-key="jump" aria-label="跳跃">↑</button><span>跳跃</span></div>
+      <div class="control-group"><button data-key="crouch" aria-label="按住下蹲">↓</button><span>下蹲</span></div>
+      <div class="control-group strike"><button data-key="punch" aria-label="普通攻击">J</button><span>普攻</span></div>
+      <div class="control-group shot"><button data-key="wave" aria-label="发射气波">K</button><span>发波</span></div>
+      <p>按住 <kbd>↓</kbd> 出下段招式</p>
+    </section>
+    <p class="wallet-notice" id="wallet-notice" role="status" hidden></p>
+  </main>
+  <dialog id="guide" aria-labelledby="guide-title">
+    <form method="dialog"><button class="close" aria-label="关闭操作说明">×</button></form>
+    <h2 id="guide-title">招式指南</h2>
+    <dl>
+      <dt>走位</dt><dd><kbd>←</kbd> <kbd>→</kbd> 移动，<kbd>↑</kbd> 跳跃，按住 <kbd>↓</kbd> 下蹲。也可以用 WASD 或点按操作台。</dd>
+      <dt>攻防</dt><dd><kbd>J</kbd> 近身普攻，<kbd>K</kbd> 发波。站立或空中出上段，蹲下出下段。蹲躲上段，跳躲下段。</dd>
+      <dt>气波</dt><dd>双方各有 6 发，用完等待 6 秒回满。回气时仍可移动、闪躲和普攻。</dd>
+      <dt>三局</dt><dd>每局双方各 10 血，每次命中扣 1 血。三局都打完，每胜一局赚 50 蓝币，平局双方各得 0 枚。</dd>
+      <dt>暂停</dt><dd><kbd>P</kbd> 或 <kbd>Esc</kbd> 暂停。切出窗口会自动暂停，回来后可继续。</dd>
+    </dl>
+  </dialog>
+</body>
+</html>

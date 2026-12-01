@@ -98,6 +98,17 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $released $gameAsset)) -or
             !($checksums -match ([regex]::Escape($gameAsset) + '$'))) { throw "Missing packaged game asset: $asset" }
     }
+    $fight = Join-Path $project 'minigames\kanshan-fight'
+    foreach ($asset in Get-ChildItem -LiteralPath $fight -File -Recurse) {
+        $relative = 'minigames/kanshan-fight/' + $asset.FullName.Substring($fight.Length + 1).Replace('\','/')
+        $packaged = Join-Path $released $relative
+        if ($asset.Name -like '*.test.cjs') {
+            if (Test-Path -LiteralPath $packaged) { throw "Development test copied into the game: $relative" }
+        } elseif (!(Test-Path -LiteralPath $packaged) -or
+            $checksums -notcontains ((Get-FileHash -LiteralPath $packaged).Hash + '  ' + $relative)) {
+            throw "Missing game asset or checksum: $relative"
+        }
+    }
     foreach ($name in @('Microsoft.Web.WebView2.Wpf.dll','Microsoft.Web.WebView2.Core.dll','runtimes/win-x64/native/WebView2Loader.dll','runtimes/win-arm64/native/WebView2Loader.dll','runtimes/win-x86/native/WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $name)).Hash + '  ' + $name)) { throw "Missing WebView2 package asset $name" }
     }

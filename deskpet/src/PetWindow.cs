@@ -334,6 +334,7 @@ namespace ZhihuPet
             Add(menu, "知乎娘提醒", delegate { OpenPage("notices"); });
             Add(menu, "专注计时", delegate { OpenPage("focus"); }, null, "F");
             Add(menu, "一起下三子棋", delegate { OpenPage("game"); }, null, "G");
+            foreach (var entry in openKanshanGame) Add(menu, entry.Key, entry.Value);
             Add(menu, "查天气", OpenWeather, null, "W");
             Add(menu, "看山的小知识", delegate { RequestKnowledge(true); });
             Add(menu, PhoneActive ? "收起手机" : "看看手机", TogglePhone).IsEnabled = !prefs.Sleeping && !panel.WaitingForReply;
