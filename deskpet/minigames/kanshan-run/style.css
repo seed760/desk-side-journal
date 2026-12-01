@@ -20,7 +20,7 @@ body {
   display: grid; align-content: center;
 }
 .symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
-main { width: min(1040px, calc(100% - 9vw)); margin: 38px auto 50px; }
+main { width: min(1040px, calc(100% - 9vw)); margin: 38px auto 42px; }
 .mast { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 0 4px 19px; }
 .wordmark { display: flex; gap: 14px; align-items: center; }
 .crest { width: 61px; height: 61px; transform: rotate(-5deg); }

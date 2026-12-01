@@ -216,12 +216,16 @@
         const p = game.player;
         const altitude = Math.min(1, (KanshanRun.GROUND - p.y) / 140);
         oval(p.x, KanshanRun.GROUND + 1, 25 - 11 * altitude, 4.2 - 1.6 * altitude, "rgba(94,126,140," + (.32 - .12 * altitude) + ")");
-        let pose = Math.floor(clock * (12 + game.speed / 150)) % 8;
+        const stride = Math.floor(game.travel / 18);
+        let pose = stride % 8;
         if (game.phase === "ready") pose = 9;
         else if (game.phase === "over") pose = 10;
         else if (!p.grounded) pose = 8;
-        const h = p.ducking ? 38 : 79, w = p.ducking ? 68 : h * 240 / 280;
-        if (ready) ctx.drawImage(sprite, pose * 240, 0, 240, 280, p.x - w / 2, p.y - h + 1, w, h);
+        else if (p.ducking) pose = 11 + stride % 2;
+        // Every pose uses the same cell and ground line, including the two tucked strides.
+        const spriteScale = 0.35;
+        if (ready) ctx.drawImage(sprite, pose * 240, 0, 240, 280,
+            p.x - 120 * spriteScale, p.y - 276 * spriteScale, 240 * spriteScale, 280 * spriteScale);
         if (game.phase === "running" && p.grounded) {
             for (let i = 0; i < 3; i++) {
                 const t = (clock * 2.5 + i / 3) % 1;
@@ -274,7 +278,7 @@
     window.addEventListener("resize", resize);
     sprite.onload = () => { ready = true; action.disabled = false; syncPhase(); invalidate(); };
     sprite.onerror = () => { $("message").textContent = "看山的动画未能载入"; action.hidden = true; };
-    sprite.src = "assets/kanshan.png";
+    sprite.src = "assets/kanshan.png?v=0.1.1";
     showSound();
     resize();
 })();

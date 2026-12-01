@@ -35,3 +35,40 @@ function Test-SprintStudy([string]$study) {
 foreach ($name in @('sprint-v2.png', 'sprint-v3.png')) {
     Test-SprintStudy (Join-Path (Split-Path $suite) ('assets\studies\' + $name))
 }
+
+# Check the deployed character at game scale so empty cells, an old atlas, and
+# crouch poses tall enough to overlap a low bird are caught by the regression.
+$atlas = [System.Drawing.Bitmap]::new((Join-Path (Split-Path $suite) 'assets\kanshan.png'))
+try {
+    if ($atlas.Width -ne 13 * 240 -or $atlas.Height -ne 280) { throw 'Expected 13 character poses.' }
+    $footprints = [System.Collections.Generic.HashSet[string]]::new()
+    for ($i = 0; $i -lt 13; $i++) {
+        $rect = [System.Drawing.Rectangle]::new($i * 240, 0, 240, 280)
+        $cell = $atlas.Clone($rect, $atlas.PixelFormat)
+        try {
+            $icon = [System.Drawing.Bitmap]::new($cell, 84, 98)
+            try {
+                $footprint = [Text.StringBuilder]::new()
+                $lowest = -1
+                $highest = $icon.Height
+                for ($y = 0; $y -lt $icon.Height; $y++) {
+                    for ($x = 0; $x -lt $icon.Width; $x++) {
+                        $solid = $icon.GetPixel($x, $y).A -ge 128
+                        if ($solid) {
+                            if ($x -eq 0 -or $x -eq $icon.Width - 1 -or $y -eq 0 -or $y -eq $icon.Height - 1) {
+                                throw "Character pose $i is clipped at its cell boundary."
+                            }
+                            $highest = [Math]::Min($highest, $y)
+                            $lowest = $y
+                        }
+                        $null = $footprint.Append([int]$solid)
+                    }
+                }
+                if ($lowest -lt 0 -or !$footprints.Add($footprint.ToString())) { throw "Empty or repeated character pose $i." }
+                if ($i -ge 11 -and (97 - $highest -ge 37 -or $lowest -lt 92)) {
+                    throw "Crouch pose $i must stay grounded and fit below the low bird."
+                }
+            } finally { $icon.Dispose() }
+        } finally { $cell.Dispose() }
+    }
+} finally { $atlas.Dispose() }
