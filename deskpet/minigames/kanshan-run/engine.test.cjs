@@ -279,7 +279,7 @@ function canClearPairWithoutDrop(metres, random, arcs, arrivalPhase) {
     game.obstacleCount = 10;
     game.extendCourse();
     const rocks = game.obstacles.slice(0, 2);
-    assert.ok(rocks.length === 2 && rocks.every(o => o.kind === "rock" && o.h === 120));
+    assert.ok(rocks.length === 2 && rocks.every(o => o.variant === "large"));
     const positions = rocks.map(o => o.x);
     game.obstacles = rocks;
     game.nextObstacleAt = Infinity;
@@ -355,7 +355,8 @@ test("denser random courses reach 8000 m in three minutes at 30, 60 and 120 Hz",
                 }
                 seen.add(next.variant || next.kind);
                 tokenCount += 3;
-                if (next.h === 120 && after && after.h === 120) {
+                if (next.variant === "large" && after?.variant === "large" &&
+                    after.x - next.x < game.speed * .7) {
                     assert.ok(game.distance > 3400);
                     dropAt = next;
                     pairCount++;
@@ -392,6 +393,45 @@ test("denser random courses reach 8000 m in three minutes at 30, 60 and 120 Hz",
         assert.ok(game.obstacles.length < 7 && game.tokens.length < 20);
     }
     assert.ok(totalObstacles >= 390, `expected a denser course, found ${totalObstacles} obstacles`);
+});
+
+test("the late rock pair leaves time to land by the low token and make a separate second jump", () => {
+    for (const metres of [3500, 5750, 8000]) {
+        for (const roll of [0, .999999]) {
+            for (const pauseFrames of [6, 7, 8, 9]) {
+                const game = new Game(() => roll);
+                game.start();
+                game.obstacles = [];
+                game.tokens = [];
+                game.nextObstacleAt = Infinity;
+                game.travel = metres * 16;
+                game.tick(1 / 120);
+                // The first summit arrives about 0.4 seconds into a held jump.
+                game.placeDropPair(game.player.x + game.speed * .34, game.speed);
+                const second = game.obstacles[1];
+                const cue = game.tokens.find(token => token.y >= GROUND - 40);
+                assert.ok(cue);
+                game.jump();
+                while (game.phase === "running" && cue.x - game.player.x > game.speed * .05) {
+                    game.tick(1 / 120);
+                }
+                game.releaseJump();
+                game.setDuck(true);
+                game.tick(1 / 60);
+                game.setDuck(false);
+                // Vary the time between the two key presses from 100 to 150 ms.
+                runFrames(game, pauseFrames - 1);
+                assert.equal(game.player.grounded, true);
+                assert.ok(!game.tokens.includes(cue), "picked up the low token on the landing");
+                game.jump();
+                runFrames(game, 60);
+                const sample = `${metres} m, roll ${roll}, second jump after ${pauseFrames}/60 s`;
+                assert.equal(game.phase, "running", sample);
+                assert.ok(second.x + second.w < game.player.x, sample);
+                assert.ok(game.coins >= 4, sample);
+            }
+        }
+    }
 });
 
 // Exercise each real course shape in isolation at an exact speed. The

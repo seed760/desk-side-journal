@@ -214,19 +214,19 @@
         }
 
         placeDropPair(x, speed) {
-            // Scale horizontal separation with speed so the gap keeps a
-            // playable input window. The two high summits force distinct jumps.
-            const separation = speed * (.510 + .013 * this.random());
+            // Keep time to land and press jump again as the course speeds up.
+            // The summits still require a drop between the two jumps.
+            const separation = speed * (.590 + .007 * this.random());
             for (const left of [x, x + separation]) {
                 const rock = makeObstacle("large", left, speed);
-                rock.h = 120;
+                rock.h = 130;
                 rock.y = GROUND - rock.h;
                 this.obstacles.push(rock);
             }
             const width = ROCK_SIZES.large[0];
             const first = x + width / 2, second = first + separation;
             for (const [center, lift] of [[first - speed * .16, 117], [first, 140],
-                [first + speed * .19, 21], [second, 140], [second + speed * .16, 117]]) {
+                [first + speed * .15, 21], [second, 140], [second + speed * .16, 117]]) {
                 this.tokens.push({ x: center, y: GROUND - lift, r: 13 });
             }
             return separation + width;
