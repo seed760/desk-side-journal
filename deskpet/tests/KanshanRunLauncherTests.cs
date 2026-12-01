@@ -63,6 +63,45 @@ namespace ZhihuPet
             return result.GetAwaiter().GetResult();
         }
 
+        private static void CheckScenery(WebView2 view)
+        {
+            // Use the shipped renderer at the same position and clock so any differences
+            // come from the environment, then advance only the clock to check snowfall.
+            Check(Script(view, @"(() => {
+                const canvas = document.createElement('canvas');
+                canvas.width = KanshanRun.WIDTH;
+                canvas.height = KanshanRun.HEIGHT;
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                function pixels(night, snow, time) {
+                    KanshanScenery.draw(ctx, 6000, night, snow, time);
+                    return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+                }
+                function skyLight(data) {
+                    let sum = 0;
+                    for (let i = 0; i < canvas.width * 60 * 4; i += 4)
+                        sum += data[i] * .213 + data[i + 1] * .715 + data[i + 2] * .072;
+                    return sum;
+                }
+                function different(a, b) {
+                    return a.some((value, i) => Math.abs(value - b[i]) > 8);
+                }
+                function finishesSmoothly(finalSnow) {
+                    const step = 1 / 72;
+                    const before = pixels(1 - step, finalSnow ? 1 - step : step, 5);
+                    const after = pixels(1, finalSnow, 5);
+                    // Check mountain edges and translucent pine needles on the final fade frame.
+                    return after.every((value, i) => Math.abs(value - before[i]) < 20);
+                }
+                const day = pixels(0, 0, 5), night = pixels(1, 0, 5);
+                const daySnow = pixels(0, 1, 5), nightSnow = pixels(1, 1, 5);
+                return skyLight(night) < skyLight(day) * .75 &&
+                    skyLight(nightSnow) < skyLight(daySnow) * .75 &&
+                    different(day, daySnow) && different(night, nightSnow) &&
+                    different(daySnow, pixels(0, 1, 5.25)) && different(nightSnow, pixels(1, 1, 5.25)) &&
+                    finishesSmoothly(0) && finishesSmoothly(1);
+            })()") == "true", "The packaged day and night scenes animate snowfall and finish their transitions smoothly.");
+        }
+
         private static void CheckTray(Application app, string root)
         {
             string data = Path.Combine(root, "data");
@@ -88,6 +127,7 @@ namespace ZhihuPet
                 Wait(() => Script(view, "!!document.querySelector('#action') && !document.querySelector('#action').disabled") == "true",
                     "The real sprite loaded and the start button is enabled.");
                 Check(view.CoreWebView2.Source == "https://kanshan-run.invalid/index.html", "The native window hosts the local bundle.");
+                CheckScenery(view);
                 // Send both presses between physics updates, as can happen on a 30 Hz display.
                 // Observe the page's live game so this covers the keyboard handler as well as physics.
                 Check(Script(view, @"(() => {

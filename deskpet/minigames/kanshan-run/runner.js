@@ -14,8 +14,10 @@
     const crouching = new Set();
     const particles = [];
     const storageKey = "kanshan-run.v1.";
+    const environmentFadeSeconds = 1.2;
     let lastTime = 0, frame = 0, clock = 0, audio = null, ready = false;
     let gaitCycle = 0;
+    let night = 0, snow = 0;
     let scale = 1, cropY = 0;
 
     function read(key) {
@@ -90,7 +92,11 @@
         if (!ready || game.phase === "running") return;
         enableAudio(); releaseInputs();
         if (game.phase === "paused") game.resume();
-        else { particles.length = 0; clock = 0; gaitCycle = 0; game.start(); }
+        else {
+            particles.length = 0;
+            clock = 0; gaitCycle = 0; night = 0; snow = 0;
+            game.start();
+        }
         syncPhase();
         screen.focus({preventScroll: true});
         lastTime = 0;
@@ -196,7 +202,7 @@
     function paint() {
         ctx.setTransform(scale, 0, 0, scale, 0, -cropY);
         ctx.lineCap = "round"; ctx.lineJoin = "round";
-        KanshanScenery.draw(ctx, game.travel);
+        KanshanScenery.draw(ctx, game.travel, night, snow, clock);
         marker();
         for (const obstacle of game.obstacles) KanshanHazards.draw(ctx, obstacle, clock);
         for (const t of game.tokens) token(t);
@@ -242,6 +248,9 @@
                 particles.push({x: pickup.x, y: pickup.y, age: 0});
                 note(835, 835, .085, .07); note(1250, 1250, .13, .055, .055);
             }
+            const fade = elapsed / environmentFadeSeconds;
+            night = game.environment.night ? Math.min(1, night + fade) : Math.max(0, night - fade);
+            snow = game.environment.snow ? Math.min(1, snow + fade) : Math.max(0, snow - fade);
             if (game.phase === "over") {
                 note(265, 115, .28, .09);
                 if (game.distance > best) {

@@ -103,9 +103,15 @@
         return dx * dx + dy * dy <= token.r * token.r;
     }
 
+    // Weather draws must not consume the random sequence used to generate the course.
+    function randomWeather() {
+        return globalThis.crypto.getRandomValues(new Uint32Array(1))[0] / 0x100000000;
+    }
+
     class Game {
-        constructor(random = Math.random) {
+        constructor(random = Math.random, environmentRandom = randomWeather) {
             this.random = random;
+            this.environmentRandom = environmentRandom;
             this.reset("ready");
         }
 
@@ -113,6 +119,8 @@
             this.phase = phase;
             this.travel = 0;
             this.distance = 0;
+            this.environment = { night: false, snow: false };
+            this.nextEnvironmentAt = 1500;
             this.coins = 0;
             this.speed = speedAt(0);
             this.player = { x: PLAYER_X, y: GROUND, grounded: true, ducking: false };
@@ -172,6 +180,25 @@
             if (this.phase !== "paused") return;
             this.phase = "running";
             this.player.ducking = this.duckHeld && this.player.grounded;
+        }
+
+        updateEnvironment() {
+            while (this.distance >= this.nextEnvironmentAt) {
+                if (this.nextEnvironmentAt === 1500) {
+                    this.environment = { night: true, snow: false };
+                    this.nextEnvironmentAt = 2500;
+                    continue;
+                }
+                if (this.nextEnvironmentAt === 2500) {
+                    this.environment = { night: true, snow: true };
+                } else {
+                    // Choose between changing the light, the snow, or both.
+                    const change = Math.floor(this.environmentRandom() * 3);
+                    const { night, snow } = this.environment;
+                    this.environment = { night: change === 1 ? night : !night, snow: change === 0 ? snow : !snow };
+                }
+                this.nextEnvironmentAt += 1500;
+            }
         }
 
         placeObstacle(type, x, speed) {
@@ -282,6 +309,7 @@
             this.travel += movement;
             this.speed = speedAt(this.travel);
             this.distance = Math.floor(this.travel / METRE);
+            if (this.distance >= this.nextEnvironmentAt) this.updateEnvironment();
 
             const player = this.player;
             if (!player.grounded) {

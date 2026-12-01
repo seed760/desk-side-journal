@@ -163,6 +163,69 @@ test("a run plays the same across render rates", () => {
     assert.deepEqual(sample(60), sample(120));
 });
 
+test("weather changes on the distance markers, freezes on pause and resets to a clear morning", () => {
+    const rolls = [0, .5, .99, .5];
+    let draws = 0;
+    const game = new Game(seededRandom(3), () => rolls[draws++]);
+    const clearDay = { night: false, snow: false }, clearNight = { night: true, snow: false };
+    const snowyDay = { night: false, snow: true }, snowyNight = { night: true, snow: true };
+    assert.deepEqual(game.environment, clearDay);
+    game.start();
+    game.obstacles = [];
+    game.nextObstacleAt = Infinity;
+    for (const [metres, expected] of [
+        [1500, clearNight], [2500, snowyNight], [4000, snowyDay],
+        [5500, clearDay], [7000, snowyNight], [8500, clearNight]
+    ]) {
+        const previous = game.environment;
+        game.travel = (metres - 1) * 16 - game.speed / 120;
+        game.tick(1 / 120);
+        assert.equal(game.distance, metres - 1);
+        assert.equal(game.environment, previous);
+        game.pause();
+        game.tick(.2);
+        assert.equal(game.distance, metres - 1);
+        assert.equal(game.environment, previous);
+        game.resume();
+        game.travel = metres * 16 - game.speed / 120;
+        game.tick(1 / 120);
+        assert.equal(game.distance, metres);
+        assert.deepEqual(game.environment, expected);
+        assert.notDeepEqual(game.environment, previous);
+    }
+    assert.equal(draws, 4);
+    game.start();
+    assert.deepEqual(game.environment, clearDay);
+    assert.equal(game.nextEnvironmentAt, 1500);
+});
+
+test("weather rolls are reproducible and independent of obstacles and tokens", () => {
+    function sample(weatherSeed) {
+        const game = new Game(seededRandom(8), seededRandom(weatherSeed));
+        game.start();
+        game.player.x = -10000; // Let the normal course and weather generators run without collisions.
+        const course = [], weather = [];
+        let previous = game.environment, last = null;
+        while (game.distance < 16000) {
+            game.tick(.2);
+            if (game.environment !== previous) {
+                weather.push(game.environment);
+                previous = game.environment;
+            }
+            const upcoming = game.obstacles.at(-1);
+            if (upcoming && upcoming !== last) {
+                course.push([game.travel + upcoming.x, upcoming.kind, upcoming.variant, game.tokens.at(-1)?.x]);
+                last = upcoming;
+            }
+        }
+        return { course, weather };
+    }
+    const first = sample(7), alternative = sample(521);
+    assert.deepEqual(sample(7).weather, first.weather);
+    assert.notDeepEqual(first.weather, alternative.weather);
+    assert.deepEqual(first.course, alternative.course);
+});
+
 test("speed reaches its milestones, stays capped after 8000 m and resets on restart", () => {
     const game = new Game();
     game.start();
