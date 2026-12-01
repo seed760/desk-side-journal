@@ -117,6 +117,20 @@ namespace ZhihuPet
             RefreshReadingDesk();
         }
 
+        private CheckBox LetterSource(string caption, string tip, Func<bool> muted, Action<bool> setMuted)
+        {
+            var check = new CheckBox { Content = caption, IsChecked = !muted(), ToolTip = tip,
+                FontSize = 13, FontFamily = Paper.Face, Foreground = Paper.Soft, Margin = new Thickness(0, 0, 14, 3) };
+            AutomationProperties.SetName(check, "来信话题：" + caption);
+            check.Click += delegate {
+                bool previous = muted();
+                setMuted(check.IsChecked != true);
+                try { DesktopPrefs.Save(service.DataDirectory); }
+                catch (Exception ex) { setMuted(previous); check.IsChecked = !previous; ReadingFeedback(ex.Message); }
+            };
+            return check;
+        }
+
         private void BuildReadingDesk(StackPanel form)
         {
             bool allowed = DesktopPrefs.AllowZhihuReading;
@@ -137,13 +151,24 @@ namespace ZhihuPet
             var letters = new CheckBox { Content = "允许她偶尔来信", IsChecked = !DesktopPrefs.MuteLetters,
                 FontSize = 14, FontFamily = Paper.Face, Foreground = Paper.Ink, Margin = new Thickness(0,6,0,0) };
             letters.ToolTip = "每累计 10–45 分钟，她可以捎来一到三条短消息，也可以保持安静。看山小知识单独按 20–120 分钟计时；休息、专注、收起或退出会暂停，下次接着算。";
+            var occasions = new WrapPanel { Margin = new Thickness(18, 5, 0, 0), IsEnabled = !DesktopPrefs.MuteLetters };
+            var topics = Paper.Text("来信可以聊", 13, Paper.Ink);
+            topics.Margin = new Thickness(0, 0, 12, 3); occasions.Children.Add(topics);
+            occasions.Children.Add(LetterSource("待办", "偶尔提起手记中的安排。截止提醒仍在提醒栏单独显示。",
+                () => DesktopPrefs.MuteAgendaLetters, v => DesktopPrefs.MuteAgendaLetters = v));
+            occasions.Children.Add(LetterSource("北京时间", "按北京日历找话题。",
+                () => DesktopPrefs.MuteTimeLetters, v => DesktopPrefs.MuteTimeLetters = v));
+            occasions.Children.Add(LetterSource("天气", "只用天气页最近查到的观测。",
+                () => DesktopPrefs.MuteWeatherLetters, v => DesktopPrefs.MuteWeatherLetters = v));
             letters.Click += delegate {
                 bool previous = DesktopPrefs.MuteLetters;
                 DesktopPrefs.MuteLetters = letters.IsChecked != true;
                 try { DesktopPrefs.Save(service.DataDirectory); }
                 catch (Exception ex) { DesktopPrefs.MuteLetters = previous; letters.IsChecked = !previous; ReadingFeedback(ex.Message); }
+                occasions.IsEnabled = !DesktopPrefs.MuteLetters;
             };
             controls.Children.Add(letters);
+            controls.Children.Add(occasions);
             var paceRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
             var label = Paper.Text("阅读效率", 13, Paper.Soft); label.Margin = new Thickness(0, 0, 10, 0); paceRow.Children.Add(label);
             var pace = Paper.Choice();

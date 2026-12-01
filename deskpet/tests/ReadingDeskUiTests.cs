@@ -250,6 +250,60 @@ namespace ZhihuPet
                 if (panel != null) panel.ShutdownPanel();
             }
         }
+        private static void LetterSourceSwitches(DeskPanel panel, CompanionService service)
+        {
+            string[] keys = { "agenda", "time", "weather" };
+            string[] labels = { "待办", "北京时间", "天气" };
+            var boxes = Find<CheckBox>(panel).ToList();
+            for (int i = 0; i < keys.Length; i++) {
+                var box = boxes.Single(b => AutomationProperties.GetName(b) == "来信话题：" + labels[i]);
+                Check(box.IsChecked == true && service.AllowsOccasion(keys[i]), "Saved older preferences allow " + keys[i]);
+                box.IsChecked = false; box.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(!service.AllowsOccasion(keys[i]) && service.AllowsOccasion(keys[(i+1)%keys.Length]), "Only this source is muted");
+                box.IsChecked = true; box.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            }
+            var letters = boxes.Single(b => Equals(b.Content, "允许她偶尔来信"));
+            var weather = boxes.Single(b => Equals(b.Content, "天气"));
+            letters.IsChecked = false; letters.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(!weather.IsEnabled && keys.All(k => !service.AllowsOccasion(k)), "Muting all letters keeps individual choices");
+            letters.IsChecked = true; letters.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(weather.IsEnabled && keys.All(service.AllowsOccasion), "Unmuting letters restores individual choices");
+        }
+
+        private static void AgendaLetterAtDesk(string directory)
+        {
+            var prefs = new DesktopPreferences { MuteTimeLetters = true, MuteWeatherLetters = true, MuteKnowledge = true };
+            prefs.Save(directory);
+            var service = new CompanionService("喜欢剪纸。", directory);
+            var now = DateTimeOffset.UtcNow;
+            new AgendaStore(directory).Add("校对纸鹤图样", now.AddHours(2), now);
+            DeskPanel panel = null;
+            PetWindow pet = null;
+            using (var model = new ReadingModel()) {
+                try {
+                    service.SaveProfile(null, "桌边来信测试", model.Url, "test-reader", "", true);
+                    panel = new DeskPanel(service) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
+                    panel.Show(); panel.Navigate("chat"); Pump(panel);
+                    pet = new PetWindow(panel, directory) { Opacity = 0, IsHitTestVisible = false, ShowActivated = false };
+                    pet.Show(); Pump(pet);
+                    var received = model.ReplyText("【这一处】\n我也想留一张。");
+                    Due(pet, false);
+                    Until(pet, () => service.Transcript.Any(t => t.Role == "letter" && t.Content.Contains("校对纸鹤图样")),
+                        "The normal pet timer must publish a real agenda-based letter without a Zhihu account.");
+                    received.GetAwaiter().GetResult();
+                    Until(panel, () => Find<TextBox>(panel).Any(t => t.IsReadOnly && t.IsVisible && t.Text.Contains("校对纸鹤图样")),
+                        "The open notebook must receive the local agenda fact.");
+                    var bubble = (Border)PetField("bubble").GetValue(pet);
+                    var text = (TextBlock)PetField("bubbleText").GetValue(pet);
+                    Check(bubble.IsVisible && text.Text.Contains("校对纸鹤图样"), "A voluntary desk letter reaches the pet bubble.");
+                }
+                finally {
+                    if (pet != null) { pet.Cleanup(); pet.Hide(); }
+                    if (panel != null) panel.ShutdownPanel();
+                }
+            }
+        }
+
         private static void Snapshot(Window panel)
         {
             string output = Environment.GetEnvironmentVariable("ZHIHUDESKPET_READING_PREVIEW");
@@ -268,6 +322,7 @@ namespace ZhihuPet
             try
             {
                 FrozenSchedule(Path.Combine(temp,"freeze"));
+                AgendaLetterAtDesk(Path.Combine(temp,"desk-letter"));
                 var account = new ZhihuAccountService(temp,new ZhihuOfficialClient(OfficialFixture.Get));
                 account.ConnectAsync("reading-ui-fixture",CancellationToken.None).GetAwaiter().GetResult();
                 var service = new CompanionService("你喜欢天文。",temp,account);
@@ -280,6 +335,7 @@ namespace ZhihuPet
                 panel.Navigate("settings"); Pump(panel); Click(panel,"知乎"); Click(panel,"阅读手帐");
                 Check(!Find<Button>(panel).Any(b => Equals(b.Content,"现在读一篇") || Equals(b.Content,"收一封来信")) &&
                     !DesktopPreferences.Load(temp).AllowZhihuReading && OfficialFixture.Searches == 0,"Starts paused, without manual read or claim actions.");
+                LetterSourceSwitches(panel,service);
                 using (var model = new ReadingModel())
                 {
                     service.SaveProfile(null,"阅读测试",model.Url,"test-reader","",true);

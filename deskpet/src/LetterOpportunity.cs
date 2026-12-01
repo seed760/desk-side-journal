@@ -40,11 +40,22 @@ namespace ZhihuPet
         private static readonly Regex Ending = new Regex(@"(?:^|[，,。\s])(?:那我先睡了|我去睡了|我先睡了|晚安|明天见|先聊到这[里儿]?)[啦啊吧呀了~～。.！!\s]*$");
         private static bool LeaveConversationQuiet(StoredPersona owner, DateTime now)
         {
-            if (owner.Turns.Count < 2) return false;
-            var user = owner.Turns[owner.Turns.Count - 2];
-            var answer = owner.Turns.Last();
-            if (user.ForwardedQuote)
-                return answer.SentAtUtc.HasValue && Fresh(answer.SentAtUtc.Value,now,TimeSpan.FromMinutes(2));
+            for (int i = owner.Turns.Count - 2; i >= 0; i -= 2) {
+                var user = owner.Turns[i];
+                var answer = owner.Turns[i+1];
+                // Asking the clock or checking the agenda doesn't withdraw an earlier
+                // request for quiet. Give the current exchange a little room as well.
+                if (user.ForwardedQuote || user.ExcludeFromContext && answer.ExcludeFromContext) {
+                    if (answer.SentAtUtc.HasValue && Fresh(answer.SentAtUtc.Value,now,TimeSpan.FromMinutes(2))) return true;
+                    continue;
+                }
+                return QuietAfter(user,answer,now);
+            }
+            return false;
+        }
+
+        private static bool QuietAfter(ChatEntry user, ChatEntry answer, DateTime now)
+        {
             if (user.ExcludeFromContext || user.PictureId != null || user.DiscussionExcerpt != null ||
                 !answer.SentAtUtc.HasValue || AttributedSpeech.IsMatch(user.Content)) return false;
             if (NeedQuiet.IsMatch(user.Content)) {

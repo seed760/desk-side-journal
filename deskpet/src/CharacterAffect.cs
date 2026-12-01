@@ -243,6 +243,8 @@ namespace ZhihuPet
             var target = recent == null ? events.Where(e => e.Gift == null).OrderByDescending(e => e.AtUtc).FirstOrDefault() :
                 events.FirstOrDefault(e => e.Gift == null && e.AtUtc == recent.AtUtc);
             if (target != null) events.Remove(target);
+            if (recent != null && owner.SharedMoments!=null)
+                owner.SharedMoments.RemoveAll(m => m.Kind=="close" && m.AtUtc==recent.AtUtc && m.Detail==recent.Quote);
             owner.AffectEvents = events;
             owner.Feeling = null;
             owner.FeelingClearedUtc = now;

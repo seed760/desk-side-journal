@@ -369,6 +369,7 @@ namespace ZhihuPet
                     enabled ? "已开启心情延续。" : "已放下心情和待续话头。"),
                 delegate { SettingAction(delegate { service.ClearExperience(who.Id); }, "已放下此刻的心情和待续话头。"); });
             form.Children.Add(mood);
+            form.Children.Add(new RelationshipJournalCard(service,who.Id,Confirm));
             form.Children.Add(new MemoryAtlasView(service, delegate {
                 selectedPersona = who.Id; newPersona = false; settingsPart = "persona";
                 settingsMessage = ""; RefreshStage();

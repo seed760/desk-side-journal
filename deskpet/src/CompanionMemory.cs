@@ -85,7 +85,7 @@ namespace ZhihuPet
         private static readonly Regex DirectRequest = new Regex(@"^(?:请|麻烦|(?:我)?希望|跟我|和我|你|先|别|不要|少用|别用|说话|回复|回答|聊天)");
         private static readonly Regex InteractionAction = new Regex(
             @"听我(?:说|讲|吐槽)|我(?:说|讲)完|给(?:我)?建议|(?:给我?|说明|说|讲|告诉我)(?:一下)?(?:结论|重点|理由|原因|步骤|你的选择)|" +
-            @"(?:反问|追问|连续提问|问号|安慰我|叫我|称呼我)|(?:说话|语气|回答|回复|解释).{0,10}(?:简短|简单|直接|具体|详细|温柔|客气|正式)|" +
+            @"(?:反问|追问|连续提问|问号|安慰我|叫我|称呼我)|(?:别|不要|不喜欢|不用).{0,6}(?:逗我|开玩笑|笑话我|调侃我|打趣我)|(?:说话|语气|回答|回复|解释).{0,10}(?:简短|简单|直接|具体|详细|温柔|客气|正式)|" +
             @"(?:少用|别用|别说|不要说|不用).{0,10}(?:这个词|那种句式|口头禅|套话|「|“|『|‘)|自己(?:拿主意|做主|决定|拿.{1,15}的主意)");
         private static readonly Regex TemporaryOrReported = new Regex(
             @"今天|这次|这一次|这回|现在|暂时|刚才|明天|这几天|这段时间|以前|曾经|本来|别人|朋友说|举例|比如|假如|如果|据说|这句话|" +
@@ -97,7 +97,7 @@ namespace ZhihuPet
             if (String.IsNullOrWhiteSpace(text) || text.Length > 140 || TemporaryOrReported.IsMatch(text)) return false;
             // Keep quoted vocabulary for the star, but never treat a quoted speaker's request as the owner's.
             string outsideQuotes = QuotedSpeech.Replace(text, "「词」");
-            return (HabitualRequest.IsMatch(outsideQuotes) || (explicitlySaved && DirectRequest.IsMatch(outsideQuotes))) &&
+            return (HabitualRequest.IsMatch(outsideQuotes) || NoTeasing.IsMatch(outsideQuotes) || (explicitlySaved && DirectRequest.IsMatch(outsideQuotes))) &&
                 InteractionAction.IsMatch(outsideQuotes);
         }
 
@@ -122,8 +122,10 @@ namespace ZhihuPet
                 node.Kind != MemoryKind.Identity && node.UpdatedUtc != default(DateTime) &&
                 (!IsPostMemory(node.Kind) || (ZhihuOfficialClient.IsPostUrl(node.Url) &&
                     (!String.IsNullOrEmpty(node.Binding) || (node.Kind == MemoryKind.Reading && node.LearningKind == "discussion"))) ||
+                    (node.Kind == MemoryKind.Letter && node.Source == OccasionLetterSource && node.Binding != null &&
+                        node.ReadAccess != null && ZhihuOfficialClient.IsChatSourceUrl(node.Url)) ||
                     (node.Kind == MemoryKind.Letter && node.Url == null && node.Binding == null &&
-                    (node.Source == QuietLetterSource || node.Source == PersonaLetterSource || node.Source == TopicLetterSource)));
+                    (node.Source == QuietLetterSource || node.Source == PersonaLetterSource || node.Source == TopicLetterSource || node.Source == OccasionLetterSource)));
         }
 
         internal static double MemoryStrength(MemoryNode node, DateTime now)
@@ -242,6 +244,7 @@ namespace ZhihuPet
                 if (s.PersonaId == personaId) s.ConversationRevision++;
                 return true;
             }, true);
+            NotifyRelationship(personaId);
         }
 
         internal void DeleteMemory(string personaId, string nodeId)
@@ -254,14 +257,18 @@ namespace ZhihuPet
                 if (s.PersonaId == personaId) s.ConversationRevision++;
                 return true;
             }, true);
+            NotifyRelationship(personaId);
         }
 
         // The transcript is still available to its owner. Stop replaying turns that captured or used a superseded fact.
         private static void RetireFromContext(StoredPersona owner, MemoryNode node)
         {
+            var affected = RelationshipPages(owner).Where(m => m.MemoryId == node.Id || m.Detail == node.Text ||
+                (node.Evidence!=null && node.Evidence.Contains(m.Detail))).ToList();
+            foreach (var moment in affected) owner.SharedMoments.Remove(moment);
             if (node.LearningKind != null && !String.IsNullOrWhiteSpace(node.Topic)) RememberRemovedLearningTopic(owner, node.Topic);
             foreach (var turn in owner.Turns)
-                if ((turn.MemoryIds != null && turn.MemoryIds.Contains(node.Id)) ||
+                if (affected.Any(m => turn.RelationshipKey==m.Key) || (turn.MemoryIds != null && turn.MemoryIds.Contains(node.Id)) ||
                     turn.Content.IndexOf(node.Text, StringComparison.OrdinalIgnoreCase) >= 0 ||
                     (node.Evidence != null && node.Evidence.Any(q => turn.Content.IndexOf(q, StringComparison.Ordinal) >= 0)) ||
                     (node.Topic != null && turn.Role == "user" && turn.Content.IndexOf(node.Topic, StringComparison.OrdinalIgnoreCase) >= 0))
@@ -300,8 +307,12 @@ namespace ZhihuPet
             string text = message.Content.TrimEnd('。','！','!');
             if (InteractionStatement(text, false))
             {
-                var preference = SaveUserNote(owner, MemoryKind.Shared, text, false);
+                var preference = SaveUserNote(owner, MemoryKind.Shared, text, NoTeasing.IsMatch(text));
                 AssociateMemory(message, preference.Id);
+                return;
+            }
+            if (NameGiven.IsMatch(text) && !PrivateDetails.IsMatch(text)) {
+                AssociateMemory(message,SaveUserNote(owner,MemoryKind.Shared,text,false).Id);
                 return;
             }
             if (text.StartsWith("我喜欢你", StringComparison.Ordinal) && (TemporaryOrReported.IsMatch(text) ||
@@ -322,7 +333,9 @@ namespace ZhihuPet
             if (command.Action == "remember")
             {
                 string text = Required(command.Target, "要记住的内容", MaxMemoryText);
-                SaveUserNote(owner, IsStatedInterest(text) ? MemoryKind.Interest : MemoryKind.Shared, text, true);
+                var saved=SaveUserNote(owner, IsStatedInterest(text) ? MemoryKind.Interest : MemoryKind.Shared, text, true);
+                if (NameGiven.IsMatch(text) && !PrivateDetails.IsMatch(text))
+                    SaveMoment(owner,"name",text,saved.UpdatedUtc,saved.Id);
                 return "我记住了。你可以在记忆星图里找到它。";
             }
             var visible = owner.Memories.Where(n => VisibleMemory(n, binding, DateTime.UtcNow, Zhihu)).ToList();

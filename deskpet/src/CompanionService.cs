@@ -49,6 +49,7 @@ namespace ZhihuPet
         public string ProfileWebOwner { get; set; }
         public string LearningId { get; set; }
         public string MoodReview { get; set; }
+        public string RelationshipKey { get; set; }
         public bool LearningReviewed { get; set; }
         public bool ForwardedQuote { get; set; }
         public bool Silent { get; set; }
@@ -81,8 +82,10 @@ namespace ZhihuPet
         public DateTime? FeelingClearedUtc { get; set; }
         public OpenConversation OpenTopic { get; set; }
         public ChessExperience LastGame { get; set; }
+        public List<SharedMoment> SharedMoments { get; set; }
         public long CompletedRounds { get; set; }
         public List<ChatLetter> Letters { get; set; }
+        public List<OccasionAttempt> OccasionAttempts { get; set; }
         public List<ChatEntry> Turns { get; set; }
         public List<MemoryNode> Memories { get; set; }
         public List<string> RemovedLearningTopics { get; set; }
@@ -296,6 +299,7 @@ namespace ZhihuPet
                 var persona = s.Character(s.PersonaId);
                 persona.Turns.Clear();
                 persona.Feeling = null; persona.OpenTopic = null; persona.LastGame = null;
+                persona.SharedMoments = new List<SharedMoment>();
                 persona.AffectEvents = null; persona.AffectTrimmedThroughUtc = null; persona.FeelingClearedUtc = DateTime.UtcNow;
                 ClearChatLetters(persona);
                 s.ConversationRevision++;
@@ -414,8 +418,10 @@ namespace ZhihuPet
                     if (discussion != null || ReadingQuestion.Latest(userText) || ReadingQuestion.Offline(userText))
                         recalled.RemoveAll(n => IsPostMemory(n.Kind) && n.Url != null &&
                             (discussion == null || ZhihuOfficialClient.PostKey(n.Url) != ZhihuOfficialClient.PostKey(discussion.Url)));
+                    SharedMoment relationshipSource = null;
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory,
-                        discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded);
+                        discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
+                        moment => relationshipSource=moment);
                     context[0]["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
                     usesScopedHistory |= readingScoped;
                     if (discussion != null)
@@ -463,7 +469,7 @@ namespace ZhihuPet
                             finally { auxiliary.Cancel(); }
                         }
                     }
-                    answer = new ChatEntry { Role = "assistant",
+                    answer = new ChatEntry { Role = "assistant", RelationshipKey=relationshipSource==null ? null : relationshipSource.Key,
                         ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
                         ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
                         MemoryIds = usedIds.Count == 0 ? null : usedIds };
@@ -487,6 +493,7 @@ namespace ZhihuPet
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
+                    RelationshipPages(owner);
                     if (discussion != null)
                     {
                         question.LearningReviewed = true;
@@ -504,12 +511,16 @@ namespace ZhihuPet
                     if (!owner.PauseEmotionalContinuity) {
                         if (moodReceipt != null) KeepFeeling(owner,moodReceipt.Feeling,DateTime.UtcNow);
                         answer.MoodReview = moodReceipt == null ? "skipped" : moodReceipt.StatusAfterCommit(owner);
+                        if (!forwarded && lookup == null && image == null && discussion == null)
+                            AddChatMoment(owner,question,answer,moodReceipt != null && ReferenceEquals(moodReceipt.Feeling,owner.Feeling)
+                                ? owner.Feeling : null);
                     }
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
                     return question;
                 }, true, cleanPictures: true, newPicture: image);
                 ScheduleMemoryLearning();
+                NotifyRelationship(atStart.PersonaId);
                 return answer;
             }
             finally { sendGate.Release(); }
@@ -566,7 +577,8 @@ namespace ZhihuPet
 
         internal List<Dictionary<string, string>> Context(StoredPersona persona, string input, bool zhihuConnected,
             string scope, List<MemoryNode> recalled, out bool usesScopedHistory, bool sharedPost = false, int[] previousVisibleLengths = null,
-            ISet<string> requestedProfilePermissions = null, bool imageAttached = false, bool? forwardedQuote = null)
+            ISet<string> requestedProfilePermissions = null, bool imageAttached = false, bool? forwardedQuote = null,
+            Action<SharedMoment> usingRelationship = null)
         {
             usesScopedHistory = false;
             var messages = new List<Dictionary<string, string>>();
@@ -632,9 +644,12 @@ namespace ZhihuPet
                 lastReplyWasQuestion, zhihuConnected) + (ChatReplyBubbles.Requested(input)
                     ? "\n对方这次明确提到分条，直接用独占一行的 [[next]] 实际发几条给对方。"
                     : "")));
+            SharedMoment relationshipSource = null;
             if (forwarded) messages[0]["content"] += ConversationVoice.ForwardedQuoteHint;
             else {
                 messages[0]["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached, DateTime.UtcNow, recentVisible);
+                if (!sharedPost && !imageAttached)
+                    messages[0]["content"] += RelationshipGuidance(persona,input,out relationshipSource);
                 messages[0]["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost, lastOwnMessage);
             }
             foreach (var pair in pairs)
@@ -659,6 +674,11 @@ namespace ZhihuPet
                         requestedProfilePermissions.UnionWith(note.ReadAccess.Sources);
                 var notes = recalled.Select(n => new { source = Clip(n.Source, 44), text = Clip(n.Text, 140) }).ToArray();
                 input = "【桌宠本地记忆】" + Serializer().Serialize(notes) + "\n【用户此刻的消息】" + input;
+            }
+            if (relationshipSource != null) {
+                if (usingRelationship!=null) usingRelationship(relationshipSource);
+                input = "【相处手记 · 当时的记录】" + Serializer().Serialize(new { 日期=BeijingTime.FromUtc(relationshipSource.AtUtc).ToString("yyyy-MM-dd"),
+                    来源=relationshipSource.Title, 记录=relationshipSource.Detail }) + "\n【本轮对话】" + input;
             }
             messages.Add(Message("user", input));
             return messages;
@@ -996,6 +1016,7 @@ namespace ZhihuPet
                 || !state.Characters.Any(p => p != null && p.Id == state.PersonaId)
                 || state.Apis.Any(a => a == null || String.IsNullOrWhiteSpace(a.Id))
                 || state.Characters.Any(p => p == null || p.Memories == null || p.Memories.Any(n => !ValidStoredMemory(n)) ||
+                    (p.SharedMoments != null && (p.SharedMoments.Count>48 || p.SharedMoments.Any(m => !SharedMoment.Valid(m)))) ||
                     !ValidLetters(p) || p.Turns == null || p.Turns.Count % 2 != 0 ||
                     p.Turns.Where((turn, index) => turn == null || (String.IsNullOrEmpty(turn.Content) &&
                         !(index % 2 == 1 && turn.Silent && turn.Content == "" && turn.ExcludeFromContext))

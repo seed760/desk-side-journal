@@ -260,7 +260,7 @@ namespace ZhihuPet
                         var post = prefs.AllowZhihuReading && opening == LetterOpening.Either && !preferPersonalLetter ?
                             panel.Reader.PrepareShare(true) : null;
                         var token = session.Token;
-                        var letter = post ?? await panel.Reader.PrepareQuietLetterAsync(token);
+                        var letter = post ?? await panel.Reader.PrepareQuietLetterAsync(token,random.NextDouble());
                         if (CanFinishSpeech(token))
                         {
                             preferPersonalLetter = post != null;

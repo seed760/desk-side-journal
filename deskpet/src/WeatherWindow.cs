@@ -205,7 +205,7 @@ namespace ZhihuPet
             if (closing) return;
             if (granted != true)
             {
-                if (granted == false && latest != null && String.IsNullOrEmpty(latest.Place.Source))
+                if (granted == false && latest != null && (latest.Place.Source == "manual" || String.IsNullOrEmpty(latest.Place.Source)))
                 {
                     await RunQuery("forecast", "正在更新天气…", token => ReadForecast(latest.Place, token));
                     return;
@@ -237,7 +237,7 @@ namespace ZhihuPet
             try { allowed = permissions.Get(DeviceFeature.Location) == true; }
             catch (IOException) { Feedback("未能读取定位选择，可以手动选城。",true); return; }
             catch (UnauthorizedAccessException) { Feedback("无法读取设备权限，可以手动选城。",true); return; }
-            if (latest == null || (!String.IsNullOrEmpty(latest.Place.Source) && !allowed))
+            if (latest == null || (!String.IsNullOrEmpty(latest.Place.Source) && latest.Place.Source != "manual" && !allowed))
             { await FindLocalWeather(); return; }
             var place = latest.Place;
             await RunQuery("refresh", "正在更新天气…", token => ReadForecast(place, token));
@@ -271,6 +271,7 @@ namespace ZhihuPet
         {
             WeatherPlace place = matches.SelectedItem as WeatherPlace;
             if (place == null) return;
+            place.Source = "manual";
             await RunQuery("forecast", "正在查询「" + place.name + "」的天气…", token => ReadForecast(place, token));
         }
 

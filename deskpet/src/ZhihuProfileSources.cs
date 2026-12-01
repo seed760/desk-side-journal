@@ -39,7 +39,8 @@ namespace ZhihuPet
             internal string Next, Status;
             internal int Polls, Sample;
             internal List<ZhihuPost> Rows = new List<ZhihuPost>();
-            internal DateTime FreshUntil;
+            internal List<ZhihuPost> RecentlyObserved = new List<ZhihuPost>();
+            internal DateTime FreshUntil, LastReadUtc;
             internal readonly SemaphoreSlim Request = new SemaphoreSlim(1, 1);
         }
         private readonly Dictionary<string,ProfileState> profileStates = new Dictionary<string,ProfileState>();
@@ -66,6 +67,47 @@ namespace ZhihuPet
         }
 
         private void ResetProfileReads() { profileStates.Clear(); profileRound = profileTurn = 0; }
+
+        // Use only snapshots already read by this account. A speaking opportunity
+        // never starts another website visit or expands the enabled profile columns.
+        internal List<DesktopOccasion> RecentProfileOccasions(DateTime now)
+        {
+            lock (gate) {
+                var result = new List<DesktopOccasion>();
+                string scope = ReadingScope;
+                if (scope == null) return result;
+                foreach (var section in ProfileSources.Where(s => ProfileAccess(s.Key))) {
+                    IEnumerable<ZhihuPost> rows;
+                    DateTime seen;
+                    if (section.Key == "favorites") {
+                        if (favorites == null || !lastSyncUtc.HasValue || syncError != null) continue;
+                        seen = lastSyncUtc.Value;
+                        rows = favorites;
+                    } else {
+                        ProfileState state;
+                        if (!profileStates.TryGetValue(section.Key,out state) || state.LastReadUtc==default(DateTime)) continue;
+                        seen = state.LastReadUtc;
+                        rows = state.RecentlyObserved;
+                    }
+                    if (seen > now || now-seen > TimeSpan.FromHours(2)) continue;
+                    foreach (var row in rows.Where(p => p != null && ZhihuOfficialClient.IsChatSourceUrl(p.Url)).Take(3)) {
+                        if (section.Key=="activities" && (String.IsNullOrEmpty(row.ActivitySource) || row.ActivitySource=="activities" ||
+                            row.ActivitySource=="votes" || !ProfileAccess(row.ActivitySource))) continue;
+                        var title = DesktopOccasion.ShortLabel(row.Title,21);
+                        if (title == null) continue;
+                        var access = ReadingAccess.From(new ReadingEntry { ProfileSource=section.Key,ActivitySource=row.ActivitySource,ProfileWebOwner=account.WebOwner });
+                        if (!ReadingAccess.Allowed(access,this)) continue;
+                        string key = ZhihuOfficialClient.PostKey(row.Url) ?? row.Url;
+                        var subject = section.Label+"里有「"+title+"」。";
+                        result.Add(new DesktopOccasion("profile",scope+"|"+key,subject,"聊到过知乎主页中已经读到的一项内容。") {
+                            Post=row, Binding=scope, Access=access, AccountRevision=Revision,
+                            Cue="获准看到的知乎主页栏目「"+section.Label+"」里有一条记录，仅知道它在清单上"
+                        });
+                    }
+                }
+                return result;
+            }
+        }
 
         internal void SetProfileAccess(string key, bool allowed)
         {
@@ -197,7 +239,9 @@ namespace ZhihuPet
                             state.Rows = items.Concat(old).GroupBy(p => p.Url,StringComparer.OrdinalIgnoreCase)
                                 .Select(g => g.First()).Take(120).ToList();
                         }
-                        state.FreshUntil = DateTime.UtcNow.AddMinutes(5);
+                        state.RecentlyObserved = items.Take(key == "votes" ? 2 : 20).ToList();
+                        state.LastReadUtc = DateTime.UtcNow;
+                        state.FreshUntil = state.LastReadUtc.AddMinutes(5);
                         state.Status = String.Format("{0:HH:mm} · {1} {2} 条",BeijingTime.Now,key == "votes" ? "抽看" : "已读",state.Rows.Count);
                         return state.Rows.ToList();
                     }
@@ -207,6 +251,7 @@ namespace ZhihuPet
                     lock (gate) {
                         if (!cancel.IsCancellationRequested) {
                             state.Status = ex.Message;
+                            state.LastReadUtc = default(DateTime);
                             if (source.Web) { state.Rows.Clear(); state.Next = null; }
                         }
                     }

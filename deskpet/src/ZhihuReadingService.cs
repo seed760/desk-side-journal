@@ -217,7 +217,9 @@ namespace ZhihuPet
         internal bool IsCurrent(ReadingShare share)
         {
             lock (gate) return !disposed && share != null &&
-                (share.Seed == null ? Current(share.Visit) : companion.IsQuietLetterCurrent(share.Seed));
+                (share.Seed == null ? Current(share.Visit) : companion.IsQuietLetterCurrent(share.Seed) &&
+                    (share.Seed.Occasion == null || (share.Seed.Occasion.Kind != "profile" || enabled &&
+                    share.Visit.Generation == generation) && companion.CurrentOccasion(share.Seed.Occasion,clock())));
         }
         internal bool IsCurrent(ReadingResult result) { lock (gate) return result != null && Current(result.Visit); }
 
@@ -442,16 +444,41 @@ namespace ZhihuPet
         internal TimeSpan NextLetterInterval(double sample) { return companion.NextLetterInterval(clock(), sample); }
         internal LetterOpening ChooseLetterOpening(double sample) { return companion.ChooseLetterOpening(clock(), sample); }
 
-        internal async Task<ReadingShare> PrepareQuietLetterAsync(CancellationToken token)
+        internal async Task<ReadingShare> PrepareQuietLetterAsync(CancellationToken token, double? desktopOpportunity = null)
         {
             QuietLetterSeed seed;
+            int visitGeneration;
             lock (gate)
             {
                 token.ThrowIfCancellationRequested();
                 if (disposed) return null;
-                seed = companion.ReserveQuietLetter(clock());
+                visitGeneration = generation;
+                var now = clock();
+                List<DesktopOccasion> occasions = null;
+                if (desktopOpportunity.HasValue) {
+                    occasions = DesktopOccasion.FromDesk(companion,now);
+                    if (enabled) occasions.AddRange(companion.Zhihu.RecentProfileOccasions(now));
+                }
+                seed = companion.ReserveQuietLetter(now,occasions,desktopOpportunity.GetValueOrDefault());
             }
             if (seed == null) return null;
+            if (seed.Occasion != null)
+            {
+                // The model chooses to speak and contributes her own wording around a slot.
+                // The title, city, observation and profile link stay out of this paid request.
+                string instruction = "按你的人设决定要不要主动给对方捎句话。只有 occasion 这一种经核实的材料，可以沉默。" +
+                    "如果这点小事值得一起留意，只回一条消息。把完整的事实留给独占一行的【这一处】，软件会在本机填好。" +
+                    "可以只回这个标记，也可以另起一行写一句属于你的联想，通常十来个字。不知道细节就少说。" +
+                    "不催办、不推断作息、所在位置、进展或对方的感受，不自己报时间天气、不评价没看过的文章。没有自己的话可以只回「沉默」。";
+                string context = new JavaScriptSerializer().Serialize(new { occasion=seed.Occasion.Cue, tone=seed.VoiceTexture,
+                    interaction_preference=seed.InteractionPreference, voice=companion.VoiceRuleForLetter(seed.Persona.Persona.Id) });
+                var offer = new ReadingShare { Visit = new ReadingVisit { Persona=seed.Persona,Generation=visitGeneration }, IsLetter=true,Seed=seed };
+                if (!IsCurrent(offer)) return null;
+                string choice = await runModel(seed.Model,instruction,context,96,token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                offer.Text = seed.Occasion.Render(choice);
+                return offer.Text != null && IsCurrent(offer) ? offer : null;
+            }
             const string prompt = "按你自己的人设，写此刻想单独发给对方的一条消息。先想一想，是哪个具体细节让你现在有了自己的念头？" +
                 "可以接上旧话，补一个当时没说出口的看法；也可以对一个细节有微小的疑问，或者只是顺手分享一个你自己的联想。" +
                 "不必交代为什么来，不必以提问结束。气氛不对、没新意思，或只能问进度、催人努力时，只回「沉默」。" +

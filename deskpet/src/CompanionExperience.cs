@@ -54,6 +54,7 @@ namespace ZhihuPet
             Access(s => {
                 var p = s.Character(persona);
                 if (p.PauseEmotionalContinuity == !enabled) return false;
+                RelationshipPages(p);
                 p.PauseEmotionalContinuity = !enabled;
                 if (!enabled) {
                     p.Feeling = null; p.AffectEvents = null; p.AffectTrimmedThroughUtc = null;
@@ -479,15 +480,18 @@ namespace ZhihuPet
             bool won = line != null;
             if (won && (line.Length != 3 || !line.Contains(last) || line.Any(i => i < 0 || i >= 9 || cells[i] != cells[last])) ||
                 !won && cells.Contains(0)) return;
-            Access(s => {
+            bool recorded=Access(s => {
                 if (s.PersonaId != persona) return false;
                 var game = new ChessExperience { GameId = Guid.NewGuid().ToString("N"), AtUtc = at.ToUniversalTime(),
                     Result = won ? (cells[last] == 1 ? "用户胜" : "知乎娘胜") : "平局",
                     LastMove = (cells[last] == 1 ? "用户落在" : "知乎娘落在")+places[last],
                     Line = won ? String.Join("、",line.Select(i => places[i])) : null };
-                s.Character(persona).LastGame = game;
+                var owner = s.Character(persona);
+                AddChessMoment(owner,game);
+                owner.LastGame = game;
                 return true;
             },true,added => added);
+            if (recorded) NotifyRelationship(persona);
         }
     }
 

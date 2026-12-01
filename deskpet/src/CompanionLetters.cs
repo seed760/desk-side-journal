@@ -24,12 +24,13 @@ namespace ZhihuPet
     {
         internal ReadingPersonaSnapshot Persona;
         internal ModelTaskProfile Model;
+        internal DesktopOccasion Occasion;
         internal string NodeId, Text, InteractionPreference, TopicId, Feeling, WitnessId, Evidence, VoiceTexture, RecentNotes;
         internal long ConversationRevision, AttemptUtcTicks;
 
         internal string Receipt
         {
-            get { return TopicId != null ? "topic:" + TopicId : NodeId != null ? "quiet:" + NodeId : "moment:" + WitnessId; }
+            get { return Occasion != null ? Occasion.Key : TopicId != null ? "topic:" + TopicId : NodeId != null ? "quiet:" + NodeId : "moment:" + WitnessId; }
         }
     }
 
@@ -60,6 +61,7 @@ namespace ZhihuPet
         private const string QuietLetterSource = "知乎娘来信 · 聊天里的小事";
         private const string PersonaLetterSource = "知乎娘来信 · 随想";
         private const string TopicLetterSource = "知乎娘来信 · 约好回头聊的事";
+        private const string OccasionLetterSource = "知乎娘来信 · 桌边见闻";
         internal const int MaxLetterLength = 48;
         internal static readonly TimeSpan MinimumLetterInterval = TimeSpan.FromMinutes(10);
 
@@ -94,12 +96,25 @@ namespace ZhihuPet
 
         private static bool ValidLetters(StoredPersona owner)
         {
-            return owner.Letters == null || (owner.Letters.Count <= 256 && owner.Letters.All(l =>
-                l != null && l.AfterRound >= 0 && !String.IsNullOrEmpty(l.Receipt) &&
-                    (l.Binding == null ? Regex.IsMatch(l.Receipt, @"\A(?:(?:quiet|topic|moment):[0-9a-f]{32}|aside:[0-9a-f]{64})\z") && l.Title == null &&
-                    l.Url == null && (l.Body == null || BriefLetter(l.Body)) :
-                    !String.IsNullOrEmpty(l.Binding) && (l.Body == null || (l.Body.Length <= 600 &&
-                    !String.IsNullOrWhiteSpace(l.Title) && l.Receipt == ZhihuOfficialClient.PostKey(l.Url))))));
+            if (owner.OccasionAttempts != null && (owner.OccasionAttempts.Count > 256 ||
+                owner.OccasionAttempts.Any(a => a == null || a.Key == null || !DesktopOccasion.Receipt.IsMatch(a.Key) || a.AtUtc == default(DateTime)))) return false;
+            return owner.Letters == null || owner.Letters.Count <= 256 && owner.Letters.All(ValidLetter);
+        }
+
+        private static bool ValidLetter(ChatLetter letter)
+        {
+            if (letter == null || letter.AfterRound < 0 || String.IsNullOrEmpty(letter.Receipt)) return false;
+            if (letter.Binding == null) {
+                bool local = DesktopOccasion.Receipt.IsMatch(letter.Receipt) && !letter.Receipt.StartsWith("occasion:profile:");
+                return (local || Regex.IsMatch(letter.Receipt,@"\A(?:(?:quiet|topic|moment):[0-9a-f]{32}|aside:[0-9a-f]{64})\z")) &&
+                    letter.Title == null && letter.Url == null && (letter.Body == null || BriefLetter(letter.Body));
+            }
+            if (letter.Binding.Length == 0) return false;
+            if (letter.Body == null) return true; // A cleared letter retains its deduplication receipt.
+            if (letter.Body.Length > 600 || String.IsNullOrWhiteSpace(letter.Title)) return false;
+            if (letter.Receipt == ZhihuOfficialClient.PostKey(letter.Url)) return true;
+            return letter.ReadAccess != null && ZhihuOfficialClient.IsChatSourceUrl(letter.Url) &&
+                letter.Receipt == DesktopOccasion.ProfileKey(letter.Binding,letter.Url);
         }
 
         // A letter is an independent assistant message. Keep the paired turns used
@@ -176,7 +191,7 @@ namespace ZhihuPet
             });
         }
 
-        internal QuietLetterSeed ReserveQuietLetter(DateTime now)
+        internal QuietLetterSeed ReserveQuietLetter(DateTime now, List<DesktopOccasion> occasions = null, double variety = 0)
         {
             return Access(s => {
                 var model = ConfiguredModel(s);
@@ -207,14 +222,31 @@ namespace ZhihuPet
                 bool useNode = !follow && !revisit && basis != null;
                 string text = follow ? topic.Quote + (topic.NewPlan == null ? "" : "\n后来改约：" + topic.NewPlan) :
                     revisit ? quote : useNode ? basis.Text : null;
-                if (text == null) return null;
+                DesktopOccasion occasion = null;
+                if (occasions != null && !follow && !revisit && (text == null || variety >= .5 && letters.Count != 0)) {
+                    var attempted = owner.OccasionAttempts ?? new List<OccasionAttempt>();
+                    var available = occasions.Where(o => !letters.Any(l => l.Receipt == o.Key || o.Post != null &&
+                        l.Binding == o.Binding && l.Receipt == ZhihuOfficialClient.PostKey(o.Post.Url)) &&
+                        !attempted.Any(a => a.Key == o.Key && now-a.AtUtc < TimeSpan.FromDays(1))).GroupBy(o => o.Kind).ToList();
+                    if (available.Count != 0) {
+                        // If half the draw was reserved for a personal memory, spread the
+                        // remaining half across all available desktop source types.
+                        double categoryDraw = text == null ? variety : (variety - .5) * 2;
+                        int index = Math.Min(available.Count-1,(int)(Math.Max(0,categoryDraw)*available.Count));
+                        occasion = available[index].First();
+                        text = null; useNode = false;
+                        owner.OccasionAttempts = attempted.Where(a => now-a.AtUtc < TimeSpan.FromDays(1)).OrderByDescending(a=>a.AtUtc).Take(255).ToList();
+                        owner.OccasionAttempts.Add(new OccasionAttempt {Key=occasion.Key,AtUtc=now});
+                    }
+                }
+                if (text == null && occasion == null) return null;
                 bool relatedFeeling = quote != null && text != null && (revisit || useNode && witness.MemoryIds != null &&
                     witness.MemoryIds.Contains(basis.Id) || follow && topic.Quote.Contains(quote));
                 string evidence = revisit || relatedFeeling ? quote : useNode && basis.Evidence != null ?
                     basis.Evidence.LastOrDefault() : null;
                 var mood = CharacterAffect.At(owner, now);
                 s.QuietLetterAttemptUtcTicks = now.ToUniversalTime().Ticks;
-                return new QuietLetterSeed { Model = model, NodeId = useNode ? basis.Id : null, Text = text,
+                return new QuietLetterSeed { Model = model, NodeId = useNode ? basis.Id : null, Text = text, Occasion = occasion,
                     TopicId = follow ? topic.Id : null, WitnessId = revisit ? witness.LearningId : null,
                     Evidence = evidence == null ? null : Clip(evidence, 96),
                     Feeling = relatedFeeling ? FeelingContext(owner, text, now, true) : null,
@@ -232,7 +264,7 @@ namespace ZhihuPet
 
         private static bool CurrentSeed(CompanionState s, QuietLetterSeed seed)
         {
-            return seed != null && (seed.TopicId != null || seed.NodeId != null || seed.WitnessId != null) &&
+            return seed != null && (seed.Occasion != null || seed.TopicId != null || seed.NodeId != null || seed.WitnessId != null) &&
                 SameReadingPersona(s, seed.Persona) && CurrentModel(s, seed.Model) &&
                 s.QuietLetterAttemptUtcTicks == seed.AttemptUtcTicks && s.ConversationRevision == seed.ConversationRevision &&
                 (seed.TopicId == null || s.Character(s.PersonaId).OpenTopic != null &&
@@ -251,12 +283,18 @@ namespace ZhihuPet
             if (seed == null && (post == null || String.IsNullOrEmpty(binding) || !ZhihuOfficialClient.IsPostUrl(post.Url) ||
                 deliveryId != ZhihuOfficialClient.PostKey(post.Url) || String.IsNullOrWhiteSpace(post.Title))) return LetterDelivery.Unavailable;
             if (seed != null && (binding != null || post != null || text == null || deliveryId != seed.Receipt)) return LetterDelivery.Unavailable;
+            var occasion = seed == null ? null : seed.Occasion;
+            if (occasion != null) { binding = occasion.Binding; post = occasion.Post; access = occasion.Access; }
             var delivered = Access(s => {
                 if (!SameReadingPersona(s, snapshot) || !ReadingAccess.Allowed(access,Zhihu) || (seed != null ? !CurrentSeed(s, seed) : Zhihu.ReadingScope != binding))
                     return LetterDelivery.Unavailable;
+                if (occasion != null && !CurrentOccasion(occasion,now)) return LetterDelivery.Unavailable;
                 var owner = s.Character(s.PersonaId);
                 if (owner.Letters == null) owner.Letters = new List<ChatLetter>();
                 if (owner.Letters.Any(l => l.Receipt == deliveryId && l.Binding == binding && ReadingAccess.Allowed(l.ReadAccess,Zhihu))) return LetterDelivery.Existing;
+                if (post != null && owner.Letters.Any(l => l.Binding == binding &&
+                    (l.Url == post.Url || l.Receipt == DesktopOccasion.ProfileKey(binding,post.Url) ||
+                    l.Receipt == ZhihuOfficialClient.PostKey(post.Url)) && ReadingAccess.Allowed(l.ReadAccess,Zhihu))) return LetterDelivery.Existing;
                 if (!BriefLetter(text) || !LetterDue(s, now)) return LetterDelivery.Withheld;
                 if ((autonomousPost || seed != null) && (sendGate.CurrentCount == 0 || LeaveConversationQuiet(owner, now)))
                     return LetterDelivery.Withheld;
@@ -270,14 +308,15 @@ namespace ZhihuPet
                     owner.OpenTopic.Asked = true;
                 }
                 string source = post == null ? QuietLetterSource : "知乎娘来信 · " + Clip(post.Title, 100);
+                if (occasion != null) source = OccasionLetterSource;
                 if (seed != null && seed.TopicId != null) source = TopicLetterSource;
-                var note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Text = text.Trim(), Kind = MemoryKind.Letter,
+                var note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Text = occasion != null && post == null ? occasion.Memory : text.Trim(), Kind = MemoryKind.Letter,
                     Source = source,
                     Url = post == null ? null : post.Url, Binding = binding, ReadAccess = access, Pinned = true, UpdatedUtc = now.ToUniversalTime() };
                 owner.Memories.Add(note);
                 s.LastLetterUtcTicks = now.ToUniversalTime().Ticks;
                 owner.Letters.Add(new ChatLetter { Binding = binding, ReadAccess = access, Receipt = deliveryId, Title = post == null ? null : post.Title,
-                    Body = note.Text, Unread = true, HasSegments = note.Text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
+                    Body = text.Trim(), Unread = true, HasSegments = text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
                     AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) });
                 if (owner.Letters.Count > 256) owner.Letters.RemoveAt(0);
                 return LetterDelivery.Added;
@@ -305,6 +344,8 @@ namespace ZhihuPet
             long latest = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2);
             var letter = owner.Letters.LastOrDefault(l => l.AfterRound == latest && VisibleLetter(l,scope));
             if (letter == null) return null;
+            // Personal task text and weather locations are rendered only on the device.
+            if (letter.Binding == null && DesktopOccasion.Receipt.IsMatch(letter.Receipt)) return null;
             var node = owner.Memories.Find(n => n.Id == letter.MemoryId && VisibleMemory(n, scope, DateTime.UtcNow, Zhihu));
             // An edited or forgotten star must not reintroduce the old wording.
             return node != null && node.Text == Clip(letter.Body, MaxMemoryText) ? letter : null;

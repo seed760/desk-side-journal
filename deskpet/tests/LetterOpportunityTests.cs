@@ -80,6 +80,13 @@ namespace ZhihuPet
             });
             Check(reopened.ChooseLetterOpening(now,.99) == LetterOpening.Quiet && reopened.ReserveQuietLetter(now) == null,
                 "A requested pause suppresses both personal and article proposals, including an eligible invitation.");
+            Change(dir,p => {
+                p.Turns.Add(new ChatEntry { Role="user", Content="现在几点了", ExcludeFromContext=true, SentAtUtc=now.AddMinutes(-3) });
+                p.Turns.Add(new ChatEntry { Role="assistant", Content="现在是北京时间 14:54。", ExcludeFromContext=true, SentAtUtc=now.AddMinutes(-3) });
+            });
+            Check(reopened.ChooseLetterOpening(now,.99) == LetterOpening.Quiet,
+                "A local clock lookup must not cancel the user's preceding request for quiet");
+            Change(dir,p => p.Turns.RemoveRange(p.Turns.Count-2,2));
             Change(dir,p => p.Turns[p.Turns.Count-2].ForwardedQuote=true);
             Check(reopened.ChooseLetterOpening(now,.99) == LetterOpening.Personal,
                 "A forwarded request for quiet does not cancel the owner's invitation.");

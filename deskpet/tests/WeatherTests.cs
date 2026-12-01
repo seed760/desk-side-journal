@@ -280,7 +280,9 @@ namespace ZhihuPet
                 delayed.SetResult(null);
                 Complete(local);
                 Check(server.Requests.Count == 2 && !server.Requests.Any(uri => uri.Host == "ipwho.is") &&
-                    HasText(window, "手动选择的城市"), "manual selection supersedes a stale device lookup");
+                    HasText(window, "手动选择的城市") &&
+                    new JavaScriptSerializer().Deserialize<WeatherReading>(File.ReadAllText(file)).Place.Source == "manual",
+                    "Manual selection supersedes a stale device lookup and records an explicit city selection");
                 window.Close();
             }
         }
