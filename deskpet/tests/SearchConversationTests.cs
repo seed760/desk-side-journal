@@ -108,9 +108,18 @@ namespace ZhihuPet
             noSite=false;
             var recovered=send(Retry);
             Check(queries.Count==7 && recovered.Sources.Count==3 && queries.All(q=>q.EndsWith("|久留美")),"Retry after legacy text uses only the user's explicit public topic");
+            // A new topic replaces the old receipts. A status query must report that topic without another search.
+            var conan=send("在知乎和全网分别查柯南");
+            Check(queries.Count==9 && queries.Skip(7).OrderBy(q=>q).SequenceEqual(new[]{"site|柯南","web|柯南"}) &&
+                conan.SearchAttempts.Count==2,"Explicit search for Conan reaches both providers");
+            var conanStatus=send(Status);
+            Check(queries.Count==9 && conanStatus.Content.Contains("知乎站内搜索「柯南」返回了 2 条") &&
+                conanStatus.Content.Contains("「柯南」返回了 4 条") && !conanStatus.Content.Contains("久留美"),
+                "Status reads receipts for the new topic, without reusing an older search or making another call");
             official.Disconnect();
             var unbound=send(Status);
-            Check(unbound.Content.Contains("没有可以核实") && !unbound.Content.Contains("久留美") && queries.Count==7,"Account revocation hides prior receipts");
+            Check(unbound.Content.Contains("没有可以核实") && !unbound.Content.Contains("柯南") && !unbound.Content.Contains("久留美") &&
+                queries.Count==9,"Account revocation hides prior receipts");
         }
     }
 }
