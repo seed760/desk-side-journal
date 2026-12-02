@@ -12,7 +12,6 @@
     const WAVE_RADIUS = 27;
     const STANDING_HEIGHT = 158;
     const CROUCH_HEIGHT = 134;
-    const GUARD_HEIGHT = 148;
     const HIGH_LANE = 113;
     const LOW_LANE = 27;
     const HIGH_RADIUS = 9;
@@ -255,7 +254,7 @@
             if (gap >= SPACING) return;
             if (a.y !== b.y) {
                 const lower = a.y < b.y ? a : b, upper = lower === a ? b : a;
-                const height = lower.guarding ? GUARD_HEIGHT : lower.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT;
+                const height = lower.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT;
                 if (upper.y - lower.y >= height) return;
                 // Slide the airborne fighter along the body until its feet clear
                 // the head; jumping into someone must not drag them sideways.
@@ -372,7 +371,7 @@
     }
 
     const api = { Game, WIDTH, EDGE, STEP, REACH, MAGAZINE, RECHARGE, ROUND_REWARD,
-        STANDING_HEIGHT, CROUCH_HEIGHT, GUARD_HEIGHT, HIGH_LANE, LOW_LANE, STAGGER_TIME };
+        STANDING_HEIGHT, CROUCH_HEIGHT, GUARD_HEIGHT: CROUCH_HEIGHT, HIGH_LANE, LOW_LANE, STAGGER_TIME };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     if (typeof window !== "undefined") window.KanshanFight = api;
 })();

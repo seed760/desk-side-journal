@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { Game, WIDTH, EDGE, STEP, REACH, STANDING_HEIGHT, HIGH_LANE, STAGGER_TIME } = require("./engine.js");
+const { Game, WIDTH, EDGE, STEP, REACH, STANDING_HEIGHT, CROUCH_HEIGHT, HIGH_LANE, STAGGER_TIME } = require("./engine.js");
 
 function seededRandom(seed) {
     return () => {
@@ -8,6 +8,22 @@ function seededRandom(seed) {
         return seed / 4294967296;
     };
 }
+
+test("jump clearance follows the same low silhouette for a guard and a crouching attack", () => {
+    for (const guarding of [true, false]) {
+        for (const direction of [-1, 1]) {
+            const game = training();
+            Object.assign(game.cpu, { x: WIDTH / 2, crouching: true, guarding });
+            game.player.x = game.cpu.x - direction * 12;
+            game.player.y = CROUCH_HEIGHT;
+            game.separate(direction);
+            assert.equal(game.player.x, game.cpu.x - direction * 12);
+            game.player.y = CROUCH_HEIGHT - 1;
+            game.separate(direction);
+            assert.ok((game.cpu.x - game.player.x) * direction > 12);
+        }
+    }
+});
 
 function training() {
     const game = new Game({ random: seededRandom(1) });

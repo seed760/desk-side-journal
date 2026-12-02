@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f2e8">
-  <title>看山快打 · v0.3.0</title>
+  <title>看山快打 · v0.3.1</title>
   <link rel="icon" href="assets/hero-idle.png">
   <link rel="stylesheet" href="style.css">
   <script src="engine.js" defer></script>
@@ -26,7 +26,7 @@
     <header class="mast">
       <div class="brand">
         <span class="seal" aria-hidden="true">武</span>
-        <div><h1>看山<span>快打</span></h1><p>单人街机 <i></i> v0.3.0</p></div>
+        <div><h1>看山<span>快打</span></h1><p>单人街机 <i></i> v0.3.1</p></div>
       </div>
       <div class="utilities">
         <div class="wallet" title="本机累计赢得的快打蓝币"><img src="assets/token.svg" alt=""><span id="wallet-label">我的蓝币</span><strong id="balance">0</strong></div>
@@ -72,7 +72,7 @@
     <section class="controls" aria-label="操作台">
       <div class="control-group"><div class="keypair"><button data-key="left" aria-label="向左移动">←</button><button data-key="right" aria-label="向右移动">→</button></div><span>移动</span></div>
       <div class="control-group"><button data-key="jump" aria-label="跳跃">↑</button><span>跳跃<small>空格</small></span></div>
-      <div class="control-group"><button data-key="crouch" aria-label="按住微蹲护头">↓</button><span>护头<small>Shift</small></span></div>
+      <div class="control-group"><button data-key="crouch" aria-label="按住蹲下护头">↓</button><span>护头<small>Shift</small></span></div>
       <div class="control-group strike"><button data-key="punch" aria-label="普通攻击">J</button><span>普攻<small>鼠标左键</small></span></div>
       <div class="control-group shot"><button data-key="wave" aria-label="发射气波">K</button><span>发波<small>鼠标右键</small></span></div>
       <p>护头时出招会放下防御</p>
@@ -84,7 +84,7 @@
     <h2 id="guide-title">招式指南</h2>
     <dl>
       <dt>走位</dt><dd><kbd>←</kbd> <kbd>→</kbd> 移动，<kbd>↑</kbd> 或空格跳跃。前跳可躲下段、越过对手。也可用 WASD 或点按操作台。</dd>
-      <dt>护头</dt><dd>在地面按住 <kbd>↓</kbd>、S 或 Shift，微蹲护住头部两侧。上段拳和上段波都能挡住，下段仍会扣血。</dd>
+      <dt>护头</dt><dd>在地面按住 <kbd>↓</kbd>、S 或 Shift，蹲下并用双手护住头部两侧。上段拳和上段波都能挡住，下段仍会扣血。</dd>
       <dt>出招</dt><dd>鼠标左键或 <kbd>J</kbd> 普攻，右键或 <kbd>K</kbd> 发波。站立或在空中出上段。按住护头键出下段时会放下双手，从起手到收招，上下段都能打中你。</dd>
       <dt>失衡</dt><dd>同一次护头连续挡住两击，第二击仍免伤，随后失衡 1.5 秒。失衡时无法行动，上下段均可命中。松开护头、出招或受伤会清除连挡计数。</dd>
       <dt>气波</dt><dd>双方各有 6 发，用完等待 6 秒回满。回气时仍可移动、闪躲和普攻。</dd>

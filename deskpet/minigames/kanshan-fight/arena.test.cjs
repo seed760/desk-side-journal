@@ -166,7 +166,16 @@ test("block marks stay on the incoming side of the gloves and stagger remains re
                 lane: "high", kind: "wave", count: 1 };
             renderer.draw(game, dt, [blow]);
             const block = renderer.effects[renderer.effects.length - 1];
-            assert.equal(block.x, target.x - target.facing * 32);
+            assert.equal(block.x, target.x - target.facing * 14);
+            assert.equal(block.height, 80);
+            renderer.drawEffect(block, 0);
+            assert.ok(ops.some(op => op[0] === "translate" && op[1] === block.x && op[2] === -80));
+            renderer.draw(game, dt, [{ ...blow, facing: -target.facing }]);
+            const front = renderer.effects[renderer.effects.length - 1];
+            assert.equal(front.x, target.x + target.facing * 27);
+            assert.equal(front.height, 74);
+            renderer.drawEffect(front, 0);
+            assert.ok(ops.some(op => op[0] === "translate" && op[1] === front.x && op[2] === -74));
             assert.ok(renderer.effects.every(fx => fx.type !== "hit"));
             const geometry = (effect) => {
                 ops.length = 0; renderer.drawEffect(effect, 0);

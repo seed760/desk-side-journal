@@ -1,7 +1,7 @@
 (function () {
     "use strict";
 
-    const { WIDTH, EDGE, STANDING_HEIGHT, CROUCH_HEIGHT, GUARD_HEIGHT, HIGH_LANE, LOW_LANE, STAGGER_TIME } =
+    const { WIDTH, EDGE, STANDING_HEIGHT, CROUCH_HEIGHT, HIGH_LANE, LOW_LANE, STAGGER_TIME } =
         typeof module !== "undefined" && module.exports ? require("./engine.js") : window.KanshanFight;
     const CLOSE_VIEW = 960;
     const FIGHTER_SCALE = .51;
@@ -23,7 +23,7 @@
         const gap = right - left;
         const headroom = Math.max(...actors.map(actor => {
             const who = actor.fighter;
-            const size = who.guarding ? GUARD_HEIGHT : who.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT;
+            const size = who.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT;
             const label = who.pose === "stagger" || (who.id === "cpu" && who.pose === "windup") ? 44 : 12;
             return actor.lift + size + label;
         }));
@@ -268,7 +268,10 @@
                     // Face the arriving blow, even if the attacker has crossed
                     // over since a projectile was launched.
                     const guard = actors.find(a => a.fighter.id === event.target);
-                    this.effects.push({ ...event, x: guard.x - event.facing * 32, lift: guard.lift,
+                    const inFront = guard.fighter.facing !== event.facing;
+                    // The leading paw covers the far cheek, the other sits higher at the temple.
+                    const x = guard.x - event.facing * (inFront ? 27 : 14);
+                    this.effects.push({ ...event, x, lift: guard.lift, height: inFront ? 74 : 80,
                         age: 0, life: event.count === 2 ? .28 : .22 });
                     continue;
                 }
@@ -288,7 +291,8 @@
             const ctx = this.ctx, t = fx.age / fx.life, fade = 1 - t;
             const color = PALETTES[fx.owner];
             ctx.save();
-            ctx.translate(fx.x, floor - laneHeight(fx.lane) - fx.lift);
+            const height = fx.type === "block" ? fx.height : laneHeight(fx.lane);
+            ctx.translate(fx.x, floor - height - fx.lift);
             ctx.scale(fx.facing, 1);
             ctx.globalAlpha = fade;
             if (fx.type === "block") {
