@@ -148,6 +148,80 @@ test("each fighter releases the guard at low startup, throughout release and unt
     }
 });
 
+test("both guards raise, catch and settle on the render clock, and discard interrupted cels", () => {
+    const drawn = [];
+    const ctx = new Proxy({ drawImage(image) { drawn.push(image); } }, {
+        get(obj, name) { return name in obj ? obj[name] : () => {}; }
+    });
+    global.window = { devicePixelRatio: 1, matchMedia: () => ({ matches: false }) };
+    try {
+        for (const targetId of ["player", "cpu"]) {
+            const arena = new FightArena({ clientWidth: 960, clientHeight: 370, getContext: () => ctx });
+            for (const pose of ["idle", "low", "crouch", "guard-raise", "guard-impact"]) {
+                arena.frames[targetId][pose] = pose;
+            }
+            const game = new Game();
+            game.startRound();
+            const opponent = targetId === "player" ? "cpu" : "player";
+            const hold = { crouch: true };
+            const draw = (elapsed, input = hold) => {
+                game.cpuInput = () => targetId === "cpu" ? input : {};
+                const events = game.step(elapsed, targetId === "player" ? input : {});
+                drawn.length = 0;
+                arena.draw(game, elapsed, events);
+                assert.equal(drawn.length, 1);
+                return drawn[0];
+            };
+            const waveAt = (target, source, lane) => game.waves.push({
+                id: game.nextId++, kind: "wave", lane, x: game[target].x,
+                owner: source, facing: game[source].facing, speed: 400
+            });
+
+            assert.equal(draw(dt), "guard-raise");
+            assert.equal(draw(.06), "guard-raise");
+            assert.equal(draw(0), "guard-raise");
+            assert.equal(draw(.02), "crouch");
+            waveAt(targetId, opponent, "high");
+            assert.equal(draw(dt), "guard-impact");
+            assert.equal(draw(.1), "guard-impact");
+            assert.equal(draw(0), "guard-impact");
+            assert.equal(draw(.03), "crouch");
+            assert.equal(draw(dt, {}), "idle");
+            waveAt(targetId, opponent, "high");
+            assert.equal(draw(dt), "guard-impact"); // Catch immediately during entry.
+            assert.equal(draw(dt, {}), "idle");
+            assert.equal(draw(dt), "guard-raise"); // A previous impact cannot replay.
+            // The opponent gets hit at the same time. Its hit stop must not
+            // freeze the defender's old gloves over an immediate low counter.
+            waveAt(opponent, targetId, "low");
+            waveAt(targetId, opponent, "high");
+            assert.equal(draw(dt), "guard-impact");
+            assert.equal(draw(dt, { crouch: true, punch: true }), "low");
+
+            for (let i = 0; i < 10; i++) draw(.1);
+            assert.equal(draw(dt), "crouch");
+            waveAt(targetId, opponent, "high");
+            assert.equal(draw(dt), "guard-impact");
+            waveAt(targetId, opponent, "high");
+            assert.equal(draw(dt), "idle");
+            assert.equal(game[targetId].pose, "stagger");
+
+            // A first-frame catch can coincide with the hit that ends a round.
+            for (let i = 0; i < 16; i++) draw(.1, {});
+            game[opponent].hp = 1;
+            waveAt(opponent, targetId, "low");
+            waveAt(targetId, opponent, "high");
+            assert.equal(draw(dt), "guard-impact");
+            assert.ok(game.startRound());
+            assert.equal(draw(dt), "guard-raise");
+            arena.reduceMotion = true;
+            waveAt(targetId, opponent, "high");
+            assert.equal(draw(dt), "crouch");
+            assert.equal(game[targetId].guardHits, 1);
+        }
+    } finally { delete global.window; }
+});
+
 test("block marks stay on the incoming side of the gloves and stagger remains readable for its entire timer", () => {
     const ops = [];
     const ctx = new Proxy({}, { get(object, name) {
@@ -166,16 +240,18 @@ test("block marks stay on the incoming side of the gloves and stagger remains re
                 lane: "high", kind: "wave", count: 1 };
             renderer.draw(game, dt, [blow]);
             const block = renderer.effects[renderer.effects.length - 1];
-            assert.equal(block.x, target.x - target.facing * 14);
-            assert.equal(block.height, 80);
-            renderer.drawEffect(block, 0);
-            assert.ok(ops.some(op => op[0] === "translate" && op[1] === block.x && op[2] === -80));
+            const rear = target.id === "player" ? [193, 184] : [199, 212];
+            const leading = target.id === "player" ? [256, 224] : [250, 231];
+            const checkContact = (fx, [px, py]) => {
+                near(fx.x, target.x + target.facing * (px - 192) * .51);
+                near(fx.height, (318 - py) * .51);
+                renderer.drawEffect(fx, 0);
+                assert.ok(ops.some(op => op[0] === "translate" && op[1] === fx.x && op[2] === -fx.height));
+            };
+            checkContact(block, rear);
             renderer.draw(game, dt, [{ ...blow, facing: -target.facing }]);
             const front = renderer.effects[renderer.effects.length - 1];
-            assert.equal(front.x, target.x + target.facing * 27);
-            assert.equal(front.height, 74);
-            renderer.drawEffect(front, 0);
-            assert.ok(ops.some(op => op[0] === "translate" && op[1] === front.x && op[2] === -74));
+            checkContact(front, leading);
             assert.ok(renderer.effects.every(fx => fx.type !== "hit"));
             const geometry = (effect) => {
                 ops.length = 0; renderer.drawEffect(effect, 0);

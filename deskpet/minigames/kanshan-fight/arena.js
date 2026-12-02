@@ -5,8 +5,15 @@
         typeof module !== "undefined" && module.exports ? require("./engine.js") : window.KanshanFight;
     const CLOSE_VIEW = 960;
     const FIGHTER_SCALE = .51;
+    const GUARD_RAISE_TIME = .075;
+    const GUARD_IMPACT_TIME = .12;
+    // Contact pixels on each fighter's right-facing impact cel (384 by 320).
+    const GUARD_CONTACT = {
+        player: { front: [256, 224], rear: [193, 184] },
+        cpu: { front: [250, 231], rear: [199, 212] }
+    };
     const WALK_FRAMES = ["walk1", "walk2", "walk3", "walk4"];
-    const POSES = ["idle", "punch", "wave", "crouch", "jump", "low", ...WALK_FRAMES];
+    const POSES = ["idle", "punch", "wave", "crouch", "guard-raise", "guard-impact", "jump", "low", ...WALK_FRAMES];
     const PALETTES = {
         player: { ink: "#205878", edge: "#1786ae", mid: "#43d6ed", light: "#d8fffa" },
         cpu: { ink: "#873b30", edge: "#bd5133", mid: "#ff9545", light: "#fff0aa" }
@@ -210,10 +217,26 @@
                 x, lift: who.y, stride: walkFrame(track.phase) };
         }
 
+        guardFrame(who, events) {
+            if (!who.guarding || who.pose !== "guard") {
+                delete this.guards[who.id];
+                return null;
+            }
+            if (this.reduceMotion) return "crouch";
+            const blocked = events.some(e => e.type === "block" && e.target === who.id && e.count === 1);
+            if (blocked) {
+                this.guards[who.id] = { frame: "guard-impact", until: this.time + GUARD_IMPACT_TIME };
+            } else if (!this.guards[who.id]) {
+                this.guards[who.id] = { frame: "guard-raise", until: this.time + GUARD_RAISE_TIME };
+            }
+            const guard = this.guards[who.id];
+            return this.time < guard.until ? guard.frame : "crouch";
+        }
+
         drawFighter(actor, floor, ready, koAge) {
             const ctx = this.ctx, who = actor.fighter, attack = who.attack;
             const clock = this.reduceMotion ? 0 : this.poseTime + (who.id === "cpu" ? .43 : 0);
-            let pose = who.y > 0 ? "jump" : who.guarding ? "crouch" : who.pose === "walk" ? actor.stride : "idle";
+            let pose = who.y > 0 ? "jump" : who.guarding ? (actor.guardFrame || "crouch") : who.pose === "walk" ? actor.stride : "idle";
             let offset = 0, angle = 0;
             if (who.pose === "windup" || who.pose === "attack") {
                 const windup = Math.min(1, attack.elapsed / attack.windup);
@@ -268,10 +291,12 @@
                     // Face the arriving blow, even if the attacker has crossed
                     // over since a projectile was launched.
                     const guard = actors.find(a => a.fighter.id === event.target);
-                    const inFront = guard.fighter.facing !== event.facing;
-                    // The leading paw covers the far cheek, the other sits higher at the temple.
-                    const x = guard.x - event.facing * (inFront ? 27 : 14);
-                    this.effects.push({ ...event, x, lift: guard.lift, height: inFront ? 74 : 80,
+                    const facing = guard.fighter.facing;
+                    const side = facing !== event.facing ? "front" : "rear";
+                    const [pawX, pawY] = GUARD_CONTACT[event.target][side];
+                    const x = guard.x + facing * (pawX - 192) * FIGHTER_SCALE;
+                    const height = (318 - pawY) * FIGHTER_SCALE;
+                    this.effects.push({ ...event, x, lift: guard.lift, height,
                         age: 0, life: event.count === 2 ? .28 : .22 });
                     continue;
                 }
@@ -299,6 +324,8 @@
                 // A cool crescent catches the first high blow on the gloves.
                 // The second splits the crescent into two amber fragments.
                 const broken = fx.count === 2;
+                const size = broken ? .86 : .73;
+                ctx.scale(size, size);
                 ctx.lineCap = "round";
                 ctx.strokeStyle = broken ? "#71432d" : "#206376";
                 for (let pass = 0; pass < 2; pass++) {
@@ -358,6 +385,7 @@
             let resetCamera = this.game !== game || this.round !== game.round;
             if (resetCamera) {
                 this.effects = []; this.hitHold = 0; this.held = null; this.koAge = 0;
+                this.guards = {};
                 this.gait = { player: { x: null, phase: 0 }, cpu: { x: null, phase: 0 } };
                 this.camera = null;
                 this.game = game; this.round = game.round;
@@ -369,12 +397,17 @@
             this.hitHold = Math.max(0, this.hitHold - elapsed);
             const ready = game.phase === "ready";
             let actors = [this.actor(game.player, game.cpu, ready), this.actor(game.cpu, game.player, ready)];
+            for (const actor of actors) actor.guardFrame = this.guardFrame(actor.fighter, events);
             this.addEffects(events, actors);
-            if (this.hitHold > 0 && this.held) actors = this.held;
-            else {
-                this.held = actors;
+            if (this.hitHold > 0 && this.held) {
+                // A simultaneous hit can freeze a punch. Show a catch or a lost
+                // guard immediately so the gloves still agree with the combat state.
+                actors = actors.map((actor, i) =>
+                    actor.guardFrame || this.held[i].guardFrame || actor.fighter.pose === "stagger" ? actor : this.held[i]);
+            } else {
                 this.poseTime = this.time;
             }
+            this.held = actors;
             if (!game.player.hp || !game.cpu.hp) this.koAge += elapsed;
             const aspect = pixelsY / pixelsX;
             if (this.aspect !== aspect) resetCamera = true;
