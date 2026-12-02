@@ -17,6 +17,7 @@ namespace ZhihuPet
 {
     public class ApiProfile
     {
+        public string ThinkingMode { get; set; }
         public string Id { get; set; }
         public string Name { get; set; }
         public string BaseUrl { get; set; }
@@ -36,6 +37,7 @@ namespace ZhihuPet
         public string Role { get; set; }
         public string Content { get; set; }
         public string WebQuery { get; set; }
+        public List<SearchAttempt> SearchAttempts { get; set; }
         public bool WasImageSearch { get; set; }
         public string PictureId { get; set; }
         public string Artwork { get; set; }
@@ -63,6 +65,7 @@ namespace ZhihuPet
 
     internal sealed class StoredApi
     {
+        public string ThinkingMode { get; set; }
         public string Id { get; set; }
         public string Name { get; set; }
         public string BaseUrl { get; set; }
@@ -72,7 +75,7 @@ namespace ZhihuPet
         public ApiProfile Snapshot()
         {
             return new ApiProfile { Id = Id, Name = Name, BaseUrl = BaseUrl,
-                Model = Model, HasKey = !String.IsNullOrEmpty(ProtectedKey) };
+                Model = Model, HasKey = !String.IsNullOrEmpty(ProtectedKey), ThinkingMode=DeepSeekThinking.Mode(ThinkingMode) };
         }
     }
 
@@ -204,6 +207,11 @@ namespace ZhihuPet
 
         public string SaveProfile(string id, string name, string baseUrl, string model, string apiKey, bool activate = false)
         {
+            return SaveProfileWithThinking(id,name,baseUrl,model,apiKey,activate,null);
+        }
+
+        internal string SaveProfileWithThinking(string id, string name, string baseUrl, string model, string apiKey, bool activate, string thinkingMode)
+        {
             name = Required(name, "接口名称", 64);
             model = Required(model, "模型名", 160);
             Uri endpoint = ParseEndpoint(baseUrl);
@@ -222,6 +230,7 @@ namespace ZhihuPet
                     CheckKeyDestination(api, endpoint, apiKey);
                 }
                 if (apiKey != null) api.ProtectedKey = ProtectKey(apiKey);
+                if (thinkingMode!=null) api.ThinkingMode=DeepSeekThinking.Mode(thinkingMode);
                 api.Name = name;
                 api.Model = model;
                 api.BaseUrl = endpoint.AbsoluteUri.TrimEnd('/');
@@ -356,6 +365,10 @@ namespace ZhihuPet
                 if (exposure != null) question.PreviousVisibleLengths = exposure.For(persona, scope);
                 bool forwarded = image == null && discussion == null && FollowsQuoteAnnouncement(persona,userText,scope);
                 question.ForwardedQuote = forwarded;
+                if (!forwarded && discussion == null) {
+                    var share = LocalMediaShare.Parse(userText,image!=null);
+                    if (share!=null) return StoreLocalMediaShare(share,atStart,question,image,accountRevision,cancellation);
+                }
                 if (!forwarded && image == null && discussion == null && ReplyExposure.Closing(persona, userText,
                     sentAtUtc, question.PreviousVisibleLengths, scope))
                 {
@@ -407,16 +420,19 @@ namespace ZhihuPet
                         return localReply;
                     }, true);
                 }
-                var lookup = !forwarded && image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
+                var search = plainChat ? ParseSearchConversation(userText,persona,scope) : null;
+                var lookup = plainChat && search==null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
                 ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText) ?? AssistantMedia.LocalPhoto(userText) ?? SharePreviousLinks(userText,persona,scope) : null;
-                var web = plainChat && lookup == null && mediaReply == null ? ParseWebRequest(userText,persona,scope) : null;
+                var web = plainChat && search==null && lookup == null && mediaReply == null ? ParseWebRequest(userText,persona,scope) : null;
                 bool boundWeb = web != null && !web.Images && Zhihu.IsConnected;
                 ChatImageAttachment receivedImage = null;
                 var recalled = new List<MemoryNode>();
                 FeelingReceipt moodReceipt = null;
                 int joyAtSend = 0;
                 ChatEntry answer;
-                if (mediaReply != null)
+                if (search!=null)
+                    answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation).ConfigureAwait(false);
+                else if (mediaReply != null)
                     answer = mediaReply;
                 else if (web != null)
                     answer = await LookupWebAsync(web,api,cancellation).ConfigureAwait(false);
@@ -485,7 +501,7 @@ namespace ZhihuPet
                     if (inChat) {
                         var spoken = await RequestSpokenReactionAsync(json => {
                             context[0]["content"] = conversationSystem + (json ? StructuredFeeling : InTurnFeeling);
-                            return RequestReply(endpoint,api.Model,key,context,cancellation,jsonReply:json);
+                            return RequestReply(endpoint,api.Model,key,context,cancellation,jsonReply:json,thinkingMode:api.ThinkingMode);
                         },SupportsStructuredFeeling(endpoint,api.Model),question,cancellation).ConfigureAwait(false);
                         reply = spoken.Text;
                         moodReceipt = spoken.Receipt;
@@ -493,7 +509,7 @@ namespace ZhihuPet
                     else {
                         using (var auxiliary = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
                             try {
-                                var spoken = RequestReply(endpoint,api.Model,key,context,cancellation,image:image);
+                                var spoken = RequestReply(endpoint,api.Model,key,context,cancellation,image:image,thinkingMode:api.ThinkingMode);
                                 var isolated = offerFeeling
                                     ? AssessCurrentWordsAsync(endpoint,api.Model,key,persona.Prompt,question,auxiliary.Token) : null;
                                 reply = await spoken.ConfigureAwait(false);
@@ -512,7 +528,7 @@ namespace ZhihuPet
                             cancellation.ThrowIfCancellationRequested();
                             if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
                             context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
-                            try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation).ConfigureAwait(false); }
+                            try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation,thinkingMode:api.ThinkingMode).ConfigureAwait(false); }
                             catch (Exception ex) {
                                 if (!(ex is IOException || ex is InvalidDataException || ex is TimeoutException || ex is InvalidOperationException)) throw;
                                 cancellation.ThrowIfCancellationRequested();
@@ -545,14 +561,15 @@ namespace ZhihuPet
                     answer.ProfileWebOwner = Zhihu.ProfileWebOwner;
                 Access(s => {
                     cancellation.ThrowIfCancellationRequested();
-                    if (boundWeb || lookup != null || discussion != null || answer.ReadingScope != null) CheckZhihuAccount(accountRevision, cancellation);
+                    if (boundWeb || search!=null || lookup != null || discussion != null || answer.ReadingScope != null) CheckZhihuAccount(accountRevision, cancellation);
                     if (!CanUseProfileEntry(answer, Zhihu.ReadingScope))
                         throw new OperationCanceledException("知乎连接已更换，这条回复已取消。");
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
                     RelationshipPages(owner);
-                    bool ordinary = plainChat && lookup == null && web == null && mediaReply == null;
+                    bool ordinary = plainChat && search==null && lookup == null && web == null && mediaReply == null;
+                    if (mediaReply != null && mediaReply.ExcludeFromContext) question.ExcludeFromContext=true;
                     if (discussion != null)
                     {
                         question.LearningReviewed = true;
@@ -782,7 +799,7 @@ namespace ZhihuPet
 
         private static async Task<string> RequestReply(Uri endpoint, string model, string key,
             List<Dictionary<string,string>> messages, CancellationToken cancellation, int? maxTokens = null, ChatImageAttachment image = null,
-            bool jsonReply = false)
+            bool jsonReply = false, string thinkingMode="off")
         {
             if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
             {
@@ -804,8 +821,7 @@ namespace ZhihuPet
                 payload["messages"] = multimodal;
             }
             if (maxTokens.HasValue) payload.Add("max_tokens", maxTokens.Value);
-            if ((jsonReply || maxTokens.HasValue) && endpoint.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase))
-                payload.Add("thinking", new { type = "disabled" });
+            DeepSeekThinking.Apply(payload,endpoint,model,thinkingMode,maxTokens);
             string json = Serializer().Serialize(payload);
             using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))
             {
@@ -975,7 +991,7 @@ namespace ZhihuPet
         }
 
         private T Access<T>(Func<CompanionState, T> action, bool persist = false, Func<T,bool> persistIf = null,
-            bool cleanPictures = false, ChatImageAttachment newPicture = null)
+            bool cleanPictures = false, ChatImageAttachment newPicture = null, ChatEntry sharePictureWith = null)
         {
             // Keep short read/modify/write transactions atomic, also across two app processes.
             using (var mutex = new Mutex(false, mutexName))
@@ -1010,6 +1026,7 @@ namespace ZhihuPet
                         // Only the user turn returned by this locked transaction can acquire media.
                         var pictureTurn = result as ChatEntry;
                         if (newPicture != null) pictureTurn.PictureId = StoreChatPicture(newPicture);
+                        if (sharePictureWith != null) sharePictureWith.PictureId = pictureTurn.PictureId;
                         try { SaveState(statePath, state); }
                         catch { if (newPicture != null) RemoveChatPicture(pictureTurn.PictureId); throw; }
                         if (cleanPictures) SweepChatPictures(state);

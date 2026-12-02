@@ -293,11 +293,10 @@ namespace ZhihuPet
             }
             outcome = LetterOutcome.Changed;
             try {
-                var post = prefs.AllowZhihuReading && opening == LetterOpening.Either && !preferPersonalLetter ?
-                    panel.Reader.PrepareShare(true) : null;
-                var letter = post ?? await panel.Reader.PrepareQuietLetterAsync(token,random.NextDouble(),reason => outcome=reason);
+                var letter = await panel.Reader.PrepareOpportunityAsync(opening,prefs.AllowZhihuReading,!preferPersonalLetter,
+                    random.NextDouble(),panel.CurrentReplyExposure(),token,reason => outcome=reason);
                 if (!CanFinishSpeech(token) || prefs.MuteLetters) return false;
-                preferPersonalLetter = post != null;
+                preferPersonalLetter = letter != null && letter.Seed == null;
                 if (PresentShare(letter)) outcome = LetterOutcome.Delivered;
             } catch (OperationCanceledException) { throw; }
             catch (Exception) { panel.NoteLetterCheck(persona,LetterOutcome.Unavailable); throw; }

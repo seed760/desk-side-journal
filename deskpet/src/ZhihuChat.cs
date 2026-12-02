@@ -221,29 +221,39 @@ namespace ZhihuPet
             return ZhihuAnswer(freshness + answer, new[] { result });
         }
 
-        private async Task<ChatEntry> SearchSiteAsync(ZhihuChatRequest request, StoredApi api, int revision, CancellationToken token)
+        private async Task<ChatEntry> SearchSiteAsync(ZhihuChatRequest request, StoredApi api, int revision, CancellationToken token,
+            bool skipSummary = false)
         {
             string query = request.Query;
             if (query.Length == 0) return SiteReply(query, "想在知乎上查哪个关键词？");
             if (query.Length > 500) return ZhihuAnswer("这段关键词超过了知乎的 500 字限制，可以把想查的名字或题目单独发给我。");
-            if (!Zhihu.IsConnected) return SiteReply(query, "还没有连接知乎，这次没有发出搜索。可以到「设置 → 知乎」填写 Access Secret，再让我搜一次。");
+            if (!Zhihu.IsConnected) return SearchAttempt.Save(SiteReply(query, "还没有连接知乎，这次没有发出搜索。可以到「设置 → 知乎」填写 Access Secret，再让我搜一次。"),
+                SearchAttempt.Site,query,"unsent",0,"还没有连接知乎。");
             List<ZhihuPost> posts;
             try { posts = await Zhihu.SearchAsync(query, token).ConfigureAwait(false); }
-            catch (InvalidOperationException error) { return SiteReply(query, "知乎站内搜索「" + query + "」未能完成。" + error.Message); }
-            catch (TimeoutException error) { return SiteReply(query, "知乎站内搜索「" + query + "」未能完成。" + error.Message); }
+            catch (Exception error) {
+                if (!(error is InvalidOperationException || error is TimeoutException || error is System.IO.IOException)) throw;
+                token.ThrowIfCancellationRequested();
+                return SearchAttempt.Save(SiteReply(query, "知乎站内搜索「" + query + "」未能完成。" + error.Message),
+                    SearchAttempt.Site,query,"failed",0,error.Message);
+            }
             CheckZhihuAccount(revision,token);
             string receipt = "知乎站内搜索「" + query + "」";
-            if (posts.Count == 0) return SiteReply(query, receipt + "已完成，这次没有返回可展示的原帖。");
+            if (posts.Count == 0) return SearchAttempt.Save(SiteReply(query, receipt + "已完成，这次没有返回可展示的原帖。"),
+                SearchAttempt.Site,query,"empty",0,null);
 
             var candidates = posts.Take(5).ToList();
             if (!request.WantsConclusion) {
                 int selected = candidates.Count == 1 ? 0 : await PickZhihuPostAsync(query,candidates,api,token).ConfigureAwait(false);
                 CheckZhihuAccount(revision,token);
                 var post = candidates[selected];
-                return SiteReply(query,receipt + "找到 " + posts.Count + " 条。\n《" + Clip(post.Title,140) + "》" + Byline(post.Author) +
+                var selectedReply=SiteReply(query,receipt + "找到 " + posts.Count + " 条。\n《" + Clip(post.Title,140) + "》" + Byline(post.Author) +
                     (String.IsNullOrWhiteSpace(post.Summary) ? "（仅有标题）。" : "\n\n原帖摘要：" + Clip(post.Summary,240)),new[]{post});
+                return SearchAttempt.Save(selectedReply,SearchAttempt.Site,query,"found",posts.Count,null);
             }
             var result = SiteReply(query,receipt + "找到 " + posts.Count + " 条。",candidates.Take(3));
+            SearchAttempt.Save(result,SearchAttempt.Site,query,"found",posts.Count,null);
+            if (skipSummary) return result;
             string summary = await SummarizeSearchAsync(api, request.Question, result.Sources, token).ConfigureAwait(false);
             CheckZhihuAccount(revision,token);
             result.Content += "\n" + (summary ?? String.Join("\n",result.Sources.Select((s,i) =>

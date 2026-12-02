@@ -446,7 +446,7 @@ namespace ZhihuPet
         internal LetterOpening ChooseLetterOpening(double sample, out LetterOutcome reason) { return companion.ChooseLetterOpening(clock(), sample, out reason); }
 
         internal async Task<ReadingShare> PrepareQuietLetterAsync(CancellationToken token, double? desktopOpportunity = null,
-            Action<LetterOutcome> skipped = null)
+            Action<LetterOutcome> skipped = null, bool newTopic = false)
         {
             QuietLetterSeed seed;
             int visitGeneration;
@@ -462,7 +462,7 @@ namespace ZhihuPet
                     occasions = DesktopOccasion.FromDesk(companion,now);
                     if (enabled) occasions.AddRange(companion.Zhihu.RecentProfileOccasions(now));
                 }
-                seed = companion.ReserveQuietLetter(now,occasions,desktopOpportunity.GetValueOrDefault(),out reason);
+                seed = companion.ReserveQuietLetter(now,occasions,desktopOpportunity.GetValueOrDefault(),out reason,newTopic);
             }
             if (seed == null) { if (skipped != null) skipped(reason); return null; }
             if (seed.Occasion != null)

@@ -172,6 +172,19 @@ namespace ZhihuPet
             var name = SettingField(form, "配置名称", pick == null ? "" : pick.Name, 64);
             var endpoint = SettingField(form, "服务地址（Base URL）", pick == null ? "" : pick.BaseUrl, 2048);
             var model = SettingField(form, "模型名称", pick == null ? "" : pick.Model, 160);
+            var thinkingRow=new StackPanel();
+            var modes=new[]{"off","low","high","max"};
+            var thinking=Paper.Choice();
+            foreach (var label in new[]{"关闭","低","高（默认）","最高"}) thinking.Items.Add(label);
+            thinking.SelectedIndex=Array.IndexOf(modes,DeepSeekThinking.Mode(pick==null ? null : pick.ThinkingMode));
+            Paper.Labelled(thinkingRow,"聊天、搜索总结与来信的思考强度",thinking);
+            System.Windows.Automation.AutomationProperties.SetName(thinking,"DeepSeek 思考强度");
+            form.Children.Add(thinkingRow);
+            Action showThinking=delegate { thinkingRow.Visibility=DeepSeekThinking.Supported(FormEndpoint(endpoint.Text),model.Text)
+                ? Visibility.Visible : Visibility.Collapsed; };
+            model.TextChanged += delegate { showThinking(); };
+            endpoint.TextChanged += delegate { showThinking(); };
+            showThinking();
             bool hasKey = pick != null && pick.HasKey;
             var key = Paper.Secret();
             var keyCaption = Paper.Text("", 12, Paper.Soft, true);
@@ -219,7 +232,8 @@ namespace ZhihuPet
             Func<string> inputKey = () => forget.IsChecked == true ? "" : key.Password.Length == 0 ? null : key.Password;
             var save = Paper.Button("保存并使用", delegate {
                 SettingAction(delegate {
-                    selectedApi = service.SaveProfile(pick == null ? null : pick.Id, name.Text, endpoint.Text, model.Text, inputKey(), true);
+                    selectedApi = service.SaveProfileWithThinking(pick == null ? null : pick.Id, name.Text, endpoint.Text, model.Text, inputKey(), true,
+                        thinkingRow.Visibility==Visibility.Visible ? modes[thinking.SelectedIndex] : null);
                     newApi = false;
                 }, "接口配置已保存，下一条消息将发往 " + (destination == null ? "" : destination.Authority) + "。");
             }, true);

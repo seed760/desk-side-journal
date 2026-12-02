@@ -19,8 +19,23 @@ namespace ZhihuPet
 
         internal bool HasUsableLink
         {
-            get { return Kind == "web" ? IsPublicWebUrl(Url) :
+            get { return Kind == "local-html" ? IsLocalHtmlAddress(Url) : Kind == "web" ? IsPublicWebUrl(Url) :
                 String.IsNullOrEmpty(Kind) && ZhihuOfficialClient.IsChatSourceUrl(Url); }
+        }
+
+        // A local source is a copyable address only. Never resolve, read or launch the user's file.
+        internal static bool IsLocalHtmlAddress(string value)
+        {
+            if (String.IsNullOrWhiteSpace(value) || value.Length > 2048 ||
+                !Regex.IsMatch(value, @"^file:///[a-z]:/", RegexOptions.IgnoreCase) ||
+                value.Any(c => Char.IsWhiteSpace(c) || Char.IsControl(c) || c == '\\')) return false;
+            Uri uri;
+            if (!Uri.TryCreate(value, UriKind.Absolute, out uri) || !uri.IsFile || uri.IsUnc || uri.Host.Length != 0 ||
+                uri.Query.Length != 0 || uri.Fragment.Length != 0) return false;
+            string path = Uri.UnescapeDataString(value.Substring("file:///C:/".Length));
+            return !path.Any(c => Char.IsControl(c) || "\\:?#%\"<>|*".Contains(c)) &&
+                !path.Split('/').Any(s => s.Length == 0 || s == "." || s == "..") &&
+                (path.EndsWith(".html",StringComparison.OrdinalIgnoreCase) || path.EndsWith(".htm",StringComparison.OrdinalIgnoreCase));
         }
 
         internal static bool IsPublicWebUrl(string value)

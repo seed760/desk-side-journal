@@ -70,7 +70,7 @@ namespace ZhihuPet
             return null;
         }
 
-        private static WebChatRequest Create(string query, bool images, bool linksOnly)
+        internal static WebChatRequest Create(string query, bool images, bool linksOnly)
         {
             string question = query.Trim();
             query = TopicTail.Replace(question, "").Trim().Trim('：', ':', '“', '”', '「', '」', '『', '』');
@@ -90,21 +90,28 @@ namespace ZhihuPet
 
         // A free-form model may request a lookup for an unfamiliar factual question.
         // The only outbound query is this turn's short public question, never model-generated text.
-        internal static bool CanOfferLookup(string text)
-        { return IsPublicQuestion(text) && (Fact.IsMatch(text) || Visual.IsMatch(text)); }
+        private static string PublicQuestion(string input)
+        {
+            if (String.IsNullOrWhiteSpace(input) || input.Length>160 || Sensitive.IsMatch(input) || Declines.IsMatch(input)) return null;
+            string question=Regex.Replace(input.Trim(),
+                @"^(?:(?:知乎娘|我想问(?:你|一下)?|想请教(?:你)?|我想知道|你知不知道|你知道|请问(?:一下)?|能不能告诉我|你能告诉我|告诉我)[，,\s]*)+","");
+            return IsPublicQuestion(question) && (Fact.IsMatch(question) || Visual.IsMatch(question)) ? question : null;
+        }
+        internal static bool CanOfferLookup(string text) { return PublicQuestion(text)!=null; }
 
         private static readonly Regex Visual = new Regex(@"^(.{2,50}?)(?:长什么样(?:子)?|看起来是什么样(?:子)?)[？?。]?$");
 
         internal static string LookupInstruction(string user)
         {
             string instruction = "\n用户在问一个可以公开核实的事实。如果没有足够把握，可以在聊天正文里仅返回 [[web_search]]，桌宠会用这条公开问题查证再回答。";
-            return Visual.IsMatch(user) ? instruction+"也可以仅返回 [[image_search]]，桌宠会从公开图库附上一张照片和出处。" : instruction;
+            return Visual.IsMatch(PublicQuestion(user) ?? "") ? instruction+"也可以仅返回 [[image_search]]，桌宠会从公开图库附上一张照片和出处。" : instruction;
         }
         internal static WebChatRequest RequestedByModel(string reply, string user)
         {
-            if (reply == null || !CanOfferLookup(user)) return null;
-            if (reply.Trim() == "[[web_search]]") return Create(user, false, false);
-            var subject = Visual.Match(user);
+            string question=PublicQuestion(user);
+            if (reply == null || question==null) return null;
+            if (reply.Trim() == "[[web_search]]") return Create(question, false, false);
+            var subject = Visual.Match(question);
             return reply.Trim() == "[[image_search]]" && subject.Success ? Create(subject.Groups[1].Value,true,false) : null;
         }
     }

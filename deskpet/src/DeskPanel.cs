@@ -386,6 +386,19 @@ namespace ZhihuPet
             foreach (var source in ChatSource.Displayed(sources))
             {
                 string url = source.Url, title = source.Title;
+                if (source.Kind == "local-html") {
+                    var copy = Paper.Button("复制本地链接 · " + title, null);
+                    copy.Click += delegate {
+                        try { CopyLocalAddress(url); copy.Content = "已复制 · " + title; }
+                        catch (System.Runtime.InteropServices.ExternalException) { chatError = "剪贴板正忙，稍后再点一次。"; FillConversation(); }
+                    };
+                    copy.ToolTip = url;
+                    copy.MinHeight = 23; copy.Padding = new Thickness(4,2,4,2);
+                    copy.HorizontalAlignment = HorizontalAlignment.Left;
+                    AutomationProperties.SetName(copy, "复制本地链接：" + title);
+                    panel.Children.Add(copy);
+                    continue;
+                }
                 bool outside = source.Kind == "web" && !ZhihuOfficialClient.IsChatSourceUrl(url);
                 string kind = ZhihuOfficialClient.IsPostUrl(url) ? "原帖" : ZhihuProfileWeb.IsPerson(url) ? "用户主页" : "页面";
                 var link = Paper.Button("", delegate {
@@ -413,6 +426,7 @@ namespace ZhihuPet
         }
         internal Action<string> LaunchPublicPage = url => System.Diagnostics.Process.Start(
             new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        internal Action<string> CopyLocalAddress = url => Clipboard.SetText(url);
 
         private void OpenPublicSource(string url)
         {
@@ -443,7 +457,8 @@ namespace ZhihuPet
             var post = draft.Post; var image = draft.Image; var text = draft.Text.Trim();
             if (text.Length == 0 && image == null) return;
             var active = service.ActiveProfile;
-            if (!active.HasKey && !IsLoopback(active.BaseUrl) && (post != null || image != null ||
+            bool localShare = post == null && LocalMediaShare.Parse(text,image != null) != null;
+            if (!active.HasKey && !IsLoopback(active.BaseUrl) && !localShare && (post != null || image != null ||
                 (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) && !service.IsLocalFactQuestion(text) && !service.CanSearchWithoutModel(text) &&
                  ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected, service.Zhihu.ReadingScope, service.Zhihu.ProfileWebOwner) == null)))
             { chatError = "请先在「设置 → 接口」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }

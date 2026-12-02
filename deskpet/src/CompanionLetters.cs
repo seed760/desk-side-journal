@@ -25,12 +25,13 @@ namespace ZhihuPet
         internal ReadingPersonaSnapshot Persona;
         internal ModelTaskProfile Model;
         internal DesktopOccasion Occasion;
+        internal RecentLetterConversation Recent;
         internal string NodeId, Text, InteractionPreference, TopicId, Feeling, WitnessId, Evidence, VoiceTexture, RecentNotes;
         internal long ConversationRevision, AttemptUtcTicks;
 
         internal string Receipt
         {
-            get { return Occasion != null ? Occasion.Key : TopicId != null ? "topic:" + TopicId : NodeId != null ? "quiet:" + NodeId : "moment:" + WitnessId; }
+            get { return Recent != null ? Recent.Receipt : Occasion != null ? Occasion.Key : TopicId != null ? "topic:" + TopicId : NodeId != null ? "quiet:" + NodeId : "moment:" + WitnessId; }
         }
     }
 
@@ -98,7 +99,7 @@ namespace ZhihuPet
         private static bool ValidLetters(StoredPersona owner)
         {
             if (owner.OccasionAttempts != null && (owner.OccasionAttempts.Count > 256 ||
-                owner.OccasionAttempts.Any(a => a == null || a.Key == null || !DesktopOccasion.Receipt.IsMatch(a.Key) || a.AtUtc == default(DateTime)))) return false;
+                owner.OccasionAttempts.Any(a => a == null || a.Key == null || !(DesktopOccasion.Receipt.IsMatch(a.Key) || RecentLetterConversation.ValidReceipt(a.Key)) || a.AtUtc == default(DateTime)))) return false;
             return owner.Letters == null || owner.Letters.Count <= 256 && owner.Letters.All(ValidLetter);
         }
 
@@ -107,11 +108,13 @@ namespace ZhihuPet
             if (letter == null || letter.AfterRound < 0 || String.IsNullOrEmpty(letter.Receipt)) return false;
             if (letter.Binding == null) {
                 bool local = DesktopOccasion.Receipt.IsMatch(letter.Receipt) && !letter.Receipt.StartsWith("occasion:profile:");
-                return (local || Regex.IsMatch(letter.Receipt,@"\A(?:(?:quiet|topic|moment):[0-9a-f]{32}|aside:[0-9a-f]{64})\z")) &&
+                return (local || RecentLetterConversation.ValidReceipt(letter.Receipt) || Regex.IsMatch(letter.Receipt,@"\A(?:(?:quiet|topic|moment):[0-9a-f]{32}|aside:[0-9a-f]{64})\z")) &&
                     letter.Title == null && letter.Url == null && (letter.Body == null || BriefLetter(letter.Body));
             }
             if (letter.Binding.Length == 0) return false;
             if (letter.Body == null) return true; // A cleared letter retains its deduplication receipt.
+            if (RecentLetterConversation.ValidReceipt(letter.Receipt)) return letter.Url==null && letter.Title==null &&
+                letter.ReadAccess!=null && letter.ReadAccess.PublicReading && BriefLetter(letter.Body);
             if (letter.Body.Length > 600 || String.IsNullOrWhiteSpace(letter.Title)) return false;
             if (letter.Receipt == ZhihuOfficialClient.PostKey(letter.Url)) return true;
             return letter.ReadAccess != null && ZhihuOfficialClient.IsChatSourceUrl(letter.Url) &&
@@ -197,7 +200,7 @@ namespace ZhihuPet
         internal QuietLetterSeed ReserveQuietLetter(DateTime now, List<DesktopOccasion> occasions = null, double variety = 0)
         { LetterOutcome reason; return ReserveQuietLetter(now,occasions,variety,out reason); }
 
-        internal QuietLetterSeed ReserveQuietLetter(DateTime now, List<DesktopOccasion> occasions, double variety, out LetterOutcome reason)
+        internal QuietLetterSeed ReserveQuietLetter(DateTime now, List<DesktopOccasion> occasions, double variety, out LetterOutcome reason, bool newTopic = false)
         {
             var why = LetterOutcome.None;
             var reserved = Access(s => {
@@ -213,13 +216,14 @@ namespace ZhihuPet
                     .OrderByDescending(n => n.UpdatedUtc).FirstOrDefault();
                 var letters = owner.Letters ?? new List<ChatLetter>();
                 var topic = owner.OpenTopic;
-                bool follow = TopicReady(owner, now);
-                var witness = FeelingWitness(owner, now, follow);
+                bool follow = !newTopic && TopicReady(owner, now);
+                var witness = newTopic ? null : FeelingWitness(owner, now, follow);
                 string quote = witness == null ? null : owner.Feeling.Quote;
                 var sent = new HashSet<string>(letters.Where(l => l.Binding == null).Select(l => l.Receipt));
                 var notes = visible.Where(n => (n.Kind == MemoryKind.Interest || n.Kind == MemoryKind.Shared) &&
                     !IsInteractionPreference(n) && LetterMaterial(n.Text) && (n.Evidence ?? new string[0]).All(LetterMaterial) &&
                     n.UpdatedUtc.ToUniversalTime() >= now.ToUniversalTime().AddDays(-30) &&
+                    (!newTopic || n.UpdatedUtc.ToUniversalTime() < now.ToUniversalTime()-RecentLetterConversation.Window) &&
                     !sent.Contains("quiet:" + n.Id) && !owner.Turns.Any(t => t.Role == "user" && t.MemoryIds != null &&
                         t.MemoryIds.Contains(n.Id) && sent.Contains("moment:" + t.LearningId)));
                 // Prefer the particular detail that is still on her mind over another unrelated, newer star.
@@ -273,11 +277,14 @@ namespace ZhihuPet
             return reserved;
         }
 
-        private static bool CurrentSeed(CompanionState s, QuietLetterSeed seed)
+        private bool CurrentSeed(CompanionState s, QuietLetterSeed seed)
         {
-            return seed != null && (seed.Occasion != null || seed.TopicId != null || seed.NodeId != null || seed.WitnessId != null) &&
+            return seed != null && (seed.Recent != null || seed.Occasion != null || seed.TopicId != null || seed.NodeId != null || seed.WitnessId != null) &&
                 SameReadingPersona(s, seed.Persona) && CurrentModel(s, seed.Model) &&
-                s.QuietLetterAttemptUtcTicks == seed.AttemptUtcTicks && s.ConversationRevision == seed.ConversationRevision &&
+                (seed.Recent == null ? s.QuietLetterAttemptUtcTicks == seed.AttemptUtcTicks :
+                    (s.Character(s.PersonaId).OccasionAttempts ?? new List<OccasionAttempt>())
+                    .Any(a=>a.Key==seed.Receipt && a.AtUtc.Ticks==seed.AttemptUtcTicks)) && s.ConversationRevision == seed.ConversationRevision &&
+                (seed.Recent == null || seed.Recent.Binding == null || seed.Recent.Binding == Zhihu.ReadingScope) &&
                 (seed.TopicId == null || s.Character(s.PersonaId).OpenTopic != null &&
                     s.Character(s.PersonaId).OpenTopic.Id == seed.TopicId && !s.Character(s.PersonaId).OpenTopic.Asked) &&
                 (seed.WitnessId == null || s.Character(s.PersonaId).Feeling != null &&
@@ -296,6 +303,9 @@ namespace ZhihuPet
             if (seed != null && (binding != null || post != null || text == null || deliveryId != seed.Receipt)) return LetterDelivery.Unavailable;
             var occasion = seed == null ? null : seed.Occasion;
             if (occasion != null) { binding = occasion.Binding; post = occasion.Post; access = occasion.Access; }
+            if (seed!=null && seed.Recent!=null && seed.Recent.Binding!=null) {
+                binding=seed.Recent.Binding; access=new ReadingAccess {PublicReading=true,Sources=new string[0]};
+            }
             var delivered = Access(s => {
                 if (!SameReadingPersona(s, snapshot) || !ReadingAccess.Allowed(access,Zhihu) || (seed != null ? !CurrentSeed(s, seed) : Zhihu.ReadingScope != binding))
                     return LetterDelivery.Unavailable;
@@ -309,6 +319,7 @@ namespace ZhihuPet
                 if (!BriefLetter(text) || !LetterDue(s, now)) return LetterDelivery.Withheld;
                 if ((autonomousPost || seed != null) && (sendGate.CurrentCount == 0 || LeaveConversationQuiet(owner, now)))
                     return LetterDelivery.Withheld;
+                if (seed != null && seed.Recent != null && !seed.Recent.IsFresh(now)) return LetterDelivery.Withheld;
                 if (seed != null && owner.Letters.Any(l => l.Binding == null && l.Body != null &&
                     (l.Body == text || l.SentAtUtc >= now.ToUniversalTime().AddDays(-2) && SimilarLetter(text, l.Body))))
                     return LetterDelivery.Withheld;

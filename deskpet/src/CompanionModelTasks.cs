@@ -47,13 +47,16 @@ namespace ZhihuPet
             var messages = new List<Dictionary<string,string>> { Message("system", system), Message("user", user) };
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                timeout.CancelAfter(TimeSpan.FromSeconds(45));
+                bool expressive = includePersona && DeepSeekThinking.Supported(endpoint,api.Model) && DeepSeekThinking.Mode(api.ThinkingMode)!="off";
+                int seconds=expressive ? 90 : 45;
+                timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
                 string answer;
-                try { answer = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey), messages, timeout.Token, maxTokens).ConfigureAwait(false); }
+                try { answer = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey), messages, timeout.Token, maxTokens,
+                    thinkingMode: includePersona ? api.ThinkingMode : "off").ConfigureAwait(false); }
                 catch (OperationCanceledException)
                 {
                     token.ThrowIfCancellationRequested();
-                    throw new TimeoutException("这次后台模型任务超过了 45 秒。");
+                    throw new TimeoutException("这次后台模型任务超过了 "+seconds+" 秒。");
                 }
                 token.ThrowIfCancellationRequested();
                 if (!IsModelTaskCurrent(profile)) throw new OperationCanceledException("模型或人设已经切换。");

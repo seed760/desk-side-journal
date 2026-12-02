@@ -124,6 +124,8 @@ namespace ZhihuPet
                     (!String.IsNullOrEmpty(node.Binding) || (node.Kind == MemoryKind.Reading && node.LearningKind == "discussion"))) ||
                     (node.Kind == MemoryKind.Letter && node.Source == OccasionLetterSource && node.Binding != null &&
                         node.ReadAccess != null && ZhihuOfficialClient.IsChatSourceUrl(node.Url)) ||
+                    (node.Kind == MemoryKind.Letter && node.Source == QuietLetterSource && node.Binding != null &&
+                        node.ReadAccess != null && node.ReadAccess.PublicReading && node.Url == null) ||
                     (node.Kind == MemoryKind.Letter && node.Url == null && node.Binding == null &&
                     (node.Source == QuietLetterSource || node.Source == PersonaLetterSource || node.Source == TopicLetterSource || node.Source == OccasionLetterSource)));
         }

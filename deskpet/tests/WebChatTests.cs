@@ -38,6 +38,8 @@ internal static class WebChatTests
             "照抄「月食如何形成」","查查我们刚才聊的话","我的心情是什么","https://example.org/a 是什么"})
             Check(!WebChatRequest.CanOfferLookup(t),"Do not offer to export personal/reported question: "+t);
         Check(WebChatRequest.RequestedByModel("[[web_search]]","光谱如何形成？").Query=="光谱如何形成？" &&
+            WebChatRequest.RequestedByModel("[[web_search]]","你知道久留美是谁吗？").Query=="久留美是谁吗？" &&
+            WebChatRequest.RequestedByModel("[[web_search]]","我想问你我的室友是谁？")==null &&
             WebChatRequest.RequestedByModel("[[image_search]]","大熊猫长什么样？").Query=="大熊猫" &&
             WebChatRequest.RequestedByModel("[[image_search]]","她长什么样？")==null &&
             WebChatRequest.RequestedByModel("[[web_search]]机密","光谱如何形成？")==null,"Model can select only a permitted operation");

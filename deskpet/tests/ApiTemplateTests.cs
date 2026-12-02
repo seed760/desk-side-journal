@@ -84,9 +84,12 @@ internal static class ApiTemplateTests
                 "manual host change clears draft credentials and never advertises an old key at the new host");
 
             SelectProfile(root, original);
+            var thinking=Controls<ComboBox>(root).Single(c=>AutomationProperties.GetName(c)=="DeepSeek 思考强度");
+            Check((string)thinking.SelectedItem=="高（默认）","Existing and new official profiles default to high reasoning");
+            thinking.SelectedItem="最高";
             Controls<PasswordBox>(root).Single().Password = "dummy-local-test";
             Press(root, "保存并使用");
-            Check(service.ActiveProfile.Id == original && service.ActiveProfile.HasKey &&
+            Check(service.ActiveProfile.Id == original && service.ActiveProfile.HasKey && service.ActiveProfile.ThinkingMode=="max" &&
                 VisibleMessage(root, "下一条消息", "api.deepseek.com"), "can save the default DeepSeek profile without adding one");
             Press(root, "＋ 新建");
             var preset = Controls<ComboBox>(root).Single(c => c.Items.Contains(CompanionService.DeepSeekName));
@@ -111,7 +114,7 @@ internal static class ApiTemplateTests
             Check(restarted.ActiveProfile.Name == "我的兼容服务" && restarted.ActiveProfile.HasKey &&
                 restarted.ActiveProfile.Model == CompanionService.DeepSeekModel && restarted.ActiveProfile.BaseUrl == "https://gateway.example/v1",
                 "custom provider persists on restart");
-            Check(restarted.Profiles.Count == 3 && restarted.Profiles.Any(p => p.Id == original && p.HasKey) &&
+            Check(restarted.Profiles.Count == 3 && restarted.Profiles.Any(p => p.Id == original && p.HasKey && p.ThinkingMode=="max") &&
                 restarted.Profiles.Any(p => p.Id == zhihu.Id && p.HasKey), "credentials remain isolated per profile");
             Console.WriteLine("API template tests passed: active DeepSeek on open, mismatch on probe/save, isolated keys and custom gateway restart.");
         }

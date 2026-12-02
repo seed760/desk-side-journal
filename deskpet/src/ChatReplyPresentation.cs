@@ -21,15 +21,21 @@ namespace ZhihuPet
                 desktopVisibleLengths[revealedParts - 1] = length;
         }
 
-        private ReplyExposure InterruptReplyPresentation()
+        internal ReplyExposure CurrentReplyExposure()
         {
             ReplyExposure view = null;
             if (replyParts != null && replyStamp.HasValue)
             {
-                int[] lengths = miniMode ? desktopVisibleLengths : replyParts.Select((p, i) => i < revealedParts ? -1 : 0).ToArray();
+                int[] lengths = miniMode ? desktopVisibleLengths.ToArray() : replyParts.Select((p, i) => i < revealedParts ? -1 : 0).ToArray();
                 if (lengths.Any(n => n != -1))
                     view = new ReplyExposure { Owner = replyOwner, SentAt = replyStamp.Value, FullText = replyContent, Lengths = lengths };
             }
+            return view;
+        }
+
+        private ReplyExposure InterruptReplyPresentation()
+        {
+            var view = CurrentReplyExposure();
             StopReplyTimer();
             return view;
         }
