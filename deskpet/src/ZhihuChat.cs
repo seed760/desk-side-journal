@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace ZhihuPet
 {
-    public sealed class ChatSource
+    public sealed partial class ChatSource
     {
         public string Title { get; set; }
         public string Url { get; set; }
@@ -17,7 +17,7 @@ namespace ZhihuPet
         internal static IEnumerable<ChatSource> Displayed(List<ChatSource> sources)
         {
             return sources == null ? Enumerable.Empty<ChatSource>() : sources.Take(3)
-                .Where(s => s != null && !String.IsNullOrWhiteSpace(s.Title) && ZhihuOfficialClient.IsChatSourceUrl(s.Url));
+                .Where(s => s != null && !String.IsNullOrWhiteSpace(s.Title) && s.HasUsableLink);
         }
     }
 
@@ -28,6 +28,7 @@ namespace ZhihuPet
         internal ZhihuChatAction Action;
         internal string Query;
         internal bool Refresh;
+        internal bool WantsConclusion;
         internal const string ChooseProfileSection = "?";
         private const string Folder = @"(?:我(?:的)?(?:在?知乎(?:上)?(?:的)?)?|知乎(?:上)?(?:的)?)?(?:公开)?收藏(?:夹)?";
         private const string Seek = @"(?:找找|找一下|查找|搜搜|搜索|搜一下|查查|找|搜|查)";
@@ -73,9 +74,8 @@ namespace ZhihuPet
                 var match = Regex.Match(text, pattern);
                 if (match.Success) return Create(ZhihuChatAction.Favorites, match.Groups["q"].Value);
             }
-            var search = Regex.Match(text, @"^(?:" + Seek + @"知乎(?:上的|上|的)?|(?:去|在|从)?知乎(?:里|上)?(?:帮我)?" + Seek +
-                @")(?:一下)?\s*(?<q>.*)$");
-            if (search.Success) return Create(ZhihuChatAction.Search, search.Groups["q"].Value);
+            var search = ParseSiteSearch(text, history, scope);
+            if (search != null) return search;
             // Accept explicit post recommendations, keeping ordinary questions about algorithms or chat outside this route.
             var recommendation = Regex.Match(text, @"^推荐(?:给我)?(?:一(?:篇|条|个|些)|几(?:篇|条|个)|个|篇|条)?(?:关于)?(?<q>.*?)(?:的)?(?:知乎(?:上)?(?:的)?)?(?:帖子|文章|回答|知乎原帖|知乎内容|知乎好文|原帖)(?:给我|吧|吗|看看)?$");
             if (recommendation.Success) return Create(ZhihuChatAction.Recommend, recommendation.Groups["q"].Value);
@@ -118,7 +118,7 @@ namespace ZhihuPet
         {
             if (history == null || history.Count < 2) return connected;
             var last = history[history.Count - 1];
-            if (last.Sources != null && last.Sources.Count > 0) return true;
+            if (last.Sources != null && last.Sources.Any(s => s != null && s.Kind != "web" && ZhihuOfficialClient.IsChatSourceUrl(s.Url))) return true;
             string prior = history[history.Count - 2].Content ?? "";
             return Parse(prior) != null || (connected && Regex.IsMatch(prior, @"^(?:你好|嗨|哈喽|早上好|下午好|晚上好)[！!。\s]*$"));
         }
@@ -168,6 +168,8 @@ namespace ZhihuPet
                     return ZhihuAnswer("你可以在「设置 → 知乎」填入 Access Secret。连接后，我可以帮你读公开收藏、搜知乎帖子。");
                 return ZhihuAnswer("桌宠里已经配置了知乎。我可以搜公开帖子的标题和摘要，也能按你给的权限看本人主页。你可以问「看看我知乎里赞同的帖子」或「我的知乎主页能看哪些栏目」。");
             }
+            if (request.Action == ZhihuChatAction.Search)
+                return await SearchSiteAsync(request, api, revision, token).ConfigureAwait(false);
             if (!Zhihu.IsConnected)
                 throw new InvalidOperationException("知乎账号还没有连接。先打开「设置 → 知乎」，填入你的知乎 Access Secret，再让我看看。");
             bool favorites = request.Action == ZhihuChatAction.Favorites;
@@ -182,13 +184,8 @@ namespace ZhihuPet
                 }
                 posts = await Zhihu.FavoritesAsync(request.Query, token).ConfigureAwait(false);
             }
-            else if (request.Action == ZhihuChatAction.Recommend)
-                posts = await Zhihu.RecommendAsync(request.Query, token).ConfigureAwait(false);
             else
-            {
-                if (request.Query.Length == 0) return ZhihuAnswer("想搜什么？试试「搜知乎 英语阅读」。");
-                posts = await Zhihu.SearchAsync(request.Query, token).ConfigureAwait(false);
-            }
+                posts = await Zhihu.RecommendAsync(request.Query, token).ConfigureAwait(false);
             CheckZhihuAccount(revision, token);
             var status = Zhihu.FavoritesSyncStatus;
             string source = String.IsNullOrEmpty(Zhihu.SelectedFolderId) ? "最近的公开收藏" : "公开收藏夹「" + Zhihu.SelectedFolderTitle + "」";
@@ -218,11 +215,49 @@ namespace ZhihuPet
                 selected = await PickZhihuPostAsync(request.Query, candidates, api, token).ConfigureAwait(false);
             CheckZhihuAccount(revision, token);
             var result = candidates[selected];
-            string intro = favorites ? "你的公开收藏里有这篇" :
-                request.Action == ZhihuChatAction.Recommend ? "今天推荐读这篇知乎帖子" : "在知乎找到了这篇";
+            string intro = favorites ? "你的公开收藏里有这篇" : "今天推荐读这篇知乎帖子";
             string answer = intro + "：《" + Clip(result.Title, 140) + "》" + Byline(result.Author) + "。";
             if (!String.IsNullOrWhiteSpace(result.Summary)) answer += "\n\n原帖摘要：" + Clip(result.Summary, 240);
             return ZhihuAnswer(freshness + answer, new[] { result });
+        }
+
+        private async Task<ChatEntry> SearchSiteAsync(ZhihuChatRequest request, StoredApi api, int revision, CancellationToken token)
+        {
+            string query = request.Query;
+            if (query.Length == 0) return SiteReply(query, "想在知乎上查哪个关键词？");
+            if (query.Length > 500) return ZhihuAnswer("这段关键词超过了知乎的 500 字限制，可以把想查的名字或题目单独发给我。");
+            if (!Zhihu.IsConnected) return SiteReply(query, "还没有连接知乎，这次没有发出搜索。可以到「设置 → 知乎」填写 Access Secret，再让我搜一次。");
+            List<ZhihuPost> posts;
+            try { posts = await Zhihu.SearchAsync(query, token).ConfigureAwait(false); }
+            catch (InvalidOperationException error) { return SiteReply(query, "知乎站内搜索「" + query + "」未能完成。" + error.Message); }
+            catch (TimeoutException error) { return SiteReply(query, "知乎站内搜索「" + query + "」未能完成。" + error.Message); }
+            CheckZhihuAccount(revision,token);
+            string receipt = "知乎站内搜索「" + query + "」";
+            if (posts.Count == 0) return SiteReply(query, receipt + "已完成，这次没有返回可展示的原帖。");
+
+            var candidates = posts.Take(5).ToList();
+            if (!request.WantsConclusion) {
+                int selected = candidates.Count == 1 ? 0 : await PickZhihuPostAsync(query,candidates,api,token).ConfigureAwait(false);
+                CheckZhihuAccount(revision,token);
+                var post = candidates[selected];
+                return SiteReply(query,receipt + "找到 " + posts.Count + " 条。\n《" + Clip(post.Title,140) + "》" + Byline(post.Author) +
+                    (String.IsNullOrWhiteSpace(post.Summary) ? "（仅有标题）。" : "\n\n原帖摘要：" + Clip(post.Summary,240)),new[]{post});
+            }
+            var result = SiteReply(query,receipt + "找到 " + posts.Count + " 条。",candidates.Take(3));
+            string summary = await SummarizeSearchAsync(api, request.Question, result.Sources, token).ConfigureAwait(false);
+            CheckZhihuAccount(revision,token);
+            result.Content += "\n" + (summary ?? String.Join("\n",result.Sources.Select((s,i) =>
+                (i+1) + ". " + s.Title + (String.IsNullOrEmpty(s.Excerpt) ? "（仅有标题）" : "：" + Clip(s.Excerpt,180)))));
+            return result;
+        }
+
+        private static ChatEntry SiteReply(string query, string text, IEnumerable<ZhihuPost> posts = null)
+        {
+            var reply = ZhihuAnswer(text);
+            reply.ZhihuSearchQuery = query;
+            if (posts != null)
+                reply.Sources = posts.Select(p => new ChatSource {Title=Clip(p.Title,120),Url=p.Url,Excerpt=Clip(p.Summary ?? "",800)}).ToList();
+            return reply;
         }
 
         private static async Task<int> PickZhihuPostAsync(string query, List<ZhihuPost> candidates, StoredApi api, CancellationToken token)

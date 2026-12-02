@@ -386,17 +386,42 @@ namespace ZhihuPet
             foreach (var source in ChatSource.Displayed(sources))
             {
                 string url = source.Url, title = source.Title;
+                bool outside = source.Kind == "web" && !ZhihuOfficialClient.IsChatSourceUrl(url);
                 string kind = ZhihuOfficialClient.IsPostUrl(url) ? "原帖" : ZhihuProfileWeb.IsPerson(url) ? "用户主页" : "页面";
-                var link = Paper.Button("", delegate { OpenZhihuBrowser(url); });
+                var link = Paper.Button("", delegate {
+                    if (outside) OpenPublicSource(url);
+                    else OpenZhihuBrowser(url);
+                });
                 var caption = Paper.Text("↗ " + (kind == "用户主页" ? "主页 · " : "") + title, 12, Paper.Blue);
                 caption.TextWrapping = TextWrapping.NoWrap;
                 caption.TextTrimming = TextTrimming.CharacterEllipsis;
                 link.Content = caption; link.MinHeight = 23;
                 link.HorizontalContentAlignment = HorizontalAlignment.Left;
                 link.Background = Brushes.Transparent; link.BorderThickness = new Thickness(0);
-                link.Padding = new Thickness(4, 2, 4, 2); link.ToolTip = "打开知乎" + kind + " · " + title;
-                AutomationProperties.SetName(link, "打开知乎" + kind + "：" + title);
+                link.Padding = new Thickness(4, 2, 4, 2);
+                link.ToolTip = outside ? "在浏览器打开 " + new Uri(url).DnsSafeHost + "\n" + title : "打开知乎" + kind + " · " + title;
+                AutomationProperties.SetName(link, (outside ? "打开网页来源" : "打开知乎" + kind) + "：" + title);
                 panel.Children.Add(link);
+                if (source.Kind == "web" && ChatSource.IsThumbnail(source.ThumbnailUrl) && !String.IsNullOrWhiteSpace(source.ImageCredit)) {
+                    var credit = Paper.Text(source.ImageCredit, 11, Paper.Soft);
+                    credit.Margin = new Thickness(5, 0, 0, 3);
+                    credit.MaxHeight = 32; credit.TextTrimming = TextTrimming.CharacterEllipsis;
+                    credit.ToolTip = source.ImageCredit;
+                    panel.Children.Add(credit);
+                }
+            }
+        }
+        internal Action<string> LaunchPublicPage = url => System.Diagnostics.Process.Start(
+            new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+
+        private void OpenPublicSource(string url)
+        {
+            if (quitting || !ChatSource.IsPublicWebUrl(url)) return;
+            try { LaunchPublicPage(url); }
+            catch (Exception error) {
+                if (!(error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
+                chatError = "系统浏览器未能打开这个网页。";
+                FillConversation();
             }
         }
         private async void SendMessage() { await SendChatAsync(null); }
@@ -419,7 +444,7 @@ namespace ZhihuPet
             if (text.Length == 0 && image == null) return;
             var active = service.ActiveProfile;
             if (!active.HasKey && !IsLoopback(active.BaseUrl) && (post != null || image != null ||
-                (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) && !service.IsLocalFactQuestion(text) &&
+                (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) && !service.IsLocalFactQuestion(text) && !service.CanSearchWithoutModel(text) &&
                  ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected, service.Zhihu.ReadingScope, service.Zhihu.ProfileWebOwner) == null)))
             { chatError = "请先在「设置 → 接口」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); SetSending(cts);

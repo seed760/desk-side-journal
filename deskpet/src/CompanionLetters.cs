@@ -154,7 +154,9 @@ namespace ZhihuPet
                             if (parts.Length == 1) messages.Add(answer);
                             else for (int n = 0; n < parts.Length; n++)
                                 messages.Add(new ChatEntry { Role = answer.Role, Content = parts[n], SentAtUtc = answer.SentAtUtc,
-                                    ReadingScope = answer.ReadingScope, Sources = n == parts.Length - 1 ? answer.Sources : null });
+                                    ReadingScope = answer.ReadingScope, Sources = n == parts.Length - 1 ? answer.Sources : null,
+                                    PictureId = n == parts.Length - 1 ? answer.PictureId : null,
+                                    Artwork = n == parts.Length - 1 ? answer.Artwork : null });
                         }
                     }
                     return messages;

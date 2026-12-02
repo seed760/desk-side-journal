@@ -168,7 +168,7 @@ namespace ZhihuPet
             var stack = new StackPanel { HorizontalAlignment = side, MaxWidth = 500 };
             string text = turn.Content;
             var pending = turn == pendingMessage ? pendingImage : null;
-            if (pending != null || !String.IsNullOrEmpty(turn.PictureId) || CompanionService.CanRelinkPicture(turn))
+            if (mine && (pending != null || !String.IsNullOrEmpty(turn.PictureId) || CompanionService.CanRelinkPicture(turn)))
             {
                 string path = service.ChatPicturePath(turn.PictureId);
                 BitmapSource preview = pending == null ? PreviewPicture(path) : pending.Thumbnail;
@@ -207,7 +207,10 @@ namespace ZhihuPet
                 bubble.CornerRadius = mine ? new CornerRadius(11, 3, 11, 11) : new CornerRadius(3, 11, 11, 11);
                 bubble.HorizontalAlignment = side; stack.Children.Add(bubble);
             }
-            if (!mine) AddSourceLinks(stack, turn.Sources);
+            if (!mine) {
+                AddReceivedPicture(stack, turn, false);
+                AddSourceLinks(stack, turn.Sources);
+            }
             row.Children.Add(stack); list.Children.Add(row);
         }
 
@@ -240,10 +243,33 @@ namespace ZhihuPet
             button.ToolTip = "查看大图"; AutomationProperties.SetName(button, "查看聊天图片"); return button;
         }
 
+        private void AddReceivedPicture(Panel host, ChatEntry turn, bool compact)
+        {
+            string path = service.ChatPicturePath(turn.PictureId);
+            BitmapSource artwork = turn.Artwork == "figure" ? Art.Figure :
+                turn.Artwork == "portrait" ? Art.Portrait as BitmapSource : null;
+            var bitmap = artwork ?? PreviewPicture(path);
+            if (bitmap == null) {
+                if (!String.IsNullOrEmpty(turn.PictureId))
+                    host.Children.Add(Paper.Text("图片暂时无法显示，可点来源查看。", 11, Paper.Soft));
+                return;
+            }
+            var button = PictureButton(bitmap, delegate {
+                var full = artwork ?? ReadPicture(path, 2560) ?? bitmap;
+                OpenChatPicture(full);
+            });
+            if (compact) {
+                var image = (Image)button.Content;
+                image.MaxHeight = 76; image.MaxWidth = 136;
+            }
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            host.Children.Add(button);
+        }
+
         private void OpenChatPicture(BitmapSource bitmap)
         {
             var photo = new Image { Source = bitmap, Stretch = Stretch.Uniform, Margin = new Thickness(12) };
-            var viewer = new Window { Title = "聊天图片", Owner = this, Background = Paper.Cream,
+            var viewer = new Window { Title = "聊天图片", Owner = IsMiniChatVisible ? miniWindow : this, Background = Paper.Cream,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
                 Width = Math.Min(SystemParameters.WorkArea.Width, Math.Max(270, bitmap.PixelWidth + 38)),
                 Height = Math.Min(SystemParameters.WorkArea.Height, Math.Max(210, bitmap.PixelHeight + 65)), Content = photo };

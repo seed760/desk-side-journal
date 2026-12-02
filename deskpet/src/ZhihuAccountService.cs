@@ -207,9 +207,18 @@ namespace ZhihuPet
             }, token);
         }
 
+        internal Task<List<WebSearchHit>> GlobalSearchAsync(string query, CancellationToken token)
+        {
+            // A credential may have user-data access without the global-search entitlement.
+            return Read((current, secret, cancel) => client.GlobalSearchAsync(secret, query, cancel),
+                token, invalidateAuthorization: false);
+        }
+
         internal Task<List<ZhihuPost>> SearchAsync(string query, CancellationToken token)
         {
-            return Read((current, secret, cancel) => client.SearchAsync(secret, query, cancel), token);
+            // A missing search entitlement does not revoke access to separate account APIs.
+            return Read((current, secret, cancel) => client.SearchAsync(secret, query, cancel), token,
+                invalidateAuthorization: false);
         }
 
         internal Task<List<ZhihuPost>> RecommendAsync(string query, CancellationToken token)

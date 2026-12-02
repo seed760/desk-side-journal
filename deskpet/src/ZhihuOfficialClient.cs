@@ -127,6 +127,18 @@ namespace ZhihuPet
                     next != cursor ? data.Paging.NextOffset : null };
         }
 
+        internal async Task<List<WebSearchHit>> GlobalSearchAsync(string secret, string query, CancellationToken token)
+        {
+            query = WebSearchClient.QueryText(query);
+            var data = await ReadAsync("content/global_search?Query=" + Uri.EscapeDataString(query) + "&Count=6",
+                secret, token).ConfigureAwait(false);
+            var hits = new List<WebSearchHit>();
+            foreach (var row in data.Items) {
+                if (row != null) WebSearchClient.AddPage(hits,row.Title,row.Url,row.ContentText);
+            }
+            return hits;
+        }
+
         public async Task<List<ZhihuPost>> SearchAsync(string secret, string query, CancellationToken token)
         {
             if (String.IsNullOrWhiteSpace(query)) throw new ArgumentException("请输入想在知乎上查找的关键词。");

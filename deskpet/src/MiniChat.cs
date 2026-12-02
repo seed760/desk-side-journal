@@ -28,7 +28,7 @@ namespace ZhihuPet
             HidePocket();
             miniArea = workArea; miniAnchor = anchor;
             if (miniWindow == null) InitializeMiniWindow();
-            if (!miniMode)
+            if (!miniMode || composer == null || !Equals(composer.Tag, service.ActivePersona.Id))
             {
                 EndListening();
                 RememberDraft();
@@ -37,6 +37,7 @@ namespace ZhihuPet
                 currentPage = "chat";
                 RefreshStage();
             }
+            else if (!miniWindow.IsVisible) UpdateMiniSources();
             miniWindow.Width = Math.Min(MiniWidth, workArea.Width);
             miniWindow.MaxHeight = workArea.Height;
             if (!miniWindow.IsVisible) miniWindow.Show();
@@ -87,6 +88,7 @@ namespace ZhihuPet
             miniWindow.Hide();
             miniWindow.Content = null;
             miniStatus = null;
+            miniSources = null;
             composer = null;
             currentPage = "";
         }
@@ -261,8 +263,10 @@ namespace ZhihuPet
                 AutomationProperties.SetName(button, "查看知乎娘来信"); miniSources.Children.Add(button);
                 AddSourceLinks(miniSources, last.Sources);
             }
-            else if (last.Role == "assistant" && sending == null && String.IsNullOrEmpty(chatError))
+            else if (last.Role == "assistant" && sending == null && String.IsNullOrEmpty(chatError)) {
+                AddReceivedPicture(miniSources, last, true);
                 AddSourceLinks(miniSources, last.Sources);
+            }
         }
 
         private void UpdateMiniStatus()

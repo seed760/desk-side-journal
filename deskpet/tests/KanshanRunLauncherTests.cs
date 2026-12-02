@@ -109,12 +109,26 @@ namespace ZhihuPet
                 // The first three coins are on the ground before the first rock. Drive the real
                 // start button, then let engine.js and runner.js produce the result without input.
                 var start = view.ExecuteScriptAsync(@"let startProbe=setInterval(()=>{
-                    const action=document.getElementById('action');
-                    if(action && !action.disabled && action.textContent.includes('开始奔跑')){
-                        clearInterval(startProbe); document.getElementById('sound').click(); action.click();
-                    }
-                },40);");
-                Wait(() => start.IsCompleted && service.CoinPurse.Balance == 3, "Starting a real run, collecting three coins and hitting a rock pays the purse.");
+                    const action=document.getElementById('action'), overlay=document.getElementById('overlay');
+                    if(!action || action.disabled || overlay.hidden) return;
+                    if(action.textContent.includes('再跑一次')) { clearInterval(startProbe); return; }
+                    if(action.textContent.includes('开始奔跑')) document.getElementById('sound').click();
+                    if(action.textContent.includes('开始奔跑') || action.textContent.includes('继续奔跑')) action.click();
+                },100);");
+                try { Wait(() => {
+                    // Some desktop sessions minimize newly launched windows. The game pauses on focus loss.
+                    if (game.WindowState == WindowState.Minimized) launch.PerformClick();
+                    return start.IsCompleted && service.CoinPurse.Balance == 3;
+                }, "Starting a real run, collecting three coins and hitting a rock pays the purse."); }
+                catch {
+                    var probe=view.ExecuteScriptAsync(@"(()=>{
+                        const text=id=>document.getElementById(id).textContent;
+                        return {action:text('action'),status:text('message'),coins:text('coins'),distance:text('distance')};
+                    })()");
+                    Wait(()=>probe.IsCompleted,"Read final runner state");
+                    Console.Error.WriteLine("Runner {0}; window={1}, purse={2}",probe.Result,game.WindowState,service.CoinPurse.Balance);
+                    throw;
+                }
                 var result = view.ExecuteScriptAsync("document.getElementById('result').textContent.includes('捡到 3 枚 Token') && document.getElementById('message').textContent==='撞到啦！'");
                 Wait(() => result.IsCompleted, "The visible result is available");
                 Check(result.GetAwaiter().GetResult()=="true","The game and the purse report the same three coins");

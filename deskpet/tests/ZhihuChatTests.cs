@@ -39,11 +39,48 @@ namespace ZhihuPet
 
         static void Parsing()
         {
+            foreach (var ask in new[] { "这次我直接给你链接 能看到吗", "不是你的问题 是我的通道没写好 这次我直接给你链接 能看到吗",
+                "我贴给你一个链接，你看得到吗？", "你看到我发给你的网址了吗？" })
+                Check(IncomingLinkReceipt.Answer(ask).Content.Contains("没看到网址"), "A link receipt checks the current message: " + ask);
+            foreach (var ask in new[] { "https://www.zhihu.com/question/123 你能看到吗？", "我直接给你链接：https://example.org/a?q=2，能打开吗？",
+                "你能看到这个链接吗？www.example.org/page" })
+                Check(IncomingLinkReceipt.Answer(ask).Content.Contains("正文我还没读到"), "An address is visible without claiming that its page has been read: " + ask);
+            foreach (var ask in new[] { "给我链接", "你直接发我链接吧", "能给我刚才那篇的链接吗？", "我朋友说他给你链接，能看到吗",
+                "我朋友说：不是你的问题 是我的通道没写好 这次我直接给你链接 能看到吗", "我上次发给你的链接你能看到吗",
+                "https://example.org 帮我总结一下这篇", "这个词是什么意思？" })
+                Check(IncomingLinkReceipt.Answer(ask) == null, "Sending, earlier messages, analysis and ordinary speech stay in their own paths: " + ask);
             Check(ZhihuChatRequest.Parse("请在我的收藏里找英语阅读").Query == "英语阅读", "Folder query");
             Check(ZhihuChatRequest.Parse("看看我的知乎收藏夹").Action == ZhihuChatAction.Favorites &&
                 ZhihuChatRequest.Parse("我最近收藏过哪些帖子？").Query == "", "Browse");
             Check(ZhihuChatRequest.Parse("在我的收藏夹里找关于发酵的文章").Query == "发酵", "Natural keyword lookup");
             Check(ZhihuChatRequest.Parse("去知乎搜：咖啡？").Query == "咖啡", "Site search");
+            var legacyProbe = new List<ChatEntry> {
+                new ChatEntry {Role="user",Content="是测试 看你能不能调用知乎的搜索 能不能从知乎的搜索里读出结论 如实回答就好"},
+                new ChatEntry {Role="assistant",Content="我没拿到结果，再试一次。"} };
+            const string retry = "继续搜久留美 看看有无返回值 能否调起搜索";
+            var site = ZhihuChatRequest.Parse(retry,legacyProbe);
+            Check(site != null && site.Action == ZhihuChatAction.Search && site.Query == "久留美" && site.WantsConclusion &&
+                site.Question.Contains("久留美") && !site.Question.Contains("调用知乎"),
+                "The immediately preceding request for a conclusion survives a keyword clarification without forwarding that old message");
+            var afterChat = new List<ChatEntry>(legacyProbe) { new ChatEntry {Role="user",Content="我们换个话题吧"},new ChatEntry {Role="assistant",Content="嗯。"} };
+            Check(ZhihuChatRequest.Parse(retry,afterChat) == null && !ZhihuChatRequest.Parse("在知乎搜晚霞",afterChat).WantsConclusion,
+                "An intervening ordinary exchange ends the pending site conclusion");
+            Check(ZhihuChatRequest.Parse(retry) == null && ZhihuChatRequest.Parse("别再搜久留美",legacyProbe) == null &&
+                ZhihuChatRequest.Parse("我朋友说「去知乎搜久留美」",legacyProbe) == null,"A generic search without prior site, a negation and a quoted suggestion stay outside this route");
+            var copy = new List<ChatEntry> { new ChatEntry {Role="user",Content="在知乎上搜一下纸风车"},new ChatEntry {Role="assistant",Content="旧版的话"} };
+            foreach (string other in new[]{"搜图 大熊猫","搜一下全网的熊猫新闻","帮我找张大熊猫的图片","给我链接"})
+                Check(ZhihuChatRequest.Parse(other,copy) == null,"A prior Zhihu query cannot take over a source link, photo or all-web search: " + other);
+            var imagined = new List<ChatEntry> {new ChatEntry {Role="user",Content="还看到什么？"},
+                new ChatEntry {Role="assistant",Content="我在知乎上搜了纸风车。"}};
+            Check(ZhihuChatRequest.Parse("继续搜纸风车",imagined)==null,"An assistant claiming to have searched cannot create site context");
+            copy.Add(new ChatEntry {Role="user",Content="搜一下全网的博物馆"});
+            copy.Add(new ChatEntry {Role="assistant",Content="网页结果",WebQuery="博物馆"});
+            Check(ZhihuChatRequest.Parse("再搜一次",copy)==null,"The most recent public web search is not a Zhihu retry");
+            copy.RemoveRange(2,2);
+            Check(ZhihuChatRequest.Parse("再试一次",copy).Query == "纸风车" &&
+                ZhihuChatRequest.Parse("用知乎搜索接口查一下久留美 然后总结一下").WantsConclusion &&
+                ZhihuChatRequest.Parse("搜久留美在知乎上的讨论 帮我总结一下").Query == "久留美" &&
+                ZhihuChatRequest.Parse("在知乎搜「蓝色，看看有没有回声」 然后总结").Query == "蓝色，看看有没有回声","Site, retry, requested conclusion, qualifier and punctuation stay separate");
             Check(ZhihuChatRequest.Parse("推荐一篇知乎帖子").Query == "", "Interest based recommendation");
             var topic = ZhihuChatRequest.Parse("给我推荐一篇关于天文学的知乎回答");
             Check(topic.Action == ZhihuChatAction.Recommend && topic.Query == "天文学", "Topic recommendation");
@@ -460,7 +497,9 @@ namespace ZhihuPet
             try
             {
                 bool empty = false, failSync = false;
-                int recentReads = 0, searches = 0;
+                int recentReads = 0, searches = 0, siteCode = 0;
+                bool emptySearch = false;
+                string searchQuery = null;
                 var account = new ZhihuAccountService(data, new ZhihuOfficialClient((uri, key, cancel) => {
                     if (uri.AbsolutePath.EndsWith("/collections"))
                     {
@@ -468,11 +507,20 @@ namespace ZhihuPet
                         if (failSync) return Task.FromResult("{\"Code\":90001}");
                         if (empty) return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
                     }
-                    if (uri.AbsolutePath.EndsWith("/zhihu_search")) searches++;
+                    if (uri.AbsolutePath.EndsWith("/zhihu_search")) {
+                        searches++;
+                        searchQuery = Uri.UnescapeDataString(uri.Query.Split('&')[0].Substring("?Query=".Length));
+                        if (emptySearch || siteCode != 0) return Task.FromResult("{\"Code\":" + siteCode + ",\"Data\":{\"Items\":[]}}");
+                    }
                     return Task.FromResult(Feed(uri, key, cancel));
                 }));
                 var pet = new CompanionService("PRIVATE-PERSONA", data, account);
                 var none = CancellationToken.None;
+                var linkPet = new CompanionService("收件测试",Path.Combine(data,"link-receipts"),account);
+                Check(linkPet.SendAsync("不是你的问题 是我的通道没写好 这次我直接给你链接 能看到吗",none).GetAwaiter().GetResult().Contains("没看到网址") &&
+                    linkPet.SendAsync("我给你链接：https://example.org/post，你能看见吗？",none).GetAwaiter().GetResult().Contains("正文我还没读到") &&
+                    linkPet.History.Count == 4 && recentReads == 0 && searches == 0,
+                    "Two turns save honest text-link receipts without model settings, account calls or old sources");
                 try { pet.SendAsync("看看我的收藏", none).GetAwaiter().GetResult(); throw new Exception("Expected connect hint"); }
                 catch (InvalidOperationException ex) { Check(ex.Message.Contains("Access Secret"), "Clear setup hint"); }
                 string capability = pet.SendAsync("你能访问知乎的内容吗", none).GetAwaiter().GetResult();
@@ -492,6 +540,22 @@ namespace ZhihuPet
                 string suggested = pet.SendAsync("你会给我推荐什么", none).GetAwaiter().GetResult();
                 Check(searches == 1 && suggested.Contains("推荐") && pet.History.Last().Sources.Single().Url.EndsWith("/1"),
                     "Contextual recommendation uses real search results even without a model key");
+                pet.SendAsync("是测试 看你能不能调用知乎的搜索 能不能从知乎的搜索里读出结论 如实回答就好",none).GetAwaiter().GetResult();
+                string fresh = pet.SendAsync("继续搜久留美 看看有无返回值 能否调起搜索",none).GetAwaiter().GetResult();
+                Check(searches == 2 && searchQuery == "久留美" && fresh.Contains("4 条") && fresh.Contains("搜索摘要") &&
+                    pet.History.Last().ZhihuSearchQuery == "久留美" && pet.History.Last().Sources.Count == 3,
+                    "The screenshot command sends the topic, keeps the preceding request for a conclusion, and shows real snippets without a model");
+                emptySearch = true;
+                Check(pet.SendAsync("再试一次",none).GetAwaiter().GetResult().Contains("没有返回可展示") && searches == 3 &&
+                    pet.History.Last().Sources == null && searchQuery == "久留美","Empty response is distinguished from no request and does not reuse old sources");
+                emptySearch = false;
+                siteCode = 30001;
+                Check(pet.SendAsync("再试一次",none).GetAwaiter().GetResult().Contains("频繁") && searches == 4 &&
+                    pet.History.Last().Sources == null,"A real provider error keeps its cause instead of claiming an empty return or inventing posts");
+                siteCode = 0;
+                string verified = pet.SendAsync("重新在知乎搜久留美 然后总结",none).GetAwaiter().GetResult();
+                Check(searchQuery=="久留美" && verified.Contains("搜索摘要") && pet.History.Last().Sources.Count==3,
+                    "A conclusion request without a model still presents verifiable, attributed excerpts");
                 failSync = true;
                 string fallback = pet.SendAsync("刷新我的收藏夹", none).GetAwaiter().GetResult();
                 Check(fallback.Contains("上次同步") && fallback.Contains("阅读方法 1"), "Stale fallback is explicitly labeled");
@@ -543,6 +607,26 @@ namespace ZhihuPet
                 pet.SendAsync("那你会给我推荐什么？", none).GetAwaiter().GetResult();
                 reply.GetAwaiter().GetResult();
                 Check(searches == previousSearches && pet.History.Last().Sources == null, "Follow-up on another topic stays in ordinary chat");
+                string pending = pet.SendAsync("看你能不能调用知乎的搜索 能不能从知乎的搜索里读出结论 如实回答就好 PRIVATE-PRIOR-TURN",none).GetAwaiter().GetResult();
+                Check(pending.Contains("关键词") && !server.Pending(),"A topic-free probe awaits a keyword without contacting the model");
+                reply = Answer(server,"{\"answer\":\"三条摘录都提到了阅读。\",\"source\":2,\"quote\":\"搜索摘要\"}");
+                string continued = pet.SendAsync("继续搜久留美 看看有无返回值 能否调起搜索",none).GetAwaiter().GetResult();
+                string continuedWire = reply.GetAwaiter().GetResult();
+                Check(searchQuery=="久留美" && continued.Contains("依据《阅读方法 2》") && continued.Contains("三条摘录") &&
+                    continuedWire.Contains("久留美") && continuedWire.Contains("搜索摘要") && !continuedWire.Contains("PRIVATE-PRIOR-TURN") &&
+                    !continuedWire.Contains("我们聊聊散步吧") && !continuedWire.Contains("看你能不能") && !server.Pending(),
+                    "The real follow-up uses the new keyword and returned records for its conclusion without sending the earlier probe or conversation");
+                reply = Answer(server,"{\"answer\":\"这些来源里有一段阅读相关的摘录。\",\"source\":1,\"quote\":\"搜索摘要\"}");
+                string conclusion = pet.SendAsync("去知乎搜阅读 然后总结一下",none).GetAwaiter().GetResult();
+                string digestWire=reply.GetAwaiter().GetResult();
+                Check(searchQuery=="阅读" && digestWire.Contains("搜索摘要") && !digestWire.Contains("PRIVATE-PERSONA") &&
+                    conclusion.Contains("有一段阅读相关的摘录") && conclusion.Contains("依据") && pet.History.Last().Sources.Count==3,
+                    "A requested conclusion uses actual snippets in one model request and links back to its evidence");
+                int beforeLinks = searches;
+                var savedUrls=pet.History.Last().Sources.Select(s=>s.Url).ToArray();
+                pet.SendAsync("给我链接",none).GetAwaiter().GetResult();
+                Check(beforeLinks==searches && pet.History.Last().Sources.Select(s=>s.Url).SequenceEqual(savedUrls),
+                    "Requesting the links shares the last actual sources without inventing links or performing another search");
                 reply = Answer(server, "2");
                 string result = pet.SendAsync("搜知乎 阅读", none).GetAwaiter().GetResult();
                 string request = reply.GetAwaiter().GetResult();

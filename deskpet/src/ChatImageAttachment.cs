@@ -31,55 +31,57 @@ namespace ZhihuPet
 
         internal static ChatImageAttachment Load(string path)
         {
-            using (var input = File.OpenRead(path))
+            using (var input = File.OpenRead(path)) return Load(input, Path.GetFileName(path), 50000000);
+        }
+
+        internal static ChatImageAttachment Load(Stream input, string displayName, long pixelLimit)
+        {
+            if (input.Length == 0 || input.Length > MaxFile) throw new InvalidDataException("请选择 16 MB 以内的 PNG 或 JPEG 图片。");
+            var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnDemand);
+            bool jpeg = decoder is JpegBitmapDecoder;
+            if (!jpeg && !(decoder is PngBitmapDecoder)) throw new InvalidDataException("目前支持 PNG 和 JPEG 图片。");
+            var frame = decoder.Frames[0];
+            int width = frame.PixelWidth, height = frame.PixelHeight;
+            if (width <= 0 || height <= 0 || (long)width * height > pixelLimit)
+                throw new InvalidDataException("这张图的像素太多，请缩小或裁剪后再添加。");
+            int orientation = 1;
+            if (jpeg)
             {
-                if (input.Length == 0 || input.Length > MaxFile) throw new InvalidDataException("请选择 16 MB 以内的 PNG 或 JPEG 图片。");
-                var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnDemand);
-                bool jpeg = decoder is JpegBitmapDecoder;
-                if (!jpeg && !(decoder is PngBitmapDecoder)) throw new InvalidDataException("目前支持 PNG 和 JPEG 图片。");
-                var frame = decoder.Frames[0];
-                int width = frame.PixelWidth, height = frame.PixelHeight;
-                if (width <= 0 || height <= 0 || (long)width * height > 50000000)
-                    throw new InvalidDataException("这张图的像素太多，请缩小或裁剪后再添加。");
-                int orientation = 1;
-                if (jpeg)
-                {
-                    var meta = frame.Metadata as BitmapMetadata;
-                    object value = meta == null ? null : meta.GetQuery("/app1/ifd/{ushort=274}");
-                    if (value is ushort) orientation = (ushort)value;
-                }
-                input.Position = 0;
-                var image = new BitmapImage(); image.BeginInit();
-                image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = input;
-                if (width > MaxEdge || height > MaxEdge)
-                {
-                    if (width >= height) image.DecodePixelWidth = MaxEdge; else image.DecodePixelHeight = MaxEdge;
-                }
-                image.EndInit(); image.Freeze();
-                BitmapSource pixels = image;
-                if (orientation >= 2 && orientation <= 8)
-                {
-                    var xform = new TransformGroup();
-                    if (orientation == 2 || orientation == 4 || orientation == 5 || orientation == 7)
-                        xform.Children.Add(new ScaleTransform(-1, 1));
-                    int angle = orientation == 3 || orientation == 4 ? 180 :
-                        orientation == 6 || orientation == 7 ? 90 : orientation == 5 || orientation == 8 ? 270 : 0;
-                    xform.Children.Add(new RotateTransform(angle)); pixels = new TransformedBitmap(pixels, xform);
-                }
-                // A new pixel-only frame strips EXIF/location, embedded thumbnails and other file metadata.
-                BitmapEncoder encoder = jpeg ? (BitmapEncoder)new JpegBitmapEncoder { QualityLevel = 90 } : new PngBitmapEncoder();
-                var plain = BitmapFrame.Create(pixels, null, null, null);
-                encoder.Frames.Add(plain);
-                using (var output = new MemoryStream())
-                {
-                    encoder.Save(output);
-                    if (output.Length > MaxFile) throw new InvalidDataException("图片处理后仍超过 16 MB，请缩小后再添加。");
-                    double scale = Math.Min(1, 96d / Math.Max(pixels.PixelWidth, pixels.PixelHeight));
-                    var thumb = new TransformedBitmap(pixels, new ScaleTransform(scale, scale));
-                    // Copy the small preview so its source image can be released while the draft is open.
-                    var preview = new WriteableBitmap(thumb); preview.Freeze();
-                    return new ChatImageAttachment(preview, output.ToArray(), jpeg ? "image/jpeg" : "image/png", Path.GetFileName(path));
-                }
+                var meta = frame.Metadata as BitmapMetadata;
+                object value = meta == null ? null : meta.GetQuery("/app1/ifd/{ushort=274}");
+                if (value is ushort) orientation = (ushort)value;
+            }
+            input.Position = 0;
+            var image = new BitmapImage(); image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = input;
+            if (width > MaxEdge || height > MaxEdge)
+            {
+                if (width >= height) image.DecodePixelWidth = MaxEdge; else image.DecodePixelHeight = MaxEdge;
+            }
+            image.EndInit(); image.Freeze();
+            BitmapSource pixels = image;
+            if (orientation >= 2 && orientation <= 8)
+            {
+                var xform = new TransformGroup();
+                if (orientation == 2 || orientation == 4 || orientation == 5 || orientation == 7)
+                    xform.Children.Add(new ScaleTransform(-1, 1));
+                int angle = orientation == 3 || orientation == 4 ? 180 :
+                    orientation == 6 || orientation == 7 ? 90 : orientation == 5 || orientation == 8 ? 270 : 0;
+                xform.Children.Add(new RotateTransform(angle)); pixels = new TransformedBitmap(pixels, xform);
+            }
+            // A new pixel-only frame strips EXIF/location, embedded thumbnails and other file metadata.
+            BitmapEncoder encoder = jpeg ? (BitmapEncoder)new JpegBitmapEncoder { QualityLevel = 90 } : new PngBitmapEncoder();
+            var plain = BitmapFrame.Create(pixels, null, null, null);
+            encoder.Frames.Add(plain);
+            using (var output = new MemoryStream())
+            {
+                encoder.Save(output);
+                if (output.Length > MaxFile) throw new InvalidDataException("图片处理后仍超过 16 MB，请缩小后再添加。");
+                double scale = Math.Min(1, 96d / Math.Max(pixels.PixelWidth, pixels.PixelHeight));
+                var thumb = new TransformedBitmap(pixels, new ScaleTransform(scale, scale));
+                // Copy the small preview so its source image can be released while the draft is open.
+                var preview = new WriteableBitmap(thumb); preview.Freeze();
+                return new ChatImageAttachment(preview, output.ToArray(), jpeg ? "image/jpeg" : "image/png", displayName);
             }
         }
     }

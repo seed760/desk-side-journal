@@ -35,7 +35,10 @@ namespace ZhihuPet
     {
         public string Role { get; set; }
         public string Content { get; set; }
+        public string WebQuery { get; set; }
+        public bool WasImageSearch { get; set; }
         public string PictureId { get; set; }
+        public string Artwork { get; set; }
         public DateTime? SentAtUtc { get; set; }
         public List<ChatSource> Sources { get; set; }
         public bool ExcludeFromContext { get; set; }
@@ -44,6 +47,7 @@ namespace ZhihuPet
         public int[] BubbleBreaks { get; set; }
         public string ReadingScope { get; set; }
         public string ProfileRequestKey { get; set; }
+        public string ZhihuSearchQuery { get; set; }
         public string[] ProfilePermissions { get; set; }
         public long? ConversationTimeRound { get; set; }
         public string ProfileWebOwner { get; set; }
@@ -178,6 +182,7 @@ namespace ZhihuPet
                     sha.ComputeHash(Encoding.UTF8.GetBytes(primaryPath.ToUpperInvariant()))).Replace("-", "");
             Access(state => { SweepChatPictures(state); return state.Version; });
             Zhihu = zhihu ?? new ZhihuAccountService(DataDirectory, new ZhihuOfficialClient(), TimeSpan.FromMinutes(5), () => ChatDataDirectory);
+            WebSearch = new WebSearchClient(Zhihu);
         }
 
         public List<ApiProfile> Profiles { get { return Access(s => s.Apis.Select(a => a.Snapshot()).ToList()); } }
@@ -403,11 +408,19 @@ namespace ZhihuPet
                     }, true);
                 }
                 var lookup = !forwarded && image == null && discussion == null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
+                ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText) ?? AssistantMedia.LocalPhoto(userText) ?? SharePreviousLinks(userText,persona,scope) : null;
+                var web = plainChat && lookup == null && mediaReply == null ? ParseWebRequest(userText,persona,scope) : null;
+                bool boundWeb = web != null && !web.Images && Zhihu.IsConnected;
+                ChatImageAttachment receivedImage = null;
                 var recalled = new List<MemoryNode>();
                 FeelingReceipt moodReceipt = null;
                 int joyAtSend = 0;
                 ChatEntry answer;
-                if (lookup != null)
+                if (mediaReply != null)
+                    answer = mediaReply;
+                else if (web != null)
+                    answer = await LookupWebAsync(web,api,cancellation).ConfigureAwait(false);
+                else if (lookup != null)
                 {
                     answer = await LookupZhihuAsync(lookup, api, accountRevision, cancellation).ConfigureAwait(false);
                     if (answer.Sources != null || lookup.Action == ZhihuChatAction.Profile || lookup.Action == ZhihuChatAction.Favorites)
@@ -440,6 +453,8 @@ namespace ZhihuPet
                     bool personalChat = !forwarded && image == null && discussion == null;
                     string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
                     context[0]["content"] += timeline.Describe(userText,personalChat,letterStatus);
+                    bool allowWebChoice = personalChat && WebChatRequest.CanOfferLookup(userText);
+                    if (allowWebChoice) context[0]["content"] += WebChatRequest.LookupInstruction(userText);
                     usesScopedHistory |= readingScoped;
                     if (discussion != null)
                     {
@@ -487,45 +502,57 @@ namespace ZhihuPet
                             finally { auxiliary.Cancel(); }
                         }
                     }
-                    if (timeline.Contradicts(reply)) {
-                        cancellation.ThrowIfCancellationRequested();
-                        if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
-                        context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
-                        try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation).ConfigureAwait(false); }
-                        catch (Exception ex) {
-                            if (!(ex is IOException || ex is InvalidDataException || ex is TimeoutException || ex is InvalidOperationException)) throw;
-                            cancellation.ThrowIfCancellationRequested();
-                            reply = null;
-                        }
-                        if (reply == null || timeline.Contradicts(reply))
-                            reply = timeline.IfStillContradictory(letterStatus.Length == 0 ? "" : LastLetterSummary(persona.Id));
+                    if (allowWebChoice) web=WebChatRequest.RequestedByModel(reply,userText);
+                    if (web != null) {
+                        boundWeb = !web.Images && Zhihu.IsConnected;
+                        answer = await LookupWebAsync(web,api,cancellation).ConfigureAwait(false);
                         moodReceipt = null;
+                    } else {
+                        if (timeline.Contradicts(reply)) {
+                            cancellation.ThrowIfCancellationRequested();
+                            if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
+                            context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
+                            try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation).ConfigureAwait(false); }
+                            catch (Exception ex) {
+                                if (!(ex is IOException || ex is InvalidDataException || ex is TimeoutException || ex is InvalidOperationException)) throw;
+                                cancellation.ThrowIfCancellationRequested();
+                                reply = null;
+                            }
+                            if (reply == null || timeline.Contradicts(reply))
+                                reply = timeline.IfStillContradictory(letterStatus.Length == 0 ? "" : LastLetterSummary(persona.Id));
+                            moodReceipt = null;
+                        }
+                        answer = new ChatEntry { Role = "assistant", RelationshipKey=relationshipSource==null ? null : relationshipSource.Key,
+                            ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
+                            ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
+                            MemoryIds = usedIds.Count == 0 ? null : usedIds };
+                        if (casualExpression)
+                        {
+                            var expression = ReplyExpression.Extract(ref reply);
+                            if (allowExpression && !MuteChatExpressions) answer.Expression = expression;
+                        }
+                        ChatReplyBubbles.Store(answer, ChatReplyBubbles.Parse(reply, userText));
+                        if (discussion != null) answer.Sources = new List<ChatSource> {
+                            new ChatSource { Title = Clip(discussion.Title,160), Url = discussion.Url } };
                     }
-                    answer = new ChatEntry { Role = "assistant", RelationshipKey=relationshipSource==null ? null : relationshipSource.Key,
-                        ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
-                        ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
-                        MemoryIds = usedIds.Count == 0 ? null : usedIds };
-                    if (casualExpression)
-                    {
-                        var expression = ReplyExpression.Extract(ref reply);
-                        if (allowExpression && !MuteChatExpressions) answer.Expression = expression;
-                    }
-                    ChatReplyBubbles.Store(answer, ChatReplyBubbles.Parse(reply, userText));
-                    if (discussion != null) answer.Sources = new List<ChatSource> {
-                        new ChatSource { Title = Clip(discussion.Title,160), Url = discussion.Url } };
+                }
+                if (web != null && web.Images && answer.Sources != null) {
+                    receivedImage = await AssistantMedia.FetchPictureAsync(answer.Sources,cancellation).ConfigureAwait(false);
+                    if (receivedImage == null) answer.Content += "\n图片预览暂时没取到，可以点来源看原图。";
                 }
                 cancellation.ThrowIfCancellationRequested();
                 if (ZhihuAccountService.UsesWebProfile(answer.ProfilePermissions))
                     answer.ProfileWebOwner = Zhihu.ProfileWebOwner;
                 Access(s => {
                     cancellation.ThrowIfCancellationRequested();
-                    if (lookup != null || discussion != null || answer.ReadingScope != null) CheckZhihuAccount(accountRevision, cancellation);
+                    if (boundWeb || lookup != null || discussion != null || answer.ReadingScope != null) CheckZhihuAccount(accountRevision, cancellation);
                     if (!CanUseProfileEntry(answer, Zhihu.ReadingScope))
                         throw new OperationCanceledException("知乎连接已更换，这条回复已取消。");
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
                     RelationshipPages(owner);
+                    bool ordinary = plainChat && lookup == null && web == null && mediaReply == null;
                     if (discussion != null)
                     {
                         question.LearningReviewed = true;
@@ -534,24 +561,24 @@ namespace ZhihuPet
                         AssociateMemory(answer, note.Id);
                         AssociateMemory(question, note.Id);
                     }
-                    else if (!forwarded && lookup == null && image == null && answer.ProfilePermissions == null) {
+                    else if (ordinary && answer.ProfilePermissions == null) {
                         CaptureConversationMemory(owner, question);
                     }
                     else question.LearningReviewed = true;
-                    if (!forwarded && lookup == null && image == null && discussion == null)
+                    if (ordinary)
                         OnUserExperience(owner,userText,question.SentAtUtc.Value,answer.ReadingScope != null || answer.ProfilePermissions != null);
                     if (!owner.PauseEmotionalContinuity) {
                         if (moodReceipt != null) DialogueBond.Record(owner,moodReceipt.Bond,joyAtSend);
                         if (moodReceipt != null) KeepFeeling(owner,moodReceipt.Feeling,DateTime.UtcNow);
                         answer.MoodReview = moodReceipt == null ? "skipped" : moodReceipt.StatusAfterCommit(owner);
-                        if (!forwarded && lookup == null && image == null && discussion == null)
+                        if (ordinary)
                             AddChatMoment(owner,question,answer,moodReceipt != null && ReferenceEquals(moodReceipt.Feeling,owner.Feeling)
                                 ? owner.Feeling : null);
                     }
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
-                    return question;
-                }, true, cleanPictures: true, newPicture: image);
+                    return receivedImage == null ? question : answer;
+                }, true, cleanPictures: true, newPicture: image ?? receivedImage);
                 ScheduleMemoryLearning();
                 NotifyRelationship(atStart.PersonaId);
                 return answer;
@@ -653,8 +680,9 @@ namespace ZhihuPet
                     lastOwnMessage = history[i].Content;
                 if (pairs.Count == 0) lastReplyWasQuestion = ConversationVoice.EndsWithQuestion(reply);
                 if (timeline != null && reply.Length > 0 && reply == history[i+1].Content && history[i+1].Sources != null) {
-                    var links = ChatSource.Displayed(history[i+1].Sources).Select(s => new { title=Clip(s.Title,160), url=s.Url }).ToArray();
-                    if (links.Length>0) reply += "\n【随这条回复附上的知乎链接】" + Serializer().Serialize(links);
+                    var links = ChatSource.Displayed(history[i+1].Sources).Select(s => new { title=Clip(s.Title,160), url=s.Url,
+                        excerpt=String.IsNullOrWhiteSpace(s.Excerpt) ? null : Clip(s.Excerpt,400) }).ToArray();
+                    if (links.Length>0) reply += "\n【随这条回复附上的来源链接和摘录】" + Serializer().Serialize(links);
                 }
                 if (question.Length + reply.Length > remaining)
                 {
