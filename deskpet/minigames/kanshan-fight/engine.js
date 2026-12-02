@@ -1,17 +1,23 @@
 (function () {
     "use strict";
 
-    const WIDTH = 960;
+    const WIDTH = 1632;
     const STEP = 1 / 120;
-    const EDGE = 58;
+    const EDGE = 98.6;
     const SPACING = 64;
     const REACH = 132;
     const MAGAZINE = 6;
     const RECHARGE = 6;
     const ROUND_REWARD = 50;
     const WAVE_RADIUS = 27;
-    const JUMP_SPEED = 427;
-    const GRAVITY = 1280;
+    const STANDING_HEIGHT = 158;
+    const CROUCH_HEIGHT = 134;
+    const HIGH_LANE = 145;
+    const LOW_LANE = 27;
+    const HIGH_RADIUS = 9;
+    const JUMP_SPEED = 870;
+    const GRAVITY = 1740;
+    const AIR_SPEED = 368;
     const WALK_SPEED = 278;
 
     // Think intervals, attack windups and gaps are in seconds. Both fighters
@@ -32,20 +38,26 @@
 
     function clampX(x) { return Math.max(EDGE, Math.min(WIDTH - EDGE, x)); }
     function countdown(seconds) { return seconds <= STEP + 1e-9 ? 0 : seconds - STEP; }
-    function dodges(target, lane) { return lane === "high" ? target.crouching : target.y > 0; }
+    function dodges(target, lane, originY = 0) {
+        if (lane === "low") return target.y > 0;
+        if (target.crouching) return true;
+        const height = originY + HIGH_LANE;
+        return target.y > height + HIGH_RADIUS || target.y + STANDING_HEIGHT < height - HIGH_RADIUS;
+    }
 
     class Game {
         constructor({ random = Math.random } = {}) {
             this.random = random;
             this.phase = "ready";
             this.round = 0;
+            this.difficulty = 1;
             this.results = [];
             this.setupArena();
         }
 
         setupArena() {
-            this.player = fighter("player", 266, 1);
-            this.cpu = fighter("cpu", WIDTH - 266, -1);
+            this.player = fighter("player", WIDTH / 2 - 214, 1);
+            this.cpu = fighter("cpu", WIDTH / 2 + 214, -1);
             this.waves = [];
             this.clock = 0;
             this.accumulator = 0;
@@ -58,11 +70,16 @@
             };
         }
 
+        get nextDifficulty() {
+            return Math.min(OPPONENTS.length, 1 + this.results.filter(result => result.outcome === "win").length);
+        }
+
         startRound() {
             if (this.phase !== "ready" && this.phase !== "between") return false;
             this.setupArena();
             this.round++;
-            this.opponent = OPPONENTS[this.round - 1];
+            this.difficulty = this.nextDifficulty;
+            this.opponent = OPPONENTS[this.difficulty - 1];
             this.phase = "fighting";
             return true;
         }
@@ -96,7 +113,7 @@
             for (const wave of this.waves) {
                 if (wave.owner === "cpu") continue;
                 const travel = ((cpu.x - wave.x) * wave.facing - WAVE_RADIUS) / wave.speed;
-                const horizon = wave.lane === "low" && this.round === 3 ? .20 : .41;
+                const horizon = wave.lane === "low" && this.difficulty === 3 ? .20 : .41;
                 if (travel < -.07 || travel > horizon || travel >= soonest) continue;
                 threat = wave;
                 soonest = travel;
@@ -117,9 +134,10 @@
             // instead of trading directly into a stream of low punches.
             if (player.crouching) brain.lastCrouch = this.clock;
             const holdingLow = player.crouching || (player.hurt && this.clock - brain.lastCrouch < .22);
-            const zone = this.round > 1 && holdingLow;
+            const zone = this.difficulty > 1 && holdingLow;
             const desiredGap = zone ? REACH + 125 : REACH - 20;
-            brain.move = gap > desiredGap ? cpu.facing : (zone && gap < desiredGap - 45 ? -cpu.facing : 0);
+            const toward = Math.sign(player.x - cpu.x);
+            brain.move = gap > desiredGap ? toward : (zone && gap < desiredGap - 45 ? -toward : 0);
             // Learn a repeated lane from visible moves. Switching lanes breaks the read.
             const seen = player.attack;
             if (seen && seen.id !== brain.observed && seen.elapsed >= spec.notice) {
@@ -194,7 +212,7 @@
             }
             const pace = who.crouching ? 0 : (who.attack ? .16 : 1);
             who.moving = !!input.move && !!pace && !who.hurt;
-            const velocity = who.moving ? input.move * speed * pace : 0;
+            const velocity = who.moving ? input.move * (who.y > 0 ? AIR_SPEED : speed) * pace : 0;
             who.x = clampX(who.x + (velocity + who.knockback) * STEP);
             who.knockback *= .87;
         }
@@ -210,10 +228,18 @@
 
         separate(previousSide) {
             const a = this.player, b = this.cpu;
-            // An airborne fighter may jump across. Grounded bodies stop at contact.
-            if (Math.abs(a.y - b.y) > 36) return;
             const gap = (b.x - a.x) * previousSide;
             if (gap >= SPACING) return;
+            if (a.y !== b.y) {
+                const lower = a.y < b.y ? a : b, upper = lower === a ? b : a;
+                if (upper.y - lower.y >= (lower.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT)) return;
+                // Slide the airborne fighter along the body until its feet clear
+                // the head; jumping into someone must not drag them sideways.
+                const side = upper === b ? previousSide : -previousSide;
+                upper.x = clampX(lower.x + side * SPACING);
+                lower.x = upper.x - side * SPACING;
+                return;
+            }
             const center = Math.max(EDGE + SPACING / 2, Math.min(WIDTH - EDGE - SPACING / 2, (a.x + b.x) / 2));
             a.x = center - previousSide * SPACING / 2;
             b.x = center + previousSide * SPACING / 2;
@@ -238,7 +264,7 @@
                 }
                 const toTarget = (other.x - who.x) * attack.facing;
                 if (attack.kind === "punch" && !attack.resolved && attack.elapsed <= attack.windup + attack.active &&
-                    toTarget >= 0 && toTarget <= REACH && !dodges(other, attack.lane)) {
+                    toTarget >= 0 && toTarget <= REACH && !dodges(other, attack.lane, who.y)) {
                     attack.resolved = true;
                     hits.push({ target: other, attack });
                 }
@@ -298,7 +324,7 @@
             this.updatePose(b);
             if (!a.hp || !b.hp) {
                 const outcome = a.hp > 0 ? "win" : b.hp > 0 ? "loss" : "draw";
-                const result = { round: this.round, outcome, reward: outcome === "win" ? ROUND_REWARD : 0 };
+                const result = { round: this.round, difficulty: this.difficulty, outcome, reward: outcome === "win" ? ROUND_REWARD : 0 };
                 this.results.push(result);
                 this.phase = this.round === 3 ? "finished" : "between";
                 events.push({ type: "roundEnd", ...result });
@@ -306,7 +332,8 @@
         }
     }
 
-    const api = { Game, WIDTH, STEP, REACH, MAGAZINE, RECHARGE, ROUND_REWARD };
+    const api = { Game, WIDTH, EDGE, STEP, REACH, MAGAZINE, RECHARGE, ROUND_REWARD,
+        STANDING_HEIGHT, CROUCH_HEIGHT, HIGH_LANE, LOW_LANE };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     if (typeof window !== "undefined") window.KanshanFight = api;
 })();

@@ -1,0 +1,112 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { Game, WIDTH, EDGE, STANDING_HEIGHT, CROUCH_HEIGHT, LOW_LANE, HIGH_LANE } = require("./engine.js");
+const { frameCamera, backdropRect, walkFrame, FightArena } = require("./arena.js");
+
+const wide = 370 / 960;
+const narrow = 1 / 1.72;
+const dt = 1 / 60;
+const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < .00001, actual + " vs " + expected);
+function actor(id, x, lift = 0, pose = "idle") {
+    return { x, lift, fighter: { id, pose, crouching: pose === "crouch" } };
+}
+function pair(left, right) { return [actor("player", left), actor("cpu", right)]; }
+
+test("keep the original 960-unit close shot, ease apart/back and pan to either end", () => {
+    let camera = frameCamera(null, pair(602, 1030), wide, 0);
+    near(camera.span, 960);
+    near(camera.left + 480, WIDTH / 2);
+    near(camera.floor, 370 * .90);
+    const spread = pair(400, 1232);
+    const goal = frameCamera(null, spread, wide, 0);
+    camera = frameCamera(camera, spread, wide, dt);
+    assert.ok(camera.span > 960 && camera.span < goal.span);
+    for (let i = 0; i < 240; i++) camera = frameCamera(camera, spread, wide, dt);
+    near(camera.span, goal.span);
+    const close = frameCamera(camera, pair(602, 1030), wide, dt);
+    assert.ok(close.span < camera.span && close.span > 960);
+    for (const side of [-1, 1]) {
+        const wall = side < 0 ? pair(EDGE, EDGE + 80) : pair(WIDTH - EDGE - 80, WIDTH - EDGE);
+        const end = frameCamera(null, wall, wide, 0);
+        near(end.left, side < 0 ? 0 : WIDTH - 960);
+        near(end.span, 960);
+    }
+});
+
+test("both walls, crossing fighters, jump apex, shadows and warning fit inside the painted scene", () => {
+    for (const aspect of [wide, narrow]) {
+        const end = frameCamera(null, pair(EDGE, WIDTH - EDGE), aspect, 0);
+        near(end.left, 0); near(end.span, WIDTH);
+        let cam;
+        for (let t = 0; t <= 1.5; t += dt) {
+            const travel = Math.min(1, t);
+            const a = actor("player", EDGE + travel * (WIDTH - 2 * EDGE), 214 * Math.sin(travel * Math.PI));
+            const b = actor("cpu", WIDTH - EDGE - travel * (WIDTH - 2 * EDGE), 0, "windup");
+            cam = frameCamera(cam, [a, b], aspect, dt);
+            for (const person of [a, b]) {
+                assert.ok(person.x - EDGE >= cam.left - .001);
+                assert.ok(person.x + EDGE <= cam.left + cam.span + .001);
+                assert.ok(cam.floor >= person.lift + STANDING_HEIGHT + (person === b ? 44 : 12) - .001);
+            }
+            assert.ok(cam.floor + 8 <= cam.height);
+            for (const [width, height] of [[1600, 900], [2880, 1000]]) {
+                const bg = backdropRect({ width, height }, aspect);
+                near(bg.width / bg.height, width / height);
+                assert.ok(bg.x <= cam.left + .001 && bg.x + bg.width >= cam.left + cam.span - .001);
+                assert.ok(bg.y <= -cam.floor && bg.y + bg.height >= cam.height - cam.floor);
+            }
+        }
+    }
+});
+
+test("walking follows signed ground distance, including backing up, turning and stopping at a wall", () => {
+    const a = Object.create(FightArena.prototype);
+    a.gait = { player: { x: null, phase: 0 } };
+    const game = new Game();
+    const player = game.player;
+    player.pose = "walk";
+    const frame = () => a.actor(player, game.cpu, false).stride;
+    assert.equal(frame(), "walk1");
+    player.x += 28; assert.equal(frame(), "walk2");
+    assert.equal(frame(), "walk2");
+    player.x -= 56; assert.equal(frame(), "walk4");
+    player.facing = -1;
+    player.x -= 28; assert.equal(frame(), "walk1");
+    player.pose = "jump"; player.x -= 140;
+    frame(); player.pose = "walk";
+    assert.equal(frame(), "walk1");
+    assert.equal(walkFrame(112), "walk1");
+});
+
+test("render both sprites, backdrop, shadows, high wave, sparks and tell in a single camera transform", () => {
+    const operations = [];
+    const ctx = new Proxy({}, { get(obj, name) {
+        if (name in obj) return obj[name];
+        return (...args) => operations.push([name, ...args]);
+    } });
+    global.window = { devicePixelRatio: 1, matchMedia: () => ({ matches: true }) };
+    try {
+        const renderer = new FightArena({ clientWidth: 960, clientHeight: 370, getContext: () => ctx });
+        renderer.backdrop = { width: 1600, height: 900 };
+        const sprite = {};
+        renderer.frames = { player: { crouch: sprite }, cpu: { idle: sprite } };
+        const game = new Game();
+        game.startRound();
+        Object.assign(game.player, { pose: "crouch", crouching: true, x: EDGE });
+        Object.assign(game.cpu, { pose: "windup", x: WIDTH - EDGE,
+            attack: { kind: "punch", lane: "high", elapsed: .02, windup: .2 } });
+        game.waves = [{ owner: "cpu", id: 4, x: 901, facing: -1, lane: "high" }];
+        renderer.draw(game, dt, [{ type: "swing", owner: "cpu", facing: -1, lane: "high" }]);
+        const cuts = operations.filter(op => op[0] === "setTransform");
+        assert.equal(cuts.length, 2); near(cuts[1][1], 960 / WIDTH);
+        assert.equal(operations.filter(op => op[0] === "drawImage" && op[1] === sprite).length, 2);
+        assert.ok(operations.findIndex(op => op[0] === "drawImage" && op[1] === renderer.backdrop) > operations.indexOf(cuts[1]));
+        assert.ok(operations.some(op => op[0] === "ellipse" && op[1] === EDGE));
+        assert.ok(operations.some(op => op[0] === "translate" && op[1] === 901 && op[2] === -HIGH_LANE));
+        assert.ok(operations.some(op => op[0] === "translate" && op[1] === WIDTH - EDGE && op[2] < -STANDING_HEIGHT));
+        assert.ok(operations.some(op => op[0] === "translate" && op[1] === WIDTH - EDGE - 94 && op[2] === -HIGH_LANE));
+        const scales = operations.filter(op => op[0] === "scale" && op[1] === .51);
+        assert.deepEqual(scales, [["scale", .51, .51], ["scale", .51, .51]]);
+        assert.ok(HIGH_LANE - 9 > CROUCH_HEIGHT && HIGH_LANE < STANDING_HEIGHT && LOW_LANE < CROUCH_HEIGHT);
+    } finally { delete global.window; }
+});

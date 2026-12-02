@@ -1,21 +1,76 @@
 (function () {
     "use strict";
 
-    const WIDTH = 960;
-    const POSES = ["idle", "punch", "wave", "crouch", "jump", "low"];
+    const { WIDTH, EDGE, STANDING_HEIGHT, CROUCH_HEIGHT, HIGH_LANE, LOW_LANE } =
+        typeof module !== "undefined" && module.exports ? require("./engine.js") : window.KanshanFight;
+    const CLOSE_VIEW = 960;
+    const FIGHTER_SCALE = .51;
+    const WALK_FRAMES = ["walk1", "walk2", "walk3", "walk4"];
+    const POSES = ["idle", "punch", "wave", "crouch", "jump", "low", ...WALK_FRAMES];
     const PALETTES = {
         player: { ink: "#205878", edge: "#1786ae", mid: "#43d6ed", light: "#d8fffa" },
         cpu: { ink: "#873b30", edge: "#bd5133", mid: "#ff9545", light: "#fff0aa" }
     };
 
     function limit(value, min, max) { return Math.max(min, Math.min(max, value)); }
-    function laneHeight(lane) { return lane === "low" ? 27 : 113; }
+    function laneHeight(lane) { return lane === "low" ? LOW_LANE : HIGH_LANE; }
+
+    // World coordinates use the engine's horizontal position and positive-up altitude.
+    // floor is the height of the top of the camera above the stone platform.
+    function frameCamera(previous, actors, aspect, dt) {
+        const left = Math.min(actors[0].x, actors[1].x);
+        const right = Math.max(actors[0].x, actors[1].x);
+        const gap = right - left;
+        const headroom = Math.max(...actors.map(actor => {
+            const who = actor.fighter;
+            const size = who.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT;
+            const label = who.id === "cpu" && who.pose === "windup" ? 44 : 12;
+            return actor.lift + size + label;
+        }));
+        // Raise the view before pulling back on a high jump. Leave enough platform
+        // under the feet for the shadow even with one fighter at the jump apex.
+        const safeSpan = Math.max(CLOSE_VIEW, gap + 2 * EDGE, headroom / (.95 * aspect));
+        const distanceSpan = CLOSE_VIEW + Math.max(0, gap - 480) * .74;
+        const targetSpan = Math.min(WIDTH, Math.max(safeSpan, distanceSpan, (headroom + 41) / aspect));
+        const blend = previous ? 1 - Math.exp(-dt * 6) : 1;
+        const approach = (old, goal) => old + (goal - old) * blend;
+        const span = limit(previous ? approach(previous.span, targetSpan) : targetSpan, Math.min(WIDTH, safeSpan), WIDTH);
+        const height = span * aspect;
+        const mid = (left + right) / 2;
+        const targetLeft = limit(mid - span / 2, 0, WIDTH - span);
+        // While easing toward the midpoint neither fighter is allowed to leave the shot.
+        const viewLeft = limit(previous ? approach(previous.left, targetLeft) : targetLeft,
+            Math.max(0, right + EDGE - span), Math.min(WIDTH - span, left - EDGE));
+        const targetFloor = Math.max(height * .90, headroom + 6);
+        const oldFloor = previous ? previous.floor / previous.height * height : targetFloor;
+        const floor = limit(approach(oldFloor, targetFloor), Math.max(headroom, height * .90), height * .95);
+        return { left: viewLeft, span, floor, height };
+    }
+
+    function backdropRect(image, aspect) {
+        const baseline = .90;
+        const maxHeight = WIDTH * aspect;
+        // The canvas is taller in narrow windows. Cover the whole arena in world
+        // units once, so zooming and panning scroll a single continuous painting.
+        const scale = Math.max(WIDTH / image.width, maxHeight * .95 / (image.height * baseline),
+            maxHeight * .11 / (image.height * (1 - baseline)));
+        const width = image.width * scale, height = image.height * scale;
+        return { x: (WIDTH - width) / 2, y: -height * baseline, width, height };
+    }
+
+    // A complete four-pose stride covers 112 world units. Reverse the sequence
+    // when backing up while continuing to face the opponent. Collision at a wall
+    // consumes no stride distance.
+    function walkFrame(phase) {
+        const index = Math.floor(phase / 28);
+        return WALK_FRAMES[(index % 4 + 4) % 4];
+    }
 
     function loadImage(path) {
         return new Promise((resolve, reject) => {
             const image = new Image();
             image.onload = () => resolve(image);
-            image.onerror = () => reject(new Error("无法读取角色动作图 " + path));
+            image.onerror = () => reject(new Error("无法读取擂台素材 " + path));
             image.src = path;
         });
     }
@@ -35,7 +90,8 @@
         const pulse = Math.sin(time * 24 + wave.id);
         ctx.save();
         ctx.translate(wave.x, floor - laneHeight(wave.lane));
-        ctx.scale(wave.facing, low ? .70 : 1);
+        // Keep the complete upper outline above both naturally crouching sprites.
+        ctx.scale(wave.facing, low ? .70 : .32);
         ctx.lineJoin = "round";
         ctx.fillStyle = color.edge;
         ctx.strokeStyle = color.ink;
@@ -77,8 +133,8 @@
         if (who.pose !== "windup" || !who.attack || who.id !== "cpu") return;
         const low = who.attack.lane === "low";
         const ratio = limit(who.attack.elapsed / who.attack.windup, 0, 1);
-        const x = limit(state.x, 39, WIDTH - 39);
-        const y = Math.max(18, floor - state.lift - (low ? 111 : 166));
+        const x = state.x;
+        const y = floor - state.lift - (low ? CROUCH_HEIGHT : STANDING_HEIGHT) - 23;
         ctx.save();
         ctx.translate(x, y);
         const bump = 1 + Math.sin(ratio * Math.PI) * .04;
@@ -114,7 +170,7 @@
 
         load() {
             if (!this.loading) {
-                const entries = [];
+                const entries = [loadImage("assets/arena.webp").then(image => { this.backdrop = image; })];
                 for (const [side, prefix] of [["player", "hero"], ["cpu", "rival"]]) {
                     for (const pose of POSES) {
                         entries.push(loadImage("assets/" + prefix + "-" + pose + ".png")
@@ -130,28 +186,34 @@
             const facing = who.facing;
             const close = Math.abs(who.y - other.y) < 36
                 ? Math.max(0, 133 - Math.abs(who.x - other.x)) * .46 : 0;
-            const x = ready ? (who.id === "player" ? 208 : 752) : who.x - facing * close;
-            return { fighter: { ...who, attack: who.attack && { ...who.attack } }, x, lift: who.y };
+            const displayedX = ready ? WIDTH / 2 + (who.id === "player" ? -272 : 272) : who.x - facing * close;
+            const x = limit(displayedX, EDGE, WIDTH - EDGE);
+            const track = this.gait[who.id];
+            if (track.x != null && who.pose === "walk") track.phase += (who.x - track.x) * facing;
+            track.x = who.x;
+            return { fighter: { ...who, attack: who.attack && { ...who.attack } },
+                x, lift: who.y, stride: walkFrame(track.phase) };
         }
 
         drawFighter(actor, floor, ready, koAge) {
             const ctx = this.ctx, who = actor.fighter, attack = who.attack;
             const clock = this.reduceMotion ? 0 : this.poseTime + (who.id === "cpu" ? .43 : 0);
-            const walking = who.pose === "walk";
-            const bob = walking ? Math.abs(Math.sin(clock * 12)) * 4 : (1 + Math.sin(clock * 3.7)) * 1.15;
-            let pose = who.pose === "jump" ? "jump" : who.crouching ? "crouch" : "idle";
-            let offset = 0, angle = 0, height = who.crouching ? .70 : 1;
+            let pose = who.y > 0 ? "jump" : who.crouching ? "crouch" : who.pose === "walk" ? actor.stride : "idle";
+            let offset = 0, angle = 0;
             if (who.pose === "windup" || who.pose === "attack") {
                 const windup = Math.min(1, attack.elapsed / attack.windup);
                 const recovery = Math.max(0, (attack.elapsed - attack.windup) / (attack.duration - attack.windup));
                 if (!attack.fired) {
                     offset = -7 * windup;
-                    angle = -.045 * windup;
+                    angle = -.025 * windup;
+                    if (attack.lane === "high" && windup > .55) pose = attack.kind;
                 } else {
                     pose = attack.lane === "low" ? "low" : attack.kind;
                     offset = (attack.kind === "punch" ? 18 : 9) * (1 - recovery);
-                    angle = .035 * (1 - recovery);
+                    angle = .018 * (1 - recovery);
                 }
+                // Air attacks keep the lifted knees throughout their arc.
+                if (who.y > 0) pose = "jump";
             } else if (who.pose === "hurt") {
                 offset = -4 - 7 * who.hurt / .16;
                 angle = -.13 * who.hurt / .16;
@@ -159,17 +221,23 @@
                 const fall = this.reduceMotion ? 1 : limit(koAge / .29, 0, 1);
                 angle = -1.42 * Math.sin(fall * Math.PI / 2);
                 offset = -9 * fall;
-            } else if (walking) {
-                angle = .045 + Math.sin(clock * 12) * .022;
             }
             const image = this.frames[who.id][pose];
             if (!image) return;
-            const scale = ready ? .73 : .51;
+            const scale = ready ? .73 : FIGHTER_SCALE;
+            const idleSway = who.pose === "idle" && !this.reduceMotion ? Math.sin(clock * 3.4) * .008 : 0;
+            let rootX = actor.x + who.facing * offset;
+            if (who.pose === "ko") {
+                // The fallen body is nearly a full standing height wide. Slide its
+                // pivot inward if the back of the head would disappear into a wall.
+                const reach = Math.max(EDGE, STANDING_HEIGHT * Math.abs(Math.sin(angle)) + 12);
+                rootX = limit(rootX, reach, WIDTH - reach);
+            }
             ctx.save();
-            ctx.translate(actor.x + who.facing * offset, floor - actor.lift - (who.hp && !who.crouching ? bob : 0));
+            ctx.translate(rootX, floor - actor.lift);
             ctx.scale(who.facing, 1);
-            ctx.rotate(angle);
-            ctx.scale(scale, scale * height);
+            ctx.rotate(angle + idleSway);
+            ctx.scale(scale, scale);
             ctx.drawImage(image, -192, -318, 384, 320);
             ctx.restore();
         }
@@ -179,8 +247,12 @@
                 if (event.type !== "hit" && event.type !== "swing" && event.type !== "wave") continue;
                 const hit = event.type === "hit";
                 const actor = actors.find(a => a.fighter.id === (hit ? event.target : event.owner));
-                const x = hit ? actor.x - event.facing * 25 : actor.x + event.facing * (event.type === "swing" ? 82 : 55);
-                const lift = event.type === "swing" ? actor.lift : 0;
+                // On the 384px sprites the raised palm sits ~173px ahead of the
+                // hips. Low attacks extend less far from their crouched posture.
+                const reach = event.lane === "high" ? (event.type === "swing" ? 94 : 88) : (event.type === "swing" ? 82 : 55);
+                const x = hit ? actor.x - event.facing * 25 : actor.x + event.facing * reach;
+                const attacker = hit ? actors.find(a => a.fighter.id === event.owner) : actor;
+                const lift = event.type === "swing" || (hit && event.kind === "punch") ? attacker.lift : 0;
                 this.effects.push({ ...event, x, lift, age: 0, life: hit ? .23 : .14 });
                 if (hit) this.hitHold = this.reduceMotion ? 0 : .035;
             }
@@ -212,8 +284,10 @@
                 ctx.strokeStyle = wave ? color.light : "#fff4c8";
                 ctx.lineWidth = 2 + fade * 2;
                 ctx.beginPath();
-                ctx.ellipse(-6 + t * 8, 0, (wave ? 7 : 12) + t * 5, (wave ? 15 : 21) + t * 4,
-                    wave ? 0 : -.3, -1.4, 1.42);
+                const high = fx.lane === "high";
+                const ry = high ? 6 + t : (wave ? 15 : 21) + t * 4;
+                ctx.ellipse(-6 + t * 8, 0, (wave ? 7 : 12) + t * 5, ry,
+                    high || wave ? 0 : -.3, -1.4, 1.42);
                 ctx.stroke();
             }
             ctx.restore();
@@ -228,12 +302,14 @@
             if (this.canvas.width !== pixelsX || this.canvas.height !== pixelsY) {
                 this.canvas.width = pixelsX; this.canvas.height = pixelsY;
             }
-            const ctx = this.ctx, scale = pixelsX / WIDTH, floor = pixelsY / scale * .90;
+            const ctx = this.ctx;
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.clearRect(0, 0, pixelsX, pixelsY);
-            ctx.setTransform(scale, 0, 0, scale, 0, 0);
-            if (this.game !== game || this.round !== game.round) {
+            let resetCamera = this.game !== game || this.round !== game.round;
+            if (resetCamera) {
                 this.effects = []; this.hitHold = 0; this.held = null; this.koAge = 0;
+                this.gait = { player: { x: null, phase: 0 }, cpu: { x: null, phase: 0 } };
+                this.camera = null;
                 this.game = game; this.round = game.round;
             }
             const elapsed = Number.isFinite(dt) ? limit(dt, 0, .1) : 0;
@@ -250,8 +326,19 @@
                 this.poseTime = this.time;
             }
             if (!game.player.hp || !game.cpu.hp) this.koAge += elapsed;
+            const aspect = pixelsY / pixelsX;
+            if (this.aspect !== aspect) resetCamera = true;
+            this.aspect = aspect;
+            this.camera = frameCamera(resetCamera ? null : this.camera, actors, aspect, elapsed);
+            const scale = pixelsX / this.camera.span;
+            ctx.setTransform(scale, 0, 0, scale, -this.camera.left * scale, this.camera.floor * scale);
+            const floor = 0;
+            if (this.backdrop) {
+                const bg = backdropRect(this.backdrop, aspect);
+                ctx.drawImage(this.backdrop, bg.x, bg.y, bg.width, bg.height);
+            }
             for (const state of actors) {
-                const lift = state.lift / 74;
+                const lift = limit(state.lift / 214, 0, 1);
                 ellipse(ctx, state.x, floor + 1, (ready ? 57 : 43) - 11 * lift,
                     7 - 3 * lift, "rgba(83,57,38," + (.31 - .13 * lift) + ")");
             }
@@ -262,5 +349,6 @@
         }
     }
 
-    window.FightArena = FightArena;
+    if (typeof module !== "undefined" && module.exports) module.exports = { frameCamera, backdropRect, walkFrame, FightArena };
+    if (typeof window !== "undefined") window.FightArena = FightArena;
 })();

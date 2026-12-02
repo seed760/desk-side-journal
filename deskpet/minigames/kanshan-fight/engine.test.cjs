@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { Game, STEP, REACH } = require("./engine.js");
+const { Game, WIDTH, EDGE, STEP, REACH, STANDING_HEIGHT } = require("./engine.js");
 
 function seededRandom(seed) {
     return () => {
@@ -22,37 +22,51 @@ function shot(id, owner, lane, x, facing) {
 }
 
 function roundFixture(game, outcome) {
+    game.waves = [];
     game.brain.nextThink = Infinity;
-    if (outcome !== "loss") {
-        game.cpu.hp = 1;
-        game.waves.push(shot(800, "player", "high", game.cpu.x, 1));
+    game.cpuInput = () => ({});
+    for (const [index, target] of [game.cpu, game.player].entries()) {
+        if ((index === 0 && outcome === "loss") || (index === 1 && outcome === "win")) continue;
+        target.hp = 1;
+        target.y = target.vy = 0;
+        target.attack = null;
+        game.waves.push(shot(800 + index, index ? "cpu" : "player", "high", target.x, index ? -1 : 1));
     }
-    if (outcome !== "win") {
-        game.player.hp = 1;
-        game.waves.push(shot(801, "cpu", "high", game.player.x, -1));
-    }
-    return game.step(STEP).filter(event => event.type === "roundEnd");
+    const events = game.step(STEP);
+    delete game.cpuInput;
+    return events.filter(event => event.type === "roundEnd");
 }
 
-test("three rounds play through wins, simultaneous knockouts and defeats; only wins award 50 once", () => {
-    for (const outcomes of [["win", "win", "win"], ["loss", "draw", "win"], ["draw", "loss", "loss"]]) {
+test("all 27 three-round outcome paths advance strength and award 50 only after a win", () => {
+    const options = ["win", "loss", "draw"];
+    const paths = options.flatMap(first => options.flatMap(second => options.map(third => [first, second, third])));
+    const settings = [];
+    for (const outcomes of paths) {
         const game = new Game();
+        let level = 1;
         assert.equal(game.phase, "ready");
         for (const [index, outcome] of outcomes.entries()) {
+            assert.equal(game.nextDifficulty, level);
             assert.equal(game.startRound(), true);
             assert.equal(game.startRound(), false);
             assert.equal(game.round, index + 1);
+            assert.equal(game.difficulty, level);
+            if (!settings[level]) settings[level] = game.opponent;
+            assert.equal(game.opponent, settings[level]);
             assert.deepEqual([game.player.hp, game.cpu.hp, game.player.ammo, game.cpu.ammo], [10, 10, 6, 6]);
             assert.deepEqual(game.waves, []);
-            const expected = { round: index + 1, outcome, reward: outcome === "win" ? 50 : 0 };
+            const expected = { round: index + 1, difficulty: level, outcome, reward: outcome === "win" ? 50 : 0 };
             assert.deepEqual(roundFixture(game, outcome), [{type: "roundEnd", ...expected}]);
             assert.equal(game.phase, index === 2 ? "finished" : "between");
             assert.deepEqual(game.step(2, { wave: true }), []);
             assert.deepEqual(game.results[index], expected);
+            assert.equal(game.difficulty, level);
+            if (outcome === "win") level = Math.min(3, level + 1);
         }
         assert.equal(game.startRound(), false);
         assert.equal(game.results.length, 3);
     }
+    assert.ok(settings[1].think > settings[2].think && settings[2].think > settings[3].think);
 });
 
 test("normal attacks hit within reach once and release a visible cue before impact", () => {
@@ -77,7 +91,7 @@ test("normal attacks hit within reach once and release a visible cue before impa
     assert.equal(game.cpu.hp, 10);
 });
 
-test("both punches and waves obey high/crouch and low/jump; incorrect defenses cost one life", () => {
+test("both punches and waves obey high/crouch and low/jump; a late jump still takes an upper hit", () => {
     for (const kind of ["punch", "wave"]) {
         for (const lane of ["low", "high"]) {
             for (const posture of ["stand", "crouch", "jump"]) {
@@ -96,6 +110,23 @@ test("both punches and waves obey high/crouch and low/jump; incorrect defenses c
     }
 });
 
+test("a high swing and a high wave both pass beneath feet at a jump's apex", () => {
+    const punch = training();
+    punch.cpu.x = punch.player.x + 94;
+    punch.cpuInput = () => ({punch: true});
+    const swings = [...punch.step(STEP, {jump: true}), ...punch.step(.65)];
+    assert.ok(swings.some(event => event.type === "swing"));
+    assert.equal(punch.player.hp, 10);
+    const wave = training();
+    wave.step(STEP, {jump: true});
+    wave.step(.38);
+    assert.ok(wave.player.y > 158);
+    wave.waves.push(shot(803, "cpu", "high", wave.player.x, -1));
+    wave.step(.12);
+    assert.equal(wave.player.hp, 10);
+    assert.ok(wave.waves[0].x < wave.player.x - 27);
+});
+
 test("only a grounded crouch starts a low attack, including quick combinations on high-refresh displays", () => {
     for (const kind of ["punch", "wave"]) {
         const game = training();
@@ -104,7 +135,7 @@ test("only a grounded crouch starts a low attack, including quick combinations o
         assert.ok(game.player.y > 0);
         assert.equal(game.player.crouching, false);
         assert.equal(game.player.attack.lane, "high");
-        game.step(.8, { crouch: true });
+        game.step(1.05, { crouch: true });
         assert.ok(game.player.crouching && game.player.y === 0);
         game.step(STEP / 2, { crouch: true, [kind]: true });
         game.step(STEP / 2);
@@ -164,17 +195,11 @@ test("a hit interrupts a wave startup without spending its last charge", () => {
     assert.equal(game.step(1).length, 0);
 });
 
-test("a brief input survives fractional frames, the clock is fixed-step and jumps can cross sides", () => {
+test("a brief input survives fractional frames and the clock is fixed-step", () => {
     const game = training();
     game.step(STEP / 2, { jump: true });
     game.step(STEP / 2);
     assert.ok(game.player.y > 0);
-    game.cpu.x = game.player.x + 78;
-    game.step(.65, {move: 1});
-    assert.ok(game.player.x > game.cpu.x);
-    assert.equal(game.player.facing, -1);
-    game.step(.4);
-    assert.equal(game.player.y, 0);
     const regular = training(), irregular = training();
     regular.step(1, {move: -1, wave: true});
     for (let tick = 0; tick < 144; tick++) irregular.step(1 / 144, {move: -1, wave: true});
@@ -182,36 +207,128 @@ test("a brief input survives fractional frames, the clock is fixed-step and jump
     assert.deepEqual(regular.waves, irregular.waves);
 });
 
-function tournament(seed, policy) {
-    const game = new Game({ random: seededRandom(seed) });
-    const margins = [];
-    for (let round = 0; round < 3; round++) {
-        game.startRound();
-        let nextInput = 0, input = {};
-        while (game.phase === "fighting" && game.clock < 100) {
-            if (game.clock >= nextInput) {
-                nextInput = game.clock + .19;
-                input = policy(game);
-            }
-            game.step(1 / 60, input);
-        }
-        assert.notEqual(game.phase, "fighting", "A CPU match must make progress");
-        margins.push(game.player.hp - game.cpu.hp);
+test("the widened arena starts centered at the original distance and supports distant pursuit in both directions", () => {
+    assert.equal(WIDTH, 1632);
+    const tour = new Game({random: seededRandom(27)});
+    for (let level = 1; level <= 3; level++) {
+        tour.startRound();
+        assert.equal(tour.player.x + tour.cpu.x, WIDTH);
+        assert.equal(tour.cpu.x - tour.player.x, 428);
+        const side = level % 2 === 0 ? -1 : 1;
+        tour.player.x = side > 0 ? EDGE : WIDTH - EDGE;
+        tour.cpu.x = WIDTH - tour.player.x;
+        const start = tour.cpu.x;
+        tour.step(2);
+        assert.ok((start - tour.cpu.x) * side > 200);
+        for (let frame = 0; frame < 30 * 60 && tour.player.hp === 10; frame++) tour.step(1 / 60);
+        assert.ok(tour.player.hp < 10, "CPU should reach and hit a distant opponent");
+        assert.equal(roundFixture(tour, "win")[0].outcome, "win");
     }
-    return margins;
+    const edges = training();
+    edges.step(6, {move: -1});
+    const left = edges.player.x;
+    edges.cpu.x = left;
+    edges.player.x = WIDTH / 2;
+    edges.step(6, {move: 1});
+    assert.equal(left, 58 * 1.7);
+    assert.ok(Math.abs((edges.player.x - left) - 1.7 * (960 - 2 * 58)) < 1e-9);
+    assert.equal(edges.player.x + left, WIDTH);
+});
+
+test("holding forward keeps the new side through landing while both fighters run", () => {
+    for (const direction of [-1, 1]) {
+        for (const approach of [{ cpuMove: -direction, gap: 205 }, { cpuMove: direction, gap: 101 }]) {
+            const game = training();
+            game.cpu.x = WIDTH / 2;
+            game.player.x = game.cpu.x - direction * approach.gap;
+            game.cpuInput = () => ({move: approach.cpuMove});
+            let crossed = false;
+            let lastX = game.player.x;
+            for (let tick = 0; tick < 145; tick++) {
+                game.step(STEP, {move: direction, jump: tick === 0});
+                const gap = (game.player.x - game.cpu.x) * direction;
+                if (gap > 0 && !crossed) {
+                    assert.ok(game.player.y > STANDING_HEIGHT, "cross only above the head");
+                    crossed = true;
+                }
+                if (crossed) assert.ok(gap > 0, "no snap back when descending or landing");
+                assert.ok((game.player.x - lastX) * direction >= -1e-8, "forward motion is continuous");
+                lastX = game.player.x;
+            }
+            assert.ok(crossed);
+            assert.ok((game.cpu.x - WIDTH / 2) * approach.cpuMove > 180);
+            assert.equal(game.player.y, 0);
+            assert.equal(game.player.facing, -direction);
+            assert.equal(game.cpu.facing, direction);
+        }
+    }
+});
+
+test("forward jumps clear a standing opponent's whole head and land behind on either side", () => {
+    for (const direction of [-1, 1]) {
+        for (const approach of [155, 200, 230]) {
+            const game = training();
+            game.cpu.x = WIDTH / 2;
+            game.player.x = game.cpu.x - direction * approach;
+            const standingX = game.cpu.x;
+            let peak = 0, atCross = 0, frames = 0;
+            while (frames < 140 && (!frames || game.player.y > 0)) {
+                const before = (game.player.x - game.cpu.x) * direction;
+                game.step(STEP, { move: direction, jump: !frames });
+                const gap = (game.player.x - game.cpu.x) * direction;
+                if (before < 0 && gap >= 0) atCross = game.player.y;
+                peak = Math.max(peak, game.player.y);
+                frames++;
+            }
+            assert.ok(atCross > STANDING_HEIGHT + 12 && peak > 210);
+            assert.equal(game.cpu.x, standingX, "the jump should not push the grounded fighter aside");
+            assert.ok((game.player.x - game.cpu.x) * direction >= 64);
+            assert.equal(game.player.y, 0);
+            assert.equal(game.player.facing, -direction);
+            assert.equal(game.cpu.facing, direction);
+            // Close to striking distance from this new side. The next blow must
+            // face the previous defender, not keep the original launch heading.
+            while (Math.abs(game.player.x - game.cpu.x) > REACH - 4) game.step(STEP, {move: -direction});
+            const hits = game.step(.4, {punch: true}).filter(event => event.type === "hit");
+            assert.equal(hits.length, 1);
+            assert.equal(hits[0].facing, -direction);
+        }
+    }
+});
+
+function playAtStrength(seed, level, policy) {
+    const game = new Game({ random: seededRandom(seed) });
+    // Win the qualifiers via normal KO handling so each policy actually meets
+    // every strength, including a policy that would lose its second round.
+    for (let qualify = 1; qualify < level; qualify++) {
+        game.startRound();
+        roundFixture(game, "win");
+    }
+    game.startRound();
+    assert.equal(game.difficulty, level);
+    let nextInput = 0, input = {};
+    while (game.phase === "fighting" && game.clock < 100) {
+        if (game.clock >= nextInput) {
+            nextInput = game.clock + .19;
+            input = policy(game);
+        }
+        game.step(1 / 60, input);
+    }
+    assert.notEqual(game.phase, "fighting", "A CPU match must make progress");
+    return game.player.hp - game.cpu.hp;
 }
 
-test("an advancing button-masher faces progressively tougher opponents over seeded full tournaments", () => {
+test("each unlocked CPU strength is progressively harder for an advancing button-masher", () => {
     const margins = [0, 0, 0], wins = [0, 0, 0];
     const basic = game => ({
         move: game.player.facing, punch: Math.abs(game.player.x - game.cpu.x) < REACH - 4, wave: true
     });
     for (let seed = 1; seed <= 40; seed++) {
-        const result = tournament(seed, basic);
-        result.forEach((margin, round) => {
-            margins[round] += margin;
-            if (margin > 0) wins[round]++;
-        });
+        for (let level = 1; level <= 3; level++) {
+            const margin = playAtStrength(seed, level, basic);
+            margins[level - 1] += margin;
+            if (margin > 0) wins[level - 1]++;
+        }
     }
     assert.ok(wins[0] >= 35, String(wins));
     assert.ok(margins[0] - margins[1] > 80, String(margins));
@@ -236,8 +353,8 @@ test("the final opponent can counter crouch spam but can be beaten by reading at
     }
     let readWins = 0, campWins = 0;
     for (let seed = 1; seed <= 24; seed++) {
-        if (tournament(seed, reading)[2] > 0) readWins++;
-        if (tournament(seed, camping)[2] > 0) campWins++;
+        if (playAtStrength(seed, 3, reading) > 0) readWins++;
+        if (playAtStrength(seed, 3, camping) > 0) campWins++;
     }
     assert.ok(readWins >= 16 && campWins <= 8, [readWins, campWins].join("/"));
 });

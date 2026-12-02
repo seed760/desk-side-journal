@@ -1,14 +1,8 @@
 (function () {
     "use strict";
     const $ = id => document.getElementById(id);
-    const levels = ["轻松", "吃力", "艰难"];
     const rounds = ["第一局", "第二局", "第三局"];
     const outcomes = { win: "胜", loss: "负", draw: "平" };
-    const keyMap = {
-        ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right",
-        ArrowUp: "jump", KeyW: "jump", ArrowDown: "crouch", KeyS: "crouch",
-        KeyJ: "punch", KeyK: "wave"
-    };
     const storage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
     function tournamentId() {
         const ints = crypto.getRandomValues(new Uint32Array(4));
@@ -21,9 +15,9 @@
     let ready = false, artFailed = false, paused = false;
     let previousFrame = 0, soundOn = true, audio = null;
     try { soundOn = storage.getItem("kanshan-fight.sound") !== "off"; } catch (_) { }
-    const held = new Map(), taps = new Set();
-    let tapLow = false;
-    const buttons = Array.from(document.querySelectorAll("[data-key]"));
+    const controls = bindFightControls($("world"), document.querySelectorAll("[data-key]"),
+        () => game.phase === "fighting" && !paused && !$("guide").open,
+        () => $("arena").focus({ preventScroll: true }));
     const chips = Array.from(document.querySelectorAll(".round-chip"));
     const hud = {};
     function segments(parent, count) {
@@ -125,11 +119,11 @@
         });
         syncHud();
         if (game.phase === "ready") {
-            showCard("三局挑战", "第一局 · 轻松", "每胜一局 +50 蓝币", ready ? "上擂台" : "准备中", true);
+            showCard("三局挑战", rounds[0], "每胜一局 +50 蓝币", ready ? "上擂台" : "准备中", true);
         } else if (game.phase === "fighting" && !paused) {
             $("overlay").hidden = true;
         } else if (paused) {
-            showCard("暂停", rounds[current - 1] + " · " + levels[current - 1], "按 P 或点击继续", "继续对战");
+            showCard("暂停", rounds[current - 1], "按 P 或点击继续", "继续对战");
         } else {
             const last = game.results[game.results.length - 1];
             const title = { win: "得胜", loss: "惜败", draw: "平手" }[last.outcome];
@@ -138,50 +132,21 @@
                 showCard("三局收官", "第三局 · " + title, "本场 " + wins + " 胜 · 共得 " + (wins * 50) + " 蓝币", "再战三局", true);
             } else {
                 const detail = last.outcome === "win" ? "+50 蓝币已计入余额" : "本局获得 0 蓝币";
-                showCard(title, rounds[current - 1] + "结束", detail, "下一局 · " + levels[next - 1], last.outcome === "win");
+                showCard(title, rounds[current - 1] + "结束", detail, "进入" + rounds[next - 1], last.outcome === "win");
             }
         }
     }
 
-    function refreshKeys() {
-        const active = new Set(held.values());
-        buttons.forEach(button => button.classList.toggle("pressed", active.has(button.dataset.key)));
-    }
-    function clearKeys() {
-        held.clear(); taps.clear(); tapLow = false; refreshKeys();
-    }
-    function press(source, key) {
-        if (held.has(source) || game.phase !== "fighting" || paused) return;
-        held.set(source, key);
-        if (key === "jump" || key === "punch" || key === "wave") {
-            taps.add(key);
-            if ((key === "punch" || key === "wave") && Array.from(held.values()).includes("crouch")) tapLow = true;
-        }
-        refreshKeys();
-    }
-    function release(source) {
-        if (held.delete(source)) refreshKeys();
-    }
-    function readInput() {
-        const active = new Set(held.values());
-        const input = {
-            move: Number(active.has("right")) - Number(active.has("left")),
-            crouch: active.has("crouch") || tapLow, jump: taps.has("jump"),
-            punch: active.has("punch") || taps.has("punch"), wave: active.has("wave") || taps.has("wave")
-        };
-        taps.clear(); tapLow = false;
-        return input;
-    }
     function setPause(value) {
         if (game.phase !== "fighting" || paused === value) return;
-        paused = value; clearKeys(); previousFrame = 0;
+        paused = value; controls.clear(); previousFrame = 0;
         syncPanel();
         if (!paused) $("arena").focus({ preventScroll: true });
     }
     function advance() {
         if (artFailed) { loadArt(); return; }
         if (!ready || $("guide").open) return;
-        enableAudio(); clearKeys();
+        enableAudio(); controls.clear();
         if (paused) { setPause(false); return; }
         if (game.phase === "finished") {
             game = new KanshanFight.Game();
@@ -189,7 +154,7 @@
         }
         if (!game.startRound()) return;
         tone(380, 620, .13, "triangle");
-        $("announce").textContent = rounds[game.round - 1] + "，" + levels[game.round - 1] + "，开打";
+        $("announce").textContent = rounds[game.round - 1] + "，开打";
         syncPanel(); previousFrame = 0;
         $("arena").focus({ preventScroll: true });
     }
@@ -205,7 +170,7 @@
                 const win = e.outcome === "win";
                 tone(win ? 410 : 290, win ? 500 : 220, .15, "triangle");
                 tone(win ? 630 : 200, win ? 780 : 130, .23, "triangle", .15);
-                clearKeys(); syncPanel();
+                controls.clear(); syncPanel();
             }
         }
     }
@@ -215,7 +180,7 @@
         previousFrame = now;
         let events = [];
         if (game.phase === "fighting" && !paused && dt > 0) {
-            events = game.step(dt, readInput());
+            events = game.step(dt, controls.read());
             onEvents(events);
             syncHud();
         }
@@ -234,7 +199,7 @@
         setPause(true);
         $("guide").showModal();
     });
-    const pauseOnLeave = () => { clearKeys(); setPause(true); };
+    const pauseOnLeave = () => { controls.clear(); setPause(true); };
     window.addEventListener("blur", pauseOnLeave);
     document.addEventListener("visibilitychange", () => { if (document.hidden) pauseOnLeave(); });
 
@@ -246,29 +211,7 @@
         } else if (event.code === "Enter" && !$("overlay").hidden && !(event.target instanceof HTMLButtonElement)) {
             event.preventDefault();
             if (!event.repeat) advance();
-        } else if (keyMap[event.code] && game.phase === "fighting" && !paused) {
-            event.preventDefault();
-            if (!event.repeat) press(event.code, keyMap[event.code]);
         }
-    });
-    window.addEventListener("keyup", event => release(event.code));
-    buttons.forEach(button => {
-        button.addEventListener("pointerdown", event => {
-            if (event.button !== 0) return;
-            event.preventDefault();
-            button.setPointerCapture(event.pointerId);
-            press(event.pointerId, button.dataset.key);
-        });
-        for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
-            button.addEventListener(type, event => release(event.pointerId));
-        }
-        // A native keyboard or assistive-technology click has no pointer events.
-        button.addEventListener("click", event => {
-            if (event.detail === 0) {
-                press(button, button.dataset.key);
-                requestAnimationFrame(() => release(button));
-            }
-        });
     });
     async function loadArt() {
         ready = false; artFailed = false;

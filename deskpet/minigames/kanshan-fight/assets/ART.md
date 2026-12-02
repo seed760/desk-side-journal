@@ -6,7 +6,15 @@
 
 两位拳手参照用户提供的《刘看山素材／看山三视图》中的 `c8d9642e1d6a402907200a8fed6c0fc3.jpg` 绘制。使用 HappyCode 的 `gpt-image-2.6`，两张动作表走图像编辑，擂台走文生图，均选择自动尺寸和中等质量。动作表通过 SpriteVideoLab 的边缘去溢色函数处理，再逐格裁切并对齐脚底。
 
-`hero-*.png` 是金头巾、蓝练功服的刘看山，`rival-*.png` 是红练功服、紫领巾的对手。每张 384 × 320，默认朝右，髋部约在 x = 192，落脚线在 y = 318。两套动作依次为待机、出拳、发波、下蹲、腾空和下段攻击。`arena.webp` 是 1600 × 900 的山顶练武场，石台从画面约 78% 高度起。
+`hero-*.png` 是金头巾、蓝练功服的刘看山，`rival-*.png` 是红练功服、紫领巾的对手。每张 384 × 320，默认朝右，髋部约在 x = 192，落脚线在 y = 318。两套动作依次为待机、出拳、发波、下蹲、腾空和下段攻击。初版山顶练武场使用 1600 × 900 的构图。
+
+## v0.2.0 动作和全景
+
+`hero-walk1.png` 至 `hero-walk4.png`、`rival-walk1.png` 至 `rival-walk4.png` 使用原待机图的头、衣服和护手。在同一姿势基准上拆开上身，在本机逐帧绘制膝盖、脚踝、脚掌和层次阴影。四帧依次给出近脚前伸、近脚承重时远脚抬起、远脚前伸、远脚承重时近脚抬起。脚底落在 y = 318，抬脚帧有一只脚始终接地。
+
+两人的上段拳和波沿用原出拳动作的头、重心与双脚，在本机重新组合举肘、前臂、护腕及拳掌。抬肘后向前打出，近侧拳心约为 (365, 50)，掌心约为 (365, 59)。下蹲和低攻使用原有的屈膝姿势，按与站立相同的横纵比例绘制，头和耳朵保持原形。
+
+`arena.webp` 是 2138 × 736 的全景擂台，使用 HappyCode `gpt-image-2.6` 文生图，生成时只发送下方文字。可站立的石地从画面约 83% 高度起，推荐脚底位置在 90% 高度。近景可裁出背景的中部，横向全景中保留了两侧的新景物。
 
 ## 实际提示词
 
@@ -27,3 +35,7 @@ Bright rich cyan-blue short-sleeved open martial arts jacket over an ivory shirt
 **对手**
 
 Vermilion red short kung-fu tunic with a black sash, a plum-purple neckerchief fluttering from the back of the neck and bold indigo wrist guards. Red round cap with a small ochre rim and no symbols balanced on the back of its ears. Preserve its fluffy white face, black nose and paws. The tunic cannot cover the face..
+
+### 全景擂台
+
+[3:1] Panoramic hand-painted 2D anime fighting-game stage background, exceptionally wide horizontal 3:1 landscape, empty of people and animals. Side view of a mountain summit training courtyard, clear brilliant blue sky and tranquil sea of sunlit peach and ivory clouds, deep blue-green layers of rocky Huangshan peaks. A broad FLAT warm pale ochre rectangular-slab stone terrace at the bottom 24% runs level from left to right, horizontal stone edge, sparse joints. Long LOW timber balustrade, rail top at 67% height across the whole image, huge expanse of dramatic mountains beyond it. A prominent gnarled pine with sprawling branches framing the left third; a small watchtower in the far left; the upper right corner of a traditional vermilion pavilion with golden terracotta tiles and one orange-red pennant framing the last quarter. Golden late afternoon sunlight, bold confident brushstrokes and fine warm cel ink, professional gorgeous Japanese animation background illustration, readable large silhouettes and glowing summer light. The center must keep open mountains and quiet space behind the video game fighters. Leave upper portion mostly blue sky and clouds, lower foreground tranquil unoccupied space with level stone floor across the entire width. Distant mountain temples, a waterfall. No people, no creatures, text, logos, interface, signs or panels. Handcrafted panoramic establishing shot with rich depth.
