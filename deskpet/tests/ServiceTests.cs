@@ -323,8 +323,8 @@ internal static class ServiceTests
                 api.RequestHeaders.Contains("Bearer test-local-key"), "path and authentication");
             var json = new JavaScriptSerializer();
             var request = json.Deserialize<Dictionary<string,object>>(api.LastRequest);
-            Check(request.Count == 3 && (string)request["model"] == "local-model" &&
-                !(bool)request["stream"], "Zhihu documented fields only");
+            Check(request.Count == 4 && request.ContainsKey("tools") && (string)request["model"] == "local-model" &&
+                !(bool)request["stream"], "An OpenAI-compatible local model receives the three chat fields plus callable tools");
             Check(api.LastRequest.Contains("角色甲的提示词"), "source persona used");
             string beijingTime = BeijingTime.FromUtc(service.History.First().SentAtUtc.Value)
                 .ToString("yyyy年M月d日 dddd HH:mm", System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));

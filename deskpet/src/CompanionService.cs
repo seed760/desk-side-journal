@@ -353,13 +353,35 @@ namespace ZhihuPet
             try
             {
                 CompanionState atStart = Access(s => s);
+                int accountRevision=expectedAccount??Zhihu.Revision;
+                // Zhihu's official dialogue endpoint documents model/messages/stream, not function calls.
+                bool quick=DesktopPreferences.Load(DataDirectory).QuickChatLookup ||
+                    CompletionEndpoint(atStart.Api(atStart.ApiId).BaseUrl).Host.Equals("developer.zhihu.com",StringComparison.OrdinalIgnoreCase);
+                try {
+                    return await CompleteChatTurnAsync(atStart,message,userText,sentAtUtc,image,discussion,accountRevision,exposure,expectedPersona,
+                        quick,false,cancellation).ConfigureAwait(false);
+                } catch (UnsupportedChatToolsException) {
+                    // No tool ran. Retry the same draft with the established direct lookup path, under the same send gate.
+                    CheckZhihuAccount(accountRevision,cancellation);
+                    if (Access(s=>s.ConversationRevision)!=atStart.ConversationRevision)
+                        throw new OperationCanceledException("会话已发生变化，请重新发送。");
+                }
+                return await CompleteChatTurnAsync(atStart,message,userText,sentAtUtc,image,discussion,accountRevision,exposure,expectedPersona,
+                    true,true,cancellation).ConfigureAwait(false);
+            }
+            finally { sendGate.Release(); }
+        }
+
+        private async Task<ChatEntry> CompleteChatTurnAsync(CompanionState atStart,string message,string userText,DateTime sentAtUtc,
+            ChatImageAttachment image,ZhihuPost discussion,int accountRevision,ReplyExposure exposure,string expectedPersona,
+            bool quick,bool unsupported,CancellationToken cancellation)
+        {
                 StoredApi api = atStart.Api(atStart.ApiId);
                 StoredPersona persona = atStart.Character(atStart.PersonaId);
                 if (expectedPersona != null && expectedPersona != persona.Id)
                     throw new OperationCanceledException("人设已变更，请重新确认这条草稿。");
                 var question = new ChatEntry { Role = "user", Content = image == null ? userText : ChatImageAttachment.TranscriptText(message),
                     SentAtUtc = sentAtUtc.ToUniversalTime() };
-                int accountRevision = expectedAccount ?? Zhihu.Revision;
                 if (discussion != null) CheckZhihuAccount(accountRevision, cancellation);
                 string scope = Zhihu.ReadingScope;
                 if (exposure != null) question.PreviousVisibleLengths = exposure.For(persona, scope);
@@ -420,25 +442,29 @@ namespace ZhihuPet
                         return localReply;
                     }, true);
                 }
-                var search = plainChat ? ParseSearchConversation(userText,persona,scope) : null;
-                var lookup = plainChat && search==null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
+                // Model mode offers the same tools to every ordinary text conversation, including mixed or colloquial requests.
+                bool toolChat = plainChat && !quick && (api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl)));
                 ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText) ?? AssistantMedia.LocalPhoto(userText) ?? SharePreviousLinks(userText,persona,scope) : null;
+                var search = plainChat && !toolChat ? ParseSearchConversation(userText,persona,scope) : null;
+                var lookup = plainChat && !toolChat && search==null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
                 var web = plainChat && search==null && lookup == null && mediaReply == null ? ParseWebRequest(userText,persona,scope) : null;
+                if (toolChat && web!=null && !web.Images) web=null;
                 bool boundWeb = web != null && !web.Images && Zhihu.IsConnected;
                 ChatImageAttachment receivedImage = null;
                 var recalled = new List<MemoryNode>();
                 FeelingReceipt moodReceipt = null;
                 int joyAtSend = 0;
+                ChatToolConversation tools=null;
                 ChatEntry answer;
                 if (search!=null)
-                    answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation).ConfigureAwait(false);
+                    answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation,quick).ConfigureAwait(false);
                 else if (mediaReply != null)
                     answer = mediaReply;
                 else if (web != null)
-                    answer = await LookupWebAsync(web,api,cancellation).ConfigureAwait(false);
+                    answer = await LookupWebAsync(web,api,cancellation,quick).ConfigureAwait(false);
                 else if (lookup != null)
                 {
-                    answer = await LookupZhihuAsync(lookup, api, accountRevision, cancellation).ConfigureAwait(false);
+                    answer = await LookupZhihuAsync(lookup, api, accountRevision, cancellation,quick).ConfigureAwait(false);
                     if (answer.Sources != null || lookup.Action == ZhihuChatAction.Profile || lookup.Action == ZhihuChatAction.Favorites)
                         answer.ReadingScope = scope;
                     if (lookup.Action == ZhihuChatAction.Favorites) {
@@ -470,7 +496,11 @@ namespace ZhihuPet
                     string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
                     context[0]["content"] += timeline.Describe(userText,personalChat,letterStatus);
                     bool allowWebChoice = personalChat && WebChatRequest.CanOfferLookup(userText);
-                    if (allowWebChoice) context[0]["content"] += WebChatRequest.LookupInstruction(userText);
+                    if (allowWebChoice && !toolChat) context[0]["content"] += WebChatRequest.LookupInstruction(userText);
+                    if (toolChat) {
+                        tools=new ChatToolConversation(this,atStart,persona,userText,accountRevision);
+                        context[0]["content"] += ChatToolConversation.Guide+WebChatRequest.ImageLookupInstruction(userText);
+                    }
                     usesScopedHistory |= readingScoped;
                     if (discussion != null)
                     {
@@ -498,10 +528,13 @@ namespace ZhihuPet
                     string key = UnprotectKey(api.ProtectedKey);
                     string reply;
                     string conversationSystem = context[0]["content"];
+                    Func<bool,Task<string>> write=json=>tools!=null
+                        ? tools.ReplyAsync(endpoint,api,key,context,json,cancellation)
+                        : RequestReply(endpoint,api.Model,key,context,cancellation,image:image,jsonReply:json,thinkingMode:api.ThinkingMode);
                     if (inChat) {
                         var spoken = await RequestSpokenReactionAsync(json => {
                             context[0]["content"] = conversationSystem + (json ? StructuredFeeling : InTurnFeeling);
-                            return RequestReply(endpoint,api.Model,key,context,cancellation,jsonReply:json,thinkingMode:api.ThinkingMode);
+                            return write(json);
                         },SupportsStructuredFeeling(endpoint,api.Model),question,cancellation).ConfigureAwait(false);
                         reply = spoken.Text;
                         moodReceipt = spoken.Receipt;
@@ -509,7 +542,7 @@ namespace ZhihuPet
                     else {
                         using (var auxiliary = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
                             try {
-                                var spoken = RequestReply(endpoint,api.Model,key,context,cancellation,image:image,thinkingMode:api.ThinkingMode);
+                                var spoken = write(false);
                                 var isolated = offerFeeling
                                     ? AssessCurrentWordsAsync(endpoint,api.Model,key,persona.Prompt,question,auxiliary.Token) : null;
                                 reply = await spoken.ConfigureAwait(false);
@@ -518,13 +551,14 @@ namespace ZhihuPet
                             finally { auxiliary.Cancel(); }
                         }
                     }
-                    if (allowWebChoice) web=WebChatRequest.RequestedByModel(reply,userText);
+                    if (allowWebChoice && (tools==null || (!tools.Used && reply.Trim()=="[[image_search]]")))
+                        web=WebChatRequest.RequestedByModel(reply,userText);
                     if (web != null) {
                         boundWeb = !web.Images && Zhihu.IsConnected;
                         answer = await LookupWebAsync(web,api,cancellation).ConfigureAwait(false);
                         moodReceipt = null;
                     } else {
-                        if (timeline.Contradicts(reply)) {
+                        if ((tools==null || !tools.Used) && timeline.Contradicts(reply)) {
                             cancellation.ThrowIfCancellationRequested();
                             if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
                             context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
@@ -550,7 +584,17 @@ namespace ZhihuPet
                         ChatReplyBubbles.Store(answer, ChatReplyBubbles.Parse(reply, userText));
                         if (discussion != null) answer.Sources = new List<ChatSource> {
                             new ChatSource { Title = Clip(discussion.Title,160), Url = discussion.Url } };
+                        if (tools!=null && tools.Used) {
+                            tools.Attach(answer);
+                            // A statement based on private pages is not an independent assessment of the user's words.
+                            moodReceipt=null;
+                        }
                     }
+                }
+                if (unsupported) {
+                    string[] parts=ChatReplyBubbles.Read(answer);
+                    parts[parts.Length-1]+="\n这份模型接口没有接受工具调用，本轮已使用快速查询模式。";
+                    ChatReplyBubbles.Store(answer,parts);
                 }
                 if (web != null && web.Images && answer.Sources != null) {
                     receivedImage = await AssistantMedia.FetchPictureAsync(answer.Sources,cancellation).ConfigureAwait(false);
@@ -568,7 +612,7 @@ namespace ZhihuPet
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
                     RelationshipPages(owner);
-                    bool ordinary = plainChat && search==null && lookup == null && web == null && mediaReply == null;
+                    bool ordinary = plainChat && search==null && lookup == null && web == null && mediaReply == null && (tools==null || !tools.Used);
                     if (mediaReply != null && mediaReply.ExcludeFromContext) question.ExcludeFromContext=true;
                     if (discussion != null)
                     {
@@ -599,8 +643,6 @@ namespace ZhihuPet
                 ScheduleMemoryLearning();
                 NotifyRelationship(atStart.PersonaId);
                 return answer;
-            }
-            finally { sendGate.Release(); }
         }
 
         partial void ScheduleMemoryLearning();
@@ -822,6 +864,13 @@ namespace ZhihuPet
             }
             if (maxTokens.HasValue) payload.Add("max_tokens", maxTokens.Value);
             DeepSeekThinking.Apply(payload,endpoint,model,thinkingMode,maxTokens);
+            string response=await SendCompletionAsync(endpoint,model,key,payload,image!=null,cancellation).ConfigureAwait(false);
+            return ReadAnswer(response,jsonReply);
+        }
+
+        private static async Task<string> SendCompletionAsync(Uri endpoint,string model,string key,Dictionary<string,object> payload,
+            bool image,CancellationToken cancellation)
+        {
             string json = Serializer().Serialize(payload);
             using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))
             {
@@ -835,13 +884,19 @@ namespace ZhihuPet
                     using (HttpResponseMessage response = await Client.SendAsync(request, cancellation).ConfigureAwait(false))
                     {
                         int status = (int)response.StatusCode;
-                        if (image != null && (status == 400 || status == 415 || status == 422))
+                        if (image && (status == 400 || status == 415 || status == 422))
                             throw new InvalidOperationException(model + " 的接口未接受这张图片（HTTP " + status + "）。请重选图片，或在「设置 → 接口」选择支持图片输入的模型，如 DeepSeek 官方 deepseek-flash。");
-                        if (image != null && status == 413)
+                        if (image && status == 413)
                             throw new InvalidOperationException("接口认为图片太大，请裁剪或缩小后再发。");
+                        if (payload.ContainsKey("tools") && (status==400 || status==422 || status==501)) {
+                            string reason=await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                            if (payload.ContainsKey("response_format") && UnsupportedChatToolsException.Matches(reason) &&
+                                (reason.IndexOf("response_format",StringComparison.OrdinalIgnoreCase)>=0 ||
+                                reason.IndexOf("json_object",StringComparison.OrdinalIgnoreCase)>=0)) throw new IncompatibleToolResponseFormatException();
+                            if (UnsupportedChatToolsException.Matches(reason)) throw new UnsupportedChatToolsException();
+                        }
                         if (!response.IsSuccessStatusCode) throw StatusError(endpoint, status);
-                        string text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                        return ReadAnswer(text,jsonReply);
+                        return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                     }
                 }
                 catch (TaskCanceledException)

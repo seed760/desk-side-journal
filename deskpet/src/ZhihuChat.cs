@@ -137,7 +137,7 @@ namespace ZhihuPet
 
     public sealed partial class CompanionService
     {
-        private async Task<ChatEntry> LookupZhihuAsync(ZhihuChatRequest request, StoredApi api, int revision, CancellationToken token)
+        private async Task<ChatEntry> LookupZhihuAsync(ZhihuChatRequest request, StoredApi api, int revision, CancellationToken token,bool quick=false)
         {
             if (request.Action == ZhihuChatAction.Profile)
             {
@@ -169,7 +169,7 @@ namespace ZhihuPet
                 return ZhihuAnswer("桌宠里已经配置了知乎。我可以搜公开帖子的标题和摘要，也能按你给的权限看本人主页。你可以问「看看我知乎里赞同的帖子」或「我的知乎主页能看哪些栏目」。");
             }
             if (request.Action == ZhihuChatAction.Search)
-                return await SearchSiteAsync(request, api, revision, token).ConfigureAwait(false);
+                return await SearchSiteAsync(request, api, revision, token,quick).ConfigureAwait(false);
             if (!Zhihu.IsConnected)
                 throw new InvalidOperationException("知乎账号还没有连接。先打开「设置 → 知乎」，填入你的知乎 Access Secret，再让我看看。");
             bool favorites = request.Action == ZhihuChatAction.Favorites;
@@ -211,7 +211,7 @@ namespace ZhihuPet
                     (status.IsPartial ? "（当前可读取的部分）" : "") + "。\n" + listed, sample);
             }
             int selected = 0;
-            if (candidates.Count > 1)
+            if (!quick && candidates.Count > 1)
                 selected = await PickZhihuPostAsync(request.Query, candidates, api, token).ConfigureAwait(false);
             CheckZhihuAccount(revision, token);
             var result = candidates[selected];
@@ -244,7 +244,7 @@ namespace ZhihuPet
 
             var candidates = posts.Take(5).ToList();
             if (!request.WantsConclusion) {
-                int selected = candidates.Count == 1 ? 0 : await PickZhihuPostAsync(query,candidates,api,token).ConfigureAwait(false);
+                int selected = skipSummary || candidates.Count == 1 ? 0 : await PickZhihuPostAsync(query,candidates,api,token).ConfigureAwait(false);
                 CheckZhihuAccount(revision,token);
                 var post = candidates[selected];
                 var selectedReply=SiteReply(query,receipt + "找到 " + posts.Count + " 条。\n《" + Clip(post.Title,140) + "》" + Byline(post.Author) +
@@ -253,8 +253,7 @@ namespace ZhihuPet
             }
             var result = SiteReply(query,receipt + "找到 " + posts.Count + " 条。",candidates.Take(3));
             SearchAttempt.Save(result,SearchAttempt.Site,query,"found",posts.Count,null);
-            if (skipSummary) return result;
-            string summary = await SummarizeSearchAsync(api, request.Question, result.Sources, token).ConfigureAwait(false);
+            string summary = skipSummary ? null : await SummarizeSearchAsync(api, request.Question, result.Sources, token).ConfigureAwait(false);
             CheckZhihuAccount(revision,token);
             result.Content += "\n" + (summary ?? String.Join("\n",result.Sources.Select((s,i) =>
                 (i+1) + ". " + s.Title + (String.IsNullOrEmpty(s.Excerpt) ? "（仅有标题）" : "：" + Clip(s.Excerpt,180)))));

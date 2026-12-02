@@ -60,6 +60,8 @@ namespace ZhihuPet
         private static readonly Regex Private = new Regex(@"(?:我|我们|我家|咱家|同事|室友)(?:的)?(?:电话号码|手机|电话|邮箱|住址|地址|姓名|家庭|工作单位|聊天|私信|账号|密码|学校|公司|孩子|女友|男友|个人资料)|[\r\n]");
         private const SearchDestination Both = SearchDestination.Site | SearchDestination.Web;
 
+        internal static bool QuotedOrDeclined(string text) { return Refuses.IsMatch(text); }
+
         private static SearchDestination DestinationsIn(string text)
         {
             var result = SearchDestination.None;
@@ -162,7 +164,8 @@ namespace ZhihuPet
             return request;
         }
 
-        private async Task<ChatEntry> ReplyToSearchConversationAsync(SearchConversationRequest request, StoredApi api, int revision, CancellationToken token)
+        private async Task<ChatEntry> ReplyToSearchConversationAsync(SearchConversationRequest request, StoredApi api, int revision,
+            CancellationToken token, bool skipSummary=false)
         {
             token.ThrowIfCancellationRequested();
             var answer = new ChatEntry { Role="assistant" };
@@ -184,11 +187,24 @@ namespace ZhihuPet
             }
             string query=request.Query;
             string question=String.IsNullOrWhiteSpace(request.Question) ? query : request.Question;
+            answer=await SearchProvidersAsync(query,question,site,web,revision,token).ConfigureAwait(false);
+            if (answer.Sources!=null) {
+                string digest=skipSummary ? null : await SummarizeSearchAsync(api,question,answer.Sources,token).ConfigureAwait(false);
+                if (digest!=null) digest=ClarifyCharacterWork(question,query,digest,answer.Sources);
+                answer.Content+="\n"+(digest ?? String.Join("\n",answer.Sources.Select(s=>"《"+s.Title+"》"+(String.IsNullOrWhiteSpace(s.Excerpt)?"（只有标题）":"："+Clip(s.Excerpt,155)))));
+            }
+            return answer;
+        }
+
+        // Shared by the quick reply and the model's search_public function. Provider requests produce evidence only.
+        private async Task<ChatEntry> SearchProvidersAsync(string query,string question,bool site,bool web,int revision,CancellationToken token)
+        {
+            var answer=new ChatEntry {Role="assistant"};
             answer.ReadingScope=Zhihu.ReadingScope;
             var tasks=new List<Task<ChatEntry>>();
             if (site) tasks.Add(SearchSiteAsync(new ZhihuChatRequest { Action=ZhihuChatAction.Search,Query=query,Question=question,WantsConclusion=true },
-                api,revision,token,true));
-            if (web) tasks.Add(LookupWebAsync(new WebChatRequest { Query=query,Question=question },api,token,true));
+                null,revision,token,true));
+            if (web) tasks.Add(LookupWebAsync(new WebChatRequest { Query=query,Question=question },null,token,true));
             var results=await Task.WhenAll(tasks).ConfigureAwait(false);
             CheckZhihuAccount(revision,token);
             answer.ZhihuSearchQuery=site?query:null;
@@ -201,11 +217,6 @@ namespace ZhihuPet
                 .GroupBy(s=>s.Url).Select(g=>g.First()).Take(3).ToList();
             answer.Sources=sources.Count>0?sources:null;
             answer.Content=String.Join("\n",answer.SearchAttempts.Select(a=>a.Describe()));
-            if (sources.Count!=0) {
-                string digest=await SummarizeSearchAsync(api,question,sources,token).ConfigureAwait(false);
-                if (digest!=null) digest=ClarifyCharacterWork(question,query,digest,sources);
-                answer.Content+="\n"+(digest ?? String.Join("\n",sources.Select(s=>"《"+s.Title+"》"+(String.IsNullOrWhiteSpace(s.Excerpt)?"（只有标题）":"："+Clip(s.Excerpt,155)))));
-            }
             return answer;
         }
 

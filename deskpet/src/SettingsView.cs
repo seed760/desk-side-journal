@@ -270,6 +270,33 @@ namespace ZhihuPet
                 }));
             row.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(row);
             probeStatus.Margin = new Thickness(0, 7, 0, 0); form.Children.Add(probeStatus);
+            var lookupMode = Paper.Choice();
+            lookupMode.Items.Add("让知乎娘自己查（默认）");
+            lookupMode.Items.Add("快速查询 · 明确指令直接取结果");
+            lookupMode.SelectedIndex = DesktopPrefs.QuickChatLookup ? 1 : 0;
+            Paper.Labelled(form, "聊天里的搜索与知乎主页", lookupMode);
+            System.Windows.Automation.AutomationProperties.SetName(lookupMode, "聊天里的搜索与知乎主页");
+            var lookupNote = Paper.Text("", 12, Paper.Soft);
+            Action describeLookup = delegate {
+                lookupNote.Text = DesktopPrefs.QuickChatLookup
+                    ? "可以说「在知乎搜柯南」或「查看我的收藏」。复杂说法可能转入普通聊天。"
+                    : "模型可根据整段对话选择工具，读到实际结果后再答。一次查询可能往返模型多次。";
+            };
+            lookupMode.SelectionChanged += delegate {
+                bool prior = DesktopPrefs.QuickChatLookup;
+                bool quick = lookupMode.SelectedIndex == 1;
+                if (prior == quick) return;
+                DesktopPrefs.QuickChatLookup = quick;
+                try { DesktopPrefs.Save(service.DataDirectory); describeLookup(); }
+                catch (Exception error) {
+                    if (!(error is IOException || error is UnauthorizedAccessException)) throw;
+                    DesktopPrefs.QuickChatLookup = prior;
+                    lookupMode.SelectedIndex = prior ? 1 : 0;
+                    lookupNote.Text = "查询方式保存失败，请再试一次。";
+                }
+            };
+            describeLookup();
+            form.Children.Add(lookupNote);
             var location = Paper.Text("接口与聊天记录保存目录：" + service.ChatDataDirectory, 11, Paper.Soft);
             location.Margin = new Thickness(0, 9, 0, 0); form.Children.Add(location);
             var devices = new StackPanel();

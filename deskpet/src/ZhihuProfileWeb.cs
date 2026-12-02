@@ -237,7 +237,7 @@ namespace ZhihuPet
             const hasCards=boxes.length>0;
             if(kind==='votes'){
                 if(!voteTab)boxes=boxes.filter(box=>typeFor((box.querySelector('.ActivityItem-meta,.ActivityItem-action,.List-itemMeta,.ActivityItem-metaTitle')||{}).innerText||'')==='votes');
-                const start=boxes.length ? sample % boxes.length : 0; boxes=boxes.slice(start).concat(boxes.slice(0,start)).slice(0,2);
+                if(sample>=0){const start=boxes.length ? sample % boxes.length : 0; boxes=boxes.slice(start).concat(boxes.slice(0,start)).slice(0,2);}
             }
             for(const box of boxes){
                 let tag=(box.querySelector('.ActivityItem-meta,.ActivityItem-action,.List-itemMeta,.ActivityItem-metaTitle')||{}).innerText||'';

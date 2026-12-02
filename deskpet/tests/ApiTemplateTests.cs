@@ -63,6 +63,12 @@ internal static class ApiTemplateTests
             Check(Controls<TextBox>(root).Any(t => t.Text == CompanionService.DeepSeekBaseUrl) &&
                 VisibleMessage(root, "DeepSeek", "API Key", "api.deepseek.com") &&
                 VisibleMessage(root, service.ChatDataDirectory), "first open is the active DeepSeek profile and shows the real data path");
+            var lookupMode = Controls<ComboBox>(root).Single(c => AutomationProperties.GetName(c) == "聊天里的搜索与知乎主页");
+            Check(lookupMode.SelectedIndex == 0 && !DesktopPreferences.Load(dir).QuickChatLookup, "Default to model-selected tools");
+            lookupMode.SelectedIndex = 1;
+            Check(DesktopPreferences.Load(dir).QuickChatLookup && VisibleMessage(root, "在知乎搜柯南"), "Changing the lookup mode persists immediately");
+            lookupMode.SelectedIndex = 0;
+            Check(!DesktopPreferences.Load(dir).QuickChatLookup && VisibleMessage(root, "选择工具"), "Can return to autonomous lookup");
             Press(root, "试聊一句");
             Check(VisibleMessage(root, "请填写", "API Key") && service.History.Count == 0 && !service.ActiveProfile.HasKey,
                 "probe does not reuse a saved key from Zhihu");

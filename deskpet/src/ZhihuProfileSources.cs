@@ -187,44 +187,17 @@ namespace ZhihuPet
                 await state.Request.WaitAsync(cancel).ConfigureAwait(false);
                 try
                 {
-                    string cursor, owner;
+                    string cursor;
                     lock (gate)
                     {
                         cancel.ThrowIfCancellationRequested();
                         // A website read must recheck the logged-in browser identity, including on a cache hit.
                         if (!source.Web && state.FreshUntil > DateTime.UtcNow) return state.Rows.ToList();
                         cursor = (state.Polls % 4 == 3) ? null : state.Next;
-                        owner = current.WebOwner;
                     }
-                    List<ZhihuPost> items;
-                    string next;
-                    if (source.Web)
-                    {
-                        string allowed = String.Join(",", ProfileSources.Where(s => ProfileAccess(s.Key)).Select(s => s.Key));
-                        var result = await ProfileWebRead(BrowserDataDirectory,key,cursor,allowed,owner,state.Sample,cancel).ConfigureAwait(false);
-                        cancel.ThrowIfCancellationRequested();
-                        lock (gate)
-                        {
-                            cancel.ThrowIfCancellationRequested();
-                            if (!ZhihuProfileWeb.IsPerson(result.Owner)) throw new InvalidOperationException("请先在内置知乎页面登录本人账号。");
-                            if (owner != null && owner != result.Owner || current.WebOwner != null && current.WebOwner != result.Owner)
-                                throw new InvalidOperationException("内置网页的登录账号已变化。请切回原账号，或关闭全部网页栏目后为当前账号重新授权。");
-                            if (current.WebOwner == null) {
-                                current.WebOwner = result.Owner;
-                                try { Save(current); } catch { current.WebOwner = null; throw; }
-                            }
-                        }
-                        items = result.Items;
-                        if (key == "activities")
-                            items = items.Where(p => p != null && ProfileSources.Any(s => s.Key == p.ActivitySource &&
-                                s.Key != "activities" && s.Key != "votes") && ProfileAccess(p.ActivitySource)).ToList();
-                        next = result.Next;
-                    }
-                    else
-                    {
-                        var page = await client.ProfilePageAsync(secret,key,cursor,cancel).ConfigureAwait(false);
-                        items = page.Items; next = page.NextOffset;
-                    }
+                    var page = await FetchProfilePage(current,secret,source,cursor,state.Sample,cancel).ConfigureAwait(false);
+                    var items = page.Items;
+                    var next = page.NextOffset;
                     lock (gate)
                     {
                         cancel.ThrowIfCancellationRequested();
@@ -259,6 +232,35 @@ namespace ZhihuPet
                 }
                 finally { state.Request.Release(); }
             },token,expectedRevision,false).ConfigureAwait(false);
+        }
+
+        private async Task<ZhihuPostPage> FetchProfilePage(Account current, string secret, ZhihuProfileSource source,
+            string cursor, int sample, CancellationToken cancel)
+        {
+            RequireProfileAccess(source.Key);
+            if (!source.Web) return await client.ProfilePageAsync(secret,source.Key,cursor,cancel).ConfigureAwait(false);
+            string owner, allowed;
+            lock (gate) {
+                cancel.ThrowIfCancellationRequested();
+                owner = current.WebOwner;
+                allowed = String.Join(",", ProfileSources.Where(s => ProfileAccess(s.Key)).Select(s => s.Key));
+            }
+            var result = await ProfileWebRead(BrowserDataDirectory,source.Key,cursor,allowed,owner,sample,cancel).ConfigureAwait(false);
+            lock (gate) {
+                cancel.ThrowIfCancellationRequested();
+                if (result == null || !ZhihuProfileWeb.IsPerson(result.Owner)) throw new InvalidOperationException("请先在内置知乎页面登录本人账号。");
+                if ((owner != null && owner != result.Owner) || (current.WebOwner != null && current.WebOwner != result.Owner))
+                    throw new InvalidOperationException("内置网页的登录账号已变化。请切回原账号，或关闭全部网页栏目后为当前账号重新授权。");
+                if (current.WebOwner == null) {
+                    current.WebOwner = result.Owner;
+                    try { Save(current); } catch { current.WebOwner = null; throw; }
+                }
+            }
+            var items = result.Items ?? new List<ZhihuPost>();
+            if (source.Key == "activities")
+                items = items.Where(p => p != null && ProfileSources.Any(s => s.Key == p.ActivitySource &&
+                    s.Key != "activities" && s.Key != "votes") && ProfileAccess(p.ActivitySource)).ToList();
+            return new ZhihuPostPage { Items = items, NextOffset = result.Next, IsEnd = result.Next == null };
         }
     }
 }

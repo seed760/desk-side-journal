@@ -137,6 +137,9 @@ namespace ZhihuPet
             Check(approvals.Items.Select(p=>p.Title).SequenceEqual(new[]{"赞同样本","第二条赞同"}) && approvals.Next.EndsWith("page=2"),"Approved entries and real pagination in WebView2");
             var nextSample=await ZhihuProfileWeb.ReadOnDesktop(dir,"votes",null,"votes",Owner,2,none,attach);
             Check(nextSample.Items.First().Title=="第三条赞同" && nextSample.Items.Count==2,"Rotation is applied before excerpts leave the website renderer");
+            var chatPage=await ZhihuProfileWeb.ReadOnDesktop(dir,"votes",null,"votes",Owner,-1,none,attach);
+            Check(chatPage.Items.Select(p=>p.Title).SequenceEqual(new[]{"赞同样本","第二条赞同","第三条赞同"}),
+                "An explicit chat lookup keeps website order for pagination and excludes unrelated or disabled activity");
             var activity=await ZhihuProfileWeb.ReadOnDesktop(dir,"activities",approvals.Next,"activities,pin,votes",Owner,0,none,attach);
             Check(activity.Items.Single().Title=="自己的想法" && activity.Items.Single().ActivitySource=="pin" && paths.Contains("/people/fixture/activities?page=2"),"Mixed activities exclude votes and disabled categories even on the next page");
             var highlight=await ZhihuProfileWeb.ReadOnDesktop(dir,"highlights",null,"highlights",Owner,0,none,attach);

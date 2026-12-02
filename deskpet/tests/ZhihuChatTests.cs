@@ -147,7 +147,7 @@ namespace ZhihuPet
         }
 
         // This fixture is intentionally limited to a single local Chat Completions request.
-        static Task<string> Answer(TcpListener server, string choice, Action beforeReply = null)
+        static Task<string> Answer(TcpListener server, string choice, Action beforeReply = null, object message = null)
         {
             return Task.Run(delegate {
                 using (var peer = server.AcceptTcpClient())
@@ -176,7 +176,7 @@ namespace ZhihuPet
                     }
                     if (beforeReply != null) beforeReply();
                     byte[] body = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new {
-                        choices = new[] { new { message = new { content = choice } } }
+                        choices = new[] { new { message = message ?? new { content = choice } } }
                     }));
                     byte[] start = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
                         body.Length + "\r\n\r\n");
@@ -185,6 +185,16 @@ namespace ZhihuPet
                     return Encoding.UTF8.GetString(data);
                 }
             });
+        }
+
+        static async Task<string[]> NativeSearch(TcpListener server, string query, string answer, Action afterEvidence = null)
+        {
+            string arguments = new JavaScriptSerializer().Serialize(new { query = query, source = "zhihu" });
+            string first = await Answer(server, null, null, new {
+                content = (string)null, tool_calls = new[] { new { id="read1",type="function",function=new { name="search_public",arguments=arguments } } }
+            }).ConfigureAwait(false);
+            string second = await Answer(server,answer,afterEvidence).ConfigureAwait(false);
+            return new[]{first,second};
         }
 
         static IEnumerable<Button> Buttons(DependencyObject root)
@@ -572,6 +582,9 @@ namespace ZhihuPet
                 Check(pet.History.Last().Sources.Single().Url.EndsWith("/1"), "Ranked list fallback without model account");
                 server.Start();
                 pet.SaveProfile(null, "local choice", "http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port, "local", "", true);
+                var preference=DesktopPreferences.Load(data);
+                preference.QuickChatLookup=true; preference.Save(data);
+                pet.StopMemoryLearning();
                 pet.ClearHistory();
                 int previousSearches = searches;
                 pet.SendAsync("看看我的知乎收藏", none).GetAwaiter().GetResult();
@@ -609,48 +622,41 @@ namespace ZhihuPet
                 Check(searches == previousSearches && pet.History.Last().Sources == null, "Follow-up on another topic stays in ordinary chat");
                 string pending = pet.SendAsync("看你能不能调用知乎的搜索 能不能从知乎的搜索里读出结论 如实回答就好 PRIVATE-PRIOR-TURN",none).GetAwaiter().GetResult();
                 Check(pending.Contains("关键词") && !server.Pending(),"A topic-free probe awaits a keyword without contacting the model");
-                reply = Answer(server,"{\"answer\":\"三条摘录都提到了阅读。\",\"source\":2,\"quote\":\"搜索摘要\"}");
                 string continued = pet.SendAsync("继续搜久留美 看看有无返回值 能否调起搜索",none).GetAwaiter().GetResult();
-                string continuedWire = reply.GetAwaiter().GetResult();
-                Check(searchQuery=="久留美" && continued.Contains("依据《阅读方法 2》") && continued.Contains("三条摘录") &&
-                    continuedWire.Contains("久留美") && continuedWire.Contains("搜索摘要") && !continuedWire.Contains("PRIVATE-PRIOR-TURN") &&
-                    !continuedWire.Contains("我们聊聊散步吧") && !continuedWire.Contains("看你能不能") && !server.Pending(),
-                    "The real follow-up uses the new keyword and returned records for its conclusion without sending the earlier probe or conversation");
-                reply = Answer(server,"{\"answer\":\"这些来源里有一段阅读相关的摘录。\",\"source\":1,\"quote\":\"搜索摘要\"}");
+                Check(searchQuery=="久留美" && continued.Contains("搜索摘要") && pet.History.Last().Sources.Count==3 && !server.Pending(),
+                    "Quick lookup uses real snippets and links without sending history or a model request");
+                preference.QuickChatLookup=false; preference.Save(data);
+                // The two-response server below is dedicated to the tool call and its evidence.
+                pet.SetEmotionalContinuity(pet.ActivePersona.Id,false);
+                var model = NativeSearch(server,"阅读","我翻了下，其中一篇叫《阅读方法 2》，附上链接。");
                 string conclusion = pet.SendAsync("去知乎搜阅读 然后总结一下",none).GetAwaiter().GetResult();
-                string digestWire=reply.GetAwaiter().GetResult();
-                Check(searchQuery=="阅读" && digestWire.Contains("搜索摘要") && !digestWire.Contains("PRIVATE-PERSONA") &&
-                    conclusion.Contains("有一段阅读相关的摘录") && conclusion.Contains("依据") && pet.History.Last().Sources.Count==3,
-                    "A requested conclusion uses actual snippets in one model request and links back to its evidence");
+                var requests=model.GetAwaiter().GetResult();
+                Check(searchQuery=="阅读" && requests[0].Contains("search_public"),"Native retrieval made the requested search; last query: "+searchQuery);
+                Check(requests[1].Contains("tool_call_id"),"Missing tool_call_id on the model's second request");
+                Check(requests[1].Contains("搜索摘要"),"Missing real search excerpt from the model's second request: "+conclusion);
+                Check(!requests[1].Contains(TestKey),"A Zhihu credential appeared in the model request");
+                Check(conclusion.Contains("阅读方法 2") && pet.History.Last().Sources.Count==3 && pet.History.Last().SearchAttempts.Single().ResultCount==4,
+                    "Model answer, three displayed links, and total result count are retained: "+conclusion);
                 int beforeLinks = searches;
                 var savedUrls=pet.History.Last().Sources.Select(s=>s.Url).ToArray();
                 pet.SendAsync("给我链接",none).GetAwaiter().GetResult();
                 Check(beforeLinks==searches && pet.History.Last().Sources.Select(s=>s.Url).SequenceEqual(savedUrls),
                     "Requesting the links shares the last actual sources without inventing links or performing another search");
-                reply = Answer(server, "2");
-                string result = pet.SendAsync("搜知乎 阅读", none).GetAwaiter().GetResult();
-                string request = reply.GetAwaiter().GetResult();
-                Check(!request.Contains(TestKey) && !request.Contains("PRIVATE-PERSONA") && !request.Contains("/answer/") &&
-                    request.Contains("搜索摘要") && result.Contains("阅读方法 2") && result.Contains("搜索作者") &&
-                    pet.History.Last().Sources.Single().Url.EndsWith("/2"), "Model uses excerpts to pick a verified source; credentials and history remain local");
                 Links(pet, app);
-                reply = Answer(server, "https://example.test/invented");
-                result = pet.SendAsync("搜知乎 阅读", none).GetAwaiter().GetResult(); reply.GetAwaiter().GetResult();
-                Check(!result.Contains("invented") && pet.History.Last().Sources.Single().Url.EndsWith("/1"), "Malformed model choice cannot change source URL");
                 int savedCount = pet.History.Count;
                 using (var stop = new CancellationTokenSource())
                 {
-                    reply = Answer(server, "2", stop.Cancel);
+                    model = NativeSearch(server,"阅读","这里有三篇可点开的文章。",stop.Cancel);
                     try { pet.SendAsync("搜知乎 阅读", stop.Token).GetAwaiter().GetResult(); throw new Exception("Cancelled selection was saved"); }
                     catch (OperationCanceledException) { }
-                    reply.GetAwaiter().GetResult();
-                    Check(pet.History.Count == savedCount, "Cancellation propagates during candidate selection");
+                    model.GetAwaiter().GetResult();
+                    Check(pet.History.Count == savedCount, "Cancellation after the tool result discards the unfinished answer");
                 }
-                reply = Answer(server, "2", account.Disconnect);
+                model = NativeSearch(server,"阅读","这里有三篇可点开的文章。",account.Disconnect);
                 try { pet.SendAsync("搜知乎 阅读", none).GetAwaiter().GetResult(); throw new Exception("Stale post was saved"); }
                 catch (OperationCanceledException) { }
-                reply.GetAwaiter().GetResult();
-                Check(pet.History.Count == savedCount, "Account switch during ranking discards stale result");
+                model.GetAwaiter().GetResult();
+                Check(pet.History.Count == savedCount, "An account switch after the search discards the stale result");
                 Replies(Path.Combine(data,"reply-flow"),server);
                 Together(Path.Combine(data,"together"),server,app);
                 ClarifyProfile(Path.Combine(data,"profile-clarify"));

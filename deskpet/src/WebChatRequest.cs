@@ -101,10 +101,16 @@ namespace ZhihuPet
 
         private static readonly Regex Visual = new Regex(@"^(.{2,50}?)(?:长什么样(?:子)?|看起来是什么样(?:子)?)[？?。]?$");
 
+        internal static string ImageLookupInstruction(string user)
+        {
+            return Visual.IsMatch(PublicQuestion(user) ?? "") ?
+                "\n对方在问公开事物的外观，需要示图时可单独返回 [[image_search]]，桌宠会从公开图库附上一张照片和出处。" : "";
+        }
+
         internal static string LookupInstruction(string user)
         {
             string instruction = "\n用户在问一个可以公开核实的事实。如果没有足够把握，可以在聊天正文里仅返回 [[web_search]]，桌宠会用这条公开问题查证再回答。";
-            return Visual.IsMatch(PublicQuestion(user) ?? "") ? instruction+"也可以仅返回 [[image_search]]，桌宠会从公开图库附上一张照片和出处。" : instruction;
+            return instruction+ImageLookupInstruction(user);
         }
         internal static WebChatRequest RequestedByModel(string reply, string user)
         {

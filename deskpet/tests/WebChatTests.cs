@@ -148,6 +148,7 @@ internal static class WebChatTests
         try {
             var pet=new CompanionService(persona,directory);
             pet.SaveProfile(null,"local","http://127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port,"local","",true);
+            new DesktopPreferences {QuickChatLookup=true}.Save(directory); // legacy quick-mode lookup marker
             string path=Path.Combine(directory,"companion.json");
             var state=CompanionService.ReadState(path);
             state.Character(state.PersonaId).PauseEmotionalContinuity=true;

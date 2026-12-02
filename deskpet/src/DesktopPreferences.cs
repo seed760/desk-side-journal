@@ -19,6 +19,7 @@ namespace ZhihuPet
         public string LastJournalPage { get; set; }
         public bool MuteInterfaceSounds { get; set; }
         public bool MuteChatExpressions { get; set; }
+        public bool QuickChatLookup { get; set; }
         private int interfaceVolume = 100;
         public int InterfaceVolume
         {
