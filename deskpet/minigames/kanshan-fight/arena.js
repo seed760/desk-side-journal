@@ -1,7 +1,7 @@
 (function () {
     "use strict";
 
-    const { WIDTH, EDGE, STANDING_HEIGHT, CROUCH_HEIGHT, HIGH_LANE, LOW_LANE } =
+    const { WIDTH, EDGE, STANDING_HEIGHT, CROUCH_HEIGHT, GUARD_HEIGHT, HIGH_LANE, LOW_LANE, STAGGER_TIME } =
         typeof module !== "undefined" && module.exports ? require("./engine.js") : window.KanshanFight;
     const CLOSE_VIEW = 960;
     const FIGHTER_SCALE = .51;
@@ -23,8 +23,8 @@
         const gap = right - left;
         const headroom = Math.max(...actors.map(actor => {
             const who = actor.fighter;
-            const size = who.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT;
-            const label = who.id === "cpu" && who.pose === "windup" ? 44 : 12;
+            const size = who.guarding ? GUARD_HEIGHT : who.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT;
+            const label = who.pose === "stagger" || (who.id === "cpu" && who.pose === "windup") ? 44 : 12;
             return actor.lift + size + label;
         }));
         // Raise the view before pulling back on a high jump. Leave enough platform
@@ -90,8 +90,7 @@
         const pulse = Math.sin(time * 24 + wave.id);
         ctx.save();
         ctx.translate(wave.x, floor - laneHeight(wave.lane));
-        // Keep the complete upper outline above both naturally crouching sprites.
-        ctx.scale(wave.facing, low ? .70 : .32);
+        ctx.scale(wave.facing, low ? .70 : 1);
         ctx.lineJoin = "round";
         ctx.fillStyle = color.edge;
         ctx.strokeStyle = color.ink;
@@ -130,6 +129,22 @@
 
     function drawRead(ctx, state, floor) {
         const who = state.fighter;
+        if (who.pose === "stagger") {
+            ctx.save();
+            ctx.translate(state.x, floor - state.lift - STANDING_HEIGHT - 21);
+            ctx.fillStyle = "#75402d"; ctx.strokeStyle = "#ffdf8d"; ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(-31, -10); ctx.lineTo(33, -10); ctx.lineTo(29, 10);
+            ctx.lineTo(-3, 10); ctx.lineTo(-7, 14); ctx.lineTo(-9, 10); ctx.lineTo(-34, 10);
+            ctx.closePath(); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = "#fff0bb";
+            ctx.font = 'bold 14px "Microsoft YaHei UI", sans-serif';
+            ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            ctx.fillText("失衡", 0, -.5);
+            ctx.fillRect(-26, 6.6, 52 * limit(who.stagger / STAGGER_TIME, 0, 1), 1.8);
+            ctx.restore();
+            return;
+        }
         if (who.pose !== "windup" || !who.attack || who.id !== "cpu") return;
         const low = who.attack.lane === "low";
         const ratio = limit(who.attack.elapsed / who.attack.windup, 0, 1);
@@ -198,22 +213,27 @@
         drawFighter(actor, floor, ready, koAge) {
             const ctx = this.ctx, who = actor.fighter, attack = who.attack;
             const clock = this.reduceMotion ? 0 : this.poseTime + (who.id === "cpu" ? .43 : 0);
-            let pose = who.y > 0 ? "jump" : who.crouching ? "crouch" : who.pose === "walk" ? actor.stride : "idle";
+            let pose = who.y > 0 ? "jump" : who.guarding ? "crouch" : who.pose === "walk" ? actor.stride : "idle";
             let offset = 0, angle = 0;
             if (who.pose === "windup" || who.pose === "attack") {
                 const windup = Math.min(1, attack.elapsed / attack.windup);
                 const recovery = Math.max(0, (attack.elapsed - attack.windup) / (attack.duration - attack.windup));
                 if (!attack.fired) {
                     offset = -7 * windup;
-                    angle = -.025 * windup;
-                    if (attack.lane === "high" && windup > .55) pose = attack.kind;
+                    angle = -.045 * windup;
+                    // Drop both gloves as soon as a low attack is committed.
+                    if (attack.lane === "low") pose = "low";
                 } else {
                     pose = attack.lane === "low" ? "low" : attack.kind;
                     offset = (attack.kind === "punch" ? 18 : 9) * (1 - recovery);
-                    angle = .018 * (1 - recovery);
+                    angle = .035 * (1 - recovery);
                 }
                 // Air attacks keep the lifted knees throughout their arc.
                 if (who.y > 0) pose = "jump";
+            } else if (who.pose === "stagger") {
+                const wobble = this.reduceMotion ? 0 : Math.sin(who.stagger * 14);
+                angle = -.16 + .047 * wobble;
+                offset = -9 + 2.5 * wobble;
             } else if (who.pose === "hurt") {
                 offset = -4 - 7 * who.hurt / .16;
                 angle = -.13 * who.hurt / .16;
@@ -244,12 +264,18 @@
 
         addEffects(events, actors) {
             for (const event of events) {
+                if (event.type === "block") {
+                    // Face the arriving blow, even if the attacker has crossed
+                    // over since a projectile was launched.
+                    const guard = actors.find(a => a.fighter.id === event.target);
+                    this.effects.push({ ...event, x: guard.x - event.facing * 32, lift: guard.lift,
+                        age: 0, life: event.count === 2 ? .28 : .22 });
+                    continue;
+                }
                 if (event.type !== "hit" && event.type !== "swing" && event.type !== "wave") continue;
                 const hit = event.type === "hit";
                 const actor = actors.find(a => a.fighter.id === (hit ? event.target : event.owner));
-                // On the 384px sprites the raised palm sits ~173px ahead of the
-                // hips. Low attacks extend less far from their crouched posture.
-                const reach = event.lane === "high" ? (event.type === "swing" ? 94 : 88) : (event.type === "swing" ? 82 : 55);
+                const reach = event.type === "swing" ? 82 : 55;
                 const x = hit ? actor.x - event.facing * 25 : actor.x + event.facing * reach;
                 const attacker = hit ? actors.find(a => a.fighter.id === event.owner) : actor;
                 const lift = event.type === "swing" || (hit && event.kind === "punch") ? attacker.lift : 0;
@@ -265,7 +291,29 @@
             ctx.translate(fx.x, floor - laneHeight(fx.lane) - fx.lift);
             ctx.scale(fx.facing, 1);
             ctx.globalAlpha = fade;
-            if (fx.type === "hit") {
+            if (fx.type === "block") {
+                // A cool crescent catches the first high blow on the gloves.
+                // The second splits the crescent into two amber fragments.
+                const broken = fx.count === 2;
+                ctx.lineCap = "round";
+                ctx.strokeStyle = broken ? "#71432d" : "#206376";
+                for (let pass = 0; pass < 2; pass++) {
+                    if (pass) ctx.strokeStyle = broken ? "#ffdc78" : "#ddfbff";
+                    ctx.lineWidth = pass ? 3 : 6;
+                    ctx.beginPath();
+                    if (broken) {
+                        ctx.moveTo(-4 - 7*t, -24 - 6*t); ctx.lineTo(4 - 7*t, -10 - 6*t);
+                        ctx.lineTo(-2 - 7*t, -4 - 6*t);
+                        ctx.moveTo(9 + 8*t, 2 + 6*t); ctx.lineTo(2 + 8*t, 9 + 6*t);
+                        ctx.lineTo(6 + 8*t, 24 + 6*t);
+                    } else {
+                        ctx.moveTo(7, -23); ctx.quadraticCurveTo(-13 - 4*t, -2, 7, 21);
+                        ctx.moveTo(-11 - 4*t, -6); ctx.lineTo(-18 - 5*t, -11);
+                        ctx.moveTo(-12 - 4*t, 3); ctx.lineTo(-21 - 5*t, 4);
+                    }
+                    ctx.stroke();
+                }
+            } else if (fx.type === "hit") {
                 const size = 14 + 23 * t;
                 ctx.fillStyle = color.mid;
                 ctx.strokeStyle = color.ink;
@@ -284,10 +332,8 @@
                 ctx.strokeStyle = wave ? color.light : "#fff4c8";
                 ctx.lineWidth = 2 + fade * 2;
                 ctx.beginPath();
-                const high = fx.lane === "high";
-                const ry = high ? 6 + t : (wave ? 15 : 21) + t * 4;
-                ctx.ellipse(-6 + t * 8, 0, (wave ? 7 : 12) + t * 5, ry,
-                    high || wave ? 0 : -.3, -1.4, 1.42);
+                ctx.ellipse(-6 + t * 8, 0, (wave ? 7 : 12) + t * 5, (wave ? 15 : 21) + t * 4,
+                    wave ? 0 : -.3, -1.4, 1.42);
                 ctx.stroke();
             }
             ctx.restore();

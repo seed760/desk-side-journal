@@ -29,6 +29,7 @@
         const charges = root.querySelector(".charges");
         hud[id] = {
             hp: root.querySelector(".health b"), label: root.querySelector(".ammo-label"), life, charges,
+            guardWarning: root.querySelector(".guard-warning"),
             hearts: segments(life, 10), slots: segments(charges, 6)
         };
     }
@@ -83,6 +84,7 @@
             if (charging) parts.charges.style.setProperty("--charge", ((1 - fighter.recharge / 6) * 100) + "%");
             const label = charging ? "回气 " + fighter.recharge.toFixed(1) + "s" : "气波 " + fighter.ammo + "/6";
             if (parts.label.textContent !== label) parts.label.textContent = label;
+            parts.guardWarning.hidden = game.phase !== "fighting" || !fighter.guarding || fighter.guardHits !== 1;
         }
     }
 
@@ -164,6 +166,11 @@
             if (e.type === "swing") tone(184, 72, .085, "triangle");
             if (e.type === "wave") tone(520, 150, .13, "sine");
             if (e.type === "hit") tone(124, 43, .10, "triangle");
+            if (e.type === "block") tone(720, 480, .09, "sine");
+            if (e.type === "stagger") {
+                tone(280, 85, .28, "triangle");
+                $("announce").textContent = (e.target === "player" ? "刘看山" : "赤衣师兄") + "失衡 1.5 秒";
+            }
             if (e.type === "roundEnd") {
                 wallet.record(e.round, e.outcome);
                 wallet.refresh(); updateWallet();

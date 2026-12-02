@@ -92,7 +92,7 @@ test("render both sprites, backdrop, shadows, high wave, sparks and tell in a si
         renderer.frames = { player: { crouch: sprite }, cpu: { idle: sprite } };
         const game = new Game();
         game.startRound();
-        Object.assign(game.player, { pose: "crouch", crouching: true, x: EDGE });
+        Object.assign(game.player, { pose: "guard", crouching: true, guarding: true, x: EDGE });
         Object.assign(game.cpu, { pose: "windup", x: WIDTH - EDGE,
             attack: { kind: "punch", lane: "high", elapsed: .02, windup: .2 } });
         game.waves = [{ owner: "cpu", id: 4, x: 901, facing: -1, lane: "high" }];
@@ -104,9 +104,89 @@ test("render both sprites, backdrop, shadows, high wave, sparks and tell in a si
         assert.ok(operations.some(op => op[0] === "ellipse" && op[1] === EDGE));
         assert.ok(operations.some(op => op[0] === "translate" && op[1] === 901 && op[2] === -HIGH_LANE));
         assert.ok(operations.some(op => op[0] === "translate" && op[1] === WIDTH - EDGE && op[2] < -STANDING_HEIGHT));
-        assert.ok(operations.some(op => op[0] === "translate" && op[1] === WIDTH - EDGE - 94 && op[2] === -HIGH_LANE));
+        assert.ok(operations.some(op => op[0] === "translate" && op[1] === WIDTH - EDGE - 82 && op[2] === -HIGH_LANE));
         const scales = operations.filter(op => op[0] === "scale" && op[1] === .51);
         assert.deepEqual(scales, [["scale", .51, .51], ["scale", .51, .51]]);
-        assert.ok(HIGH_LANE - 9 > CROUCH_HEIGHT && HIGH_LANE < STANDING_HEIGHT && LOW_LANE < CROUCH_HEIGHT);
+        assert.equal(HIGH_LANE, 113);
+        assert.ok(LOW_LANE < HIGH_LANE && HIGH_LANE < CROUCH_HEIGHT && HIGH_LANE < STANDING_HEIGHT);
+    } finally { delete global.window; }
+});
+
+test("each fighter releases the guard at low startup, throughout release and until guarding resumes", () => {
+    const operations = [];
+    const ctx = new Proxy({}, { get(obj, name) {
+        return (...args) => operations.push([name, ...args]);
+    } });
+    const arena = Object.create(FightArena.prototype);
+    Object.assign(arena, { ctx, reduceMotion: true, frames: {} });
+    const game = new Game();
+    game.startRound();
+    for (const who of [game.player, game.cpu]) {
+        arena.frames[who.id] = { idle: "idle", crouch: "guard", low: "low", wave: "wave", punch: "punch" };
+        const pose = () => {
+            operations.length = 0;
+            arena.drawFighter({ fighter: who, x: who.x, lift: 0 }, 0, false, 0);
+            return operations.find(op => op[0] === "drawImage")[1];
+        };
+        for (const kind of ["punch", "wave"]) {
+            Object.assign(who, { pose: "guard", guarding: true, crouching: true, attack: null });
+            assert.equal(pose(), "guard");
+            Object.assign(who, { pose: "windup", guarding: false, attack: { kind, lane: "low",
+                windup: .12, duration: .43, elapsed: .001, fired: false } });
+            assert.equal(pose(), "low");
+            who.pose = "attack";
+            Object.assign(who.attack, { fired: true, elapsed: .42 });
+            assert.equal(pose(), "low");
+            Object.assign(who, { pose: "guard", guarding: true, attack: null });
+            assert.equal(pose(), "guard");
+            Object.assign(who, { pose: "windup", guarding: false, crouching: false,
+                attack: { kind, lane: "high", windup: .12, elapsed: .119, duration: .43, fired: false } });
+            assert.equal(pose(), "idle");
+            who.pose = "attack"; who.attack.fired = true;
+            assert.equal(pose(), kind);
+        }
+    }
+});
+
+test("block marks stay on the incoming side of the gloves and stagger remains readable for its entire timer", () => {
+    const ops = [];
+    const ctx = new Proxy({}, { get(object, name) {
+        if (name in object) return object[name];
+        return (...args) => ops.push([name, ...args]);
+    } });
+    global.window = { devicePixelRatio: 1, matchMedia: () => ({ matches: true }) };
+    try {
+        const renderer = new FightArena({ clientWidth: 960, clientHeight: 370, getContext: () => ctx });
+        renderer.frames = { player: { idle: "left", crouch: "guard" }, cpu: { idle: "right", crouch: "guard" } };
+        const game = new Game(); game.startRound();
+        for (const [target, other] of [[game.player, game.cpu], [game.cpu, game.player]]) {
+            Object.assign(target, { pose: "guard", guarding: true, crouching: true });
+            // Test an old wave from the opposite direction of the current challenger.
+            const blow = { type: "block", target: target.id, owner: other.id, facing: target.facing,
+                lane: "high", kind: "wave", count: 1 };
+            renderer.draw(game, dt, [blow]);
+            const block = renderer.effects[renderer.effects.length - 1];
+            assert.equal(block.x, target.x - target.facing * 32);
+            assert.ok(renderer.effects.every(fx => fx.type !== "hit"));
+            const geometry = (effect) => {
+                ops.length = 0; renderer.drawEffect(effect, 0);
+                return ops.filter(op => op[0] === "quadraticCurveTo");
+            };
+            assert.equal(geometry(block).length, 2);
+            assert.equal(geometry({ ...block, count: 2 }).length, 0);
+            Object.assign(target, { pose: "stagger", guarding: false, crouching: false });
+            for (const remaining of [1.5, .75, .008]) {
+                target.stagger = remaining; ops.length = 0;
+                renderer.draw(game, dt, []);
+                assert.ok(ops.some(op => op[0] === "fillText" && op[1] === "失衡"));
+                const timerBar = ops.find(op => op[0] === "fillRect" && op[1] === -26);
+                near(timerBar[3], 52 * remaining / 1.5);
+                assert.ok(ops.some(op => op[0] === "rotate" && op[1] < -.14));
+            }
+            target.pose = "hurt"; target.stagger = 0; target.hurt = .16;
+            ops.length = 0; renderer.draw(game, dt, []);
+            assert.ok(!ops.some(op => op[0] === "fillText" && op[1] === "失衡"));
+            Object.assign(target, { pose: "idle", hurt: 0 });
+        }
     } finally { delete global.window; }
 });

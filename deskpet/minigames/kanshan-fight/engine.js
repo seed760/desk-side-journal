@@ -12,27 +12,29 @@
     const WAVE_RADIUS = 27;
     const STANDING_HEIGHT = 158;
     const CROUCH_HEIGHT = 134;
-    const HIGH_LANE = 145;
+    const GUARD_HEIGHT = 148;
+    const HIGH_LANE = 113;
     const LOW_LANE = 27;
     const HIGH_RADIUS = 9;
     const JUMP_SPEED = 870;
     const GRAVITY = 1740;
     const AIR_SPEED = 368;
     const WALK_SPEED = 278;
+    const STAGGER_TIME = 1.5;
 
     // Think intervals, attack windups and gaps are in seconds. Both fighters
     // have the same health, magazine and damage throughout the tournament.
     const OPPONENTS = [
         { think: .30, notice: .24, dodge: .12, aim: .12, read: 0, speed: 170, punch: .44, wave: .58, gap: 1.0, waveSpeed: 344 },
-        { think: .15, notice: .10, dodge: .64, aim: .64, read: .64, speed: 232, punch: .24, wave: .39, gap: .32, waveSpeed: 397 },
-        { think: .08, notice: .07, dodge: .88, aim: .88, read: .92, speed: 271, punch: .17, wave: .28, gap: .12, waveSpeed: 449 }
+        { think: .105, notice: .10, dodge: .64, aim: .64, read: .64, speed: 232, punch: .155, wave: .265, gap: .19, waveSpeed: 397 },
+        { think: .08, notice: .07, dodge: .88, aim: .88, read: .92, speed: 271, punch: .14, wave: .23, gap: .12, waveSpeed: 449 }
     ];
 
     function fighter(id, x, facing) {
         return {
             id, x, y: 0, vy: 0, facing, hp: 10, ammo: MAGAZINE, recharge: 0,
             pose: "idle", attack: null, crouching: false, moving: false, hurt: 0,
-            knockback: 0
+            knockback: 0, guarding: false, guardHits: 0, stagger: 0
         };
     }
 
@@ -40,7 +42,6 @@
     function countdown(seconds) { return seconds <= STEP + 1e-9 ? 0 : seconds - STEP; }
     function dodges(target, lane, originY = 0) {
         if (lane === "low") return target.y > 0;
-        if (target.crouching) return true;
         const height = originY + HIGH_LANE;
         return target.y > height + HIGH_RADIUS || target.y + STANDING_HEIGHT < height - HIGH_RADIUS;
     }
@@ -132,9 +133,11 @@
             brain.nextThink = this.clock + spec.think * (.8 + this.random() * .4);
             // A crouching opponent cannot chase. Keep room for a grounded low wave
             // instead of trading directly into a stream of low punches.
-            if (player.crouching) brain.lastCrouch = this.clock;
-            const holdingLow = player.crouching || (player.hurt && this.clock - brain.lastCrouch < .22);
-            const zone = this.difficulty > 1 && holdingLow;
+            if (player.guarding) brain.lastCrouch = this.clock;
+            const holdingLow = player.guarding || (player.hurt && this.clock - brain.lastCrouch < .22);
+            const repeatingHigh = brain.guardLane === "high" && this.clock < brain.guardUntil;
+            const zone = this.difficulty > 1 &&
+                (holdingLow || (player.attack && player.attack.lane === "low") || (repeatingHigh && cpu.ammo));
             const desiredGap = zone ? REACH + 125 : REACH - 20;
             const toward = Math.sign(player.x - cpu.x);
             brain.move = gap > desiredGap ? toward : (zone && gap < desiredGap - 45 ? -toward : 0);
@@ -158,14 +161,30 @@
                     else brain.jump = true;
                 }
             }
-            if (cpu.attack || cpu.hurt || this.clock < brain.nextAttack) return;
+            // Guard through the predicted contact. Once a high has been blocked,
+            // use the opponent's visible recovery to counter, or take off if the
+            // next upper attack is imminent instead of absorbing a second one.
+            const recovering = seen && seen.fired && seen.kind === "punch" &&
+                seen.elapsed >= seen.windup + seen.active;
+            if (cpu.guardHits && recovering && this.difficulty > 1) {
+                brain.duckUntil = 0;
+                brain.guardUntil = 0;
+                brain.nextAttack = Math.min(brain.nextAttack, this.clock);
+            } else if (cpu.guardHits && threat && threat.lane === "high" &&
+                this.difficulty > 1 && !cpu.y && !cpu.attack) {
+                brain.jump = true;
+                brain.duckUntil = 0;
+            }
+            if (cpu.attack || cpu.hurt || cpu.stagger || this.clock < brain.nextAttack) return;
+            if (this.clock < brain.duckUntil && threat && threat.lane === "high" && !cpu.guardHits) return;
             let kind;
             if (gap <= REACH + 2) kind = "punch";
             else if (cpu.ammo > 0 && gap < 670 && this.random() < .68) kind = "wave";
             else return;
 
             let low = this.random() < .44;
-            if (this.random() < spec.aim) {
+            if (player.stagger > 0 || (player.attack && player.attack.lane === "low")) low = false;
+            else if (this.random() < spec.aim) {
                 if (holdingLow) low = true;
                 else if (player.y > 0) low = false;
             }
@@ -189,20 +208,22 @@
 
         control(who, input, speed) {
             who.hurt = countdown(who.hurt);
+            who.stagger = countdown(who.stagger);
             if (who.recharge > 0) {
                 who.recharge = countdown(who.recharge);
                 if (who.recharge === 0) who.ammo = MAGAZINE;
             }
-            if (input.jump && who.y === 0 && !who.attack && !who.hurt) who.vy = JUMP_SPEED;
+            const locked = who.hurt > 0 || who.stagger > 0;
+            if (input.jump && who.y === 0 && !who.attack && !locked) who.vy = JUMP_SPEED;
             if (who.y > 0 || who.vy > 0) {
                 who.vy -= GRAVITY * STEP;
                 who.y = Math.max(0, who.y + who.vy * STEP);
                 if (who.y === 0) who.vy = 0;
             }
-            who.crouching = who.y === 0 && !who.hurt &&
+            who.crouching = who.y === 0 && !locked &&
                 (who.attack ? who.attack.lane === "low" : !!input.crouch);
 
-            if (!who.attack && !who.hurt) {
+            if (!who.attack && !locked) {
                 const kind = input.punch ? "punch" : (input.wave && who.ammo ? "wave" : null);
                 const aimLow = input.aimLow === undefined ? input.crouch : input.aimLow;
                 if (kind) {
@@ -210,8 +231,10 @@
                     this.beginAttack(who, kind, who.crouching ? "low" : "high");
                 }
             }
+            who.guarding = who.crouching && !who.attack;
+            if (!who.guarding) who.guardHits = 0;
             const pace = who.crouching ? 0 : (who.attack ? .16 : 1);
-            who.moving = !!input.move && !!pace && !who.hurt;
+            who.moving = !!input.move && !!pace && !locked;
             const velocity = who.moving ? input.move * (who.y > 0 ? AIR_SPEED : speed) * pace : 0;
             who.x = clampX(who.x + (velocity + who.knockback) * STEP);
             who.knockback *= .87;
@@ -232,7 +255,8 @@
             if (gap >= SPACING) return;
             if (a.y !== b.y) {
                 const lower = a.y < b.y ? a : b, upper = lower === a ? b : a;
-                if (upper.y - lower.y >= (lower.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT)) return;
+                const height = lower.guarding ? GUARD_HEIGHT : lower.crouching ? CROUCH_HEIGHT : STANDING_HEIGHT;
+                if (upper.y - lower.y >= height) return;
                 // Slide the airborne fighter along the body until its feet clear
                 // the head; jumping into someone must not drag them sideways.
                 const side = upper === b ? previousSide : -previousSide;
@@ -287,21 +311,36 @@
         }
 
         hit({ target, attack }, events) {
+            const contact = { target: target.id, owner: target === this.cpu ? "player" : "cpu",
+                kind: attack.kind, lane: attack.lane, facing: attack.facing, x: target.x };
+            if (target.guarding && attack.lane === "high") {
+                target.guardHits++;
+                events.push({ type: "block", ...contact, count: target.guardHits });
+                if (target.guardHits === 2) {
+                    target.stagger = STAGGER_TIME;
+                    target.guarding = target.crouching = false;
+                    target.guardHits = 0;
+                    events.push({ type: "stagger", ...contact, duration: STAGGER_TIME });
+                }
+                return;
+            }
+            target.guardHits = 0;
+            target.guarding = target.crouching = false;
             target.hp = Math.max(0, target.hp - 1);
             target.hurt = .16;
             target.knockback = attack.facing * 212;
             // Attacks still winding up can be interrupted; already emitted waves keep travelling.
             if (target.attack && !target.attack.fired) target.attack = null;
-            events.push({ type: "hit", target: target.id, owner: target === this.cpu ? "player" : "cpu",
-                kind: attack.kind, lane: attack.lane, facing: attack.facing, x: target.x });
+            events.push({ type: "hit", ...contact });
         }
 
         updatePose(who) {
             if (!who.hp) who.pose = "ko";
+            else if (who.stagger) who.pose = "stagger";
             else if (who.hurt) who.pose = "hurt";
             else if (who.attack) who.pose = who.attack.fired ? "attack" : "windup";
             else if (who.y > 0) who.pose = "jump";
-            else if (who.crouching) who.pose = "crouch";
+            else if (who.guarding) who.pose = "guard";
             else who.pose = who.moving ? "walk" : "idle";
         }
 
@@ -333,7 +372,7 @@
     }
 
     const api = { Game, WIDTH, EDGE, STEP, REACH, MAGAZINE, RECHARGE, ROUND_REWARD,
-        STANDING_HEIGHT, CROUCH_HEIGHT, HIGH_LANE, LOW_LANE };
+        STANDING_HEIGHT, CROUCH_HEIGHT, GUARD_HEIGHT, HIGH_LANE, LOW_LANE, STAGGER_TIME };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     if (typeof window !== "undefined") window.KanshanFight = api;
 })();

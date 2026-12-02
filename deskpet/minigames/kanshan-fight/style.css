@@ -44,6 +44,7 @@ h1 span { color: var(--red); }
 .charges.refilling { display: block; background: linear-gradient(to right,#80d8f1 var(--charge),#486166 var(--charge)); }
 .charges.refilling i { display: none; }
 .ammo-label { font: 10px/1 Consolas,"Microsoft YaHei UI",sans-serif; color: #b6dde3; }
+.guard-warning { font-size: 10px; line-height: 1; color: #ffce82; white-space: nowrap; }
 .enemy .who,.enemy .life,.enemy .energy,.enemy .charges { flex-direction: row-reverse; }
 .enemy .health { margin-left: 0; margin-right: auto; }
 .round-clock { display: grid; justify-content: center; grid-template-columns: auto auto; align-items: baseline; column-gap: 3px; color: #f7e8bd; }

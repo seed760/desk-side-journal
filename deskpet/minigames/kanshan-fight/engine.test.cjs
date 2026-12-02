@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { Game, WIDTH, EDGE, STEP, REACH, STANDING_HEIGHT } = require("./engine.js");
+const { Game, WIDTH, EDGE, STEP, REACH, STANDING_HEIGHT, HIGH_LANE, STAGGER_TIME } = require("./engine.js");
 
 function seededRandom(seed) {
     return () => {
@@ -54,6 +54,9 @@ test("all 27 three-round outcome paths advance strength and award 50 only after 
             if (!settings[level]) settings[level] = game.opponent;
             assert.equal(game.opponent, settings[level]);
             assert.deepEqual([game.player.hp, game.cpu.hp, game.player.ammo, game.cpu.ammo], [10, 10, 6, 6]);
+            for (const fighter of [game.player, game.cpu]) {
+                assert.deepEqual([fighter.guarding, fighter.guardHits, fighter.stagger], [false, 0, 0]);
+            }
             assert.deepEqual(game.waves, []);
             const expected = { round: index + 1, difficulty: level, outcome, reward: outcome === "win" ? 50 : 0 };
             assert.deepEqual(roundFixture(game, outcome), [{type: "roundEnd", ...expected}]);
@@ -91,7 +94,7 @@ test("normal attacks hit within reach once and release a visible cue before impa
     assert.equal(game.cpu.hp, 10);
 });
 
-test("both punches and waves obey high/crouch and low/jump; a late jump still takes an upper hit", () => {
+test("static guard blocks upper punches and waves; jumps avoid low attacks, and late jumps take an upper hit", () => {
     for (const kind of ["punch", "wave"]) {
         for (const lane of ["low", "high"]) {
             for (const posture of ["stand", "crouch", "jump"]) {
@@ -102,12 +105,129 @@ test("both punches and waves obey high/crouch and low/jump; a late jump still ta
                 const postureInput = { jump: posture === "jump", crouch: posture === "crouch" };
                 // Trigger defense just before the CPU's visible windup ends.
                 game.step(game.opponent[kind] - .05);
-                game.step(.30, postureInput);
+                const events = game.step(.30, postureInput);
                 const evaded = (posture === "jump" && lane === "low") || (posture === "crouch" && lane === "high");
                 assert.equal(game.player.hp, evaded ? 10 : 9, [kind, lane, posture].join("/"));
+                const blocks = events.filter(event => event.type === "block");
+                assert.equal(blocks.length, Number(posture === "crouch" && lane === "high"));
+                if (blocks.length) assert.deepEqual([blocks[0].target, blocks[0].kind, blocks[0].count], ["player", kind, 1]);
             }
         }
     }
+});
+
+test("one high punch followed by one wave breaks a held guard on both sides, without either contact dealing damage", () => {
+    assert.equal(HIGH_LANE, 113);
+    for (const id of ["player", "cpu"]) {
+        const game = training();
+        const defender = game[id], attacker = id === "player" ? game.cpu : game.player;
+        game.cpu.x = game.player.x + 95;
+        const guard = {crouch: true};
+        let cpuInput = id === "cpu" ? guard : {punch: true};
+        game.cpuInput = () => cpuInput;
+        game.step(STEP, id === "cpu" ? {punch: true} : guard);
+        cpuInput = id === "cpu" ? guard : {};
+        const first = game.step(1, id === "player" ? guard : {});
+        assert.deepEqual(first.filter(e => e.type === "block").map(e => [e.kind, e.count]), [["punch", 1]]);
+        assert.deepEqual([defender.hp, defender.guardHits, defender.pose], [10, 1, "guard"]);
+        game.waves.push(shot(500, attacker.id, "high", defender.x, attacker.facing));
+        const second = game.step(STEP, id === "player" ? guard : {});
+        assert.deepEqual(second.map(e => e.type), ["block", "stagger"]);
+        assert.deepEqual([second[0].count, second[1].duration], [2, 1.5]);
+        assert.ok(second.every(e => e.target === id && e.owner === attacker.id && e.lane === "high"));
+        assert.deepEqual([defender.hp, defender.guarding, defender.guardHits, defender.stagger, defender.pose],
+            [10, false, 0, STAGGER_TIME, "stagger"]);
+        assert.equal(game.waves.length, 0, "a blocked wave is consumed");
+        assert.deepEqual(game.step(STEP, id === "player" ? guard : {}), []);
+    }
+});
+
+test("low punch and low wave expose the whole startup, active and recovery window to either lane", () => {
+    for (const kind of ["punch", "wave"]) for (const lane of ["high", "low"]) {
+        for (const phase of ["startup", "active", "recovery"]) {
+            const game = training(), defender = game.player;
+            const guard = {crouch: true};
+            game.waves.push(shot(501, "cpu", "high", defender.x, -1));
+            game.step(STEP, guard);
+            assert.equal(defender.guardHits, 1);
+            game.step(STEP, {...guard, [kind]: true});
+            const action = defender.attack;
+            assert.equal(action.lane, "low");
+            assert.deepEqual([defender.guarding, defender.guardHits, defender.crouching], [false, 0, true]);
+            if (phase === "active") while (!action.fired) game.step(STEP, guard);
+            if (phase === "recovery") game.step(action.duration - 3 * STEP, guard);
+            assert.ok(defender.attack && (phase === "startup" || action.fired));
+            game.waves.push(shot(502, "cpu", lane, defender.x, -1));
+            const hit = game.step(STEP, guard).filter(e => e.type === "hit");
+            assert.deepEqual(hit.map(e => e.lane), [lane], [kind, lane, phase].join("/"));
+            assert.deepEqual([defender.hp, defender.guardHits, defender.stagger], [9, 0, 0]);
+            game.step(1, guard);
+            assert.ok(defender.guarding, "a held guard resumes only once the move and hit recovery end");
+        }
+    }
+});
+
+test("consecutive block count resets on release, jump, high or low attack, incoming damage and starting the next round", () => {
+    for (const interruption of ["release", "jump", "highAttack", "lowAttack", "lowHit", "nextRound"]) {
+        const game = training(), guard = {crouch: true};
+        game.waves.push(shot(701, "cpu", "high", game.player.x, -1));
+        game.step(STEP, guard);
+        assert.equal(game.player.guardHits, 1);
+        if (interruption === "lowHit") {
+            game.waves.push(shot(702, "cpu", "low", game.player.x, -1));
+            game.step(STEP, guard);
+            assert.equal(game.player.hp, 9);
+        } else if (interruption === "nextRound") {
+            roundFixture(game, "win");
+            game.startRound();
+            game.brain.nextThink = Infinity;
+        } else {
+            game.step(STEP, {jump: interruption === "jump", crouch: interruption === "lowAttack",
+                punch: interruption === "lowAttack" || interruption === "highAttack"});
+        }
+        assert.equal(game.player.guardHits, 0, interruption);
+        game.step(1.1, guard);
+        game.waves.push(shot(703, "cpu", "high", game.player.x, -1));
+        assert.equal(game.step(STEP, guard).find(e => e.type === "block").count, 1);
+        assert.equal(game.player.stagger, 0);
+    }
+});
+
+test("guard taps are sampled on combat steps; one full released step clears the chain", () => {
+    for (const releaseTime of [STEP / 2, STEP]) {
+        const game = training(), guard = {crouch: true};
+        game.waves.push(shot(801, "cpu", "high", game.player.x, -1));
+        game.step(STEP, guard);
+        game.step(releaseTime, {});
+        game.waves.push(shot(802, "cpu", "high", game.player.x, -1));
+        const block = game.step(STEP, guard).find(e => e.type === "block");
+        assert.equal(block.count, releaseTime < STEP ? 2 : 1);
+    }
+});
+
+test("stagger locks all commands for 1.5 fight seconds, including across high and low hits and paused clock", () => {
+    const game = training(), who = game.player, guard = {crouch: true};
+    for (let i = 0; i < 2; i++) game.waves.push(shot(800 + i, "cpu", "high", who.x, -1));
+    assert.deepEqual(game.step(STEP, guard).map(e => e.type), ["block", "block", "stagger"]);
+    const x = who.x;
+    const spam = {move: 1, crouch: true, jump: true, punch: true, wave: true};
+    game.step(0, spam);
+    assert.equal(who.stagger, 1.5);
+    assert.deepEqual(game.step(.5, spam), []);
+    assert.deepEqual([who.x, who.y, who.pose, who.guarding, who.ammo, who.attack], [x, 0, "stagger", false, 6, null]);
+    for (const [i, lane] of ["high", "low"].entries()) {
+        game.waves.push(shot(900 + i, "cpu", lane, who.x, -1));
+        const hits = game.step(STEP, spam);
+        assert.equal(hits.length, 1);
+        assert.equal(hits[0].type, "hit");
+        assert.equal(who.hp, 9 - i);
+        assert.ok(Math.abs(who.stagger - (1 - (i + 1) * STEP)) < 1e-8);
+        assert.equal(who.pose, "stagger");
+    }
+    game.step(1 - 3 * STEP, spam);
+    assert.ok(Math.abs(who.stagger - STEP) < 1e-8 && who.attack === null && who.y === 0);
+    game.step(STEP, guard);
+    assert.deepEqual([who.stagger, who.pose, who.guarding, who.guardHits], [0, "guard", true, 0]);
 });
 
 test("a high swing and a high wave both pass beneath feet at a jump's apex", () => {
@@ -343,10 +463,9 @@ test("the final opponent can counter crouch spam but can be beaten by reading at
             (game.player.x - wave.x) * wave.facing > 0 && Math.abs(game.player.x - wave.x) < 160);
         const punch = distance < REACH + 4 && game.cpu.attack && !game.cpu.attack.fired && game.cpu.attack;
         const threat = wave || punch;
-        return {
-            move: game.player.facing, punch: distance < REACH - 4, wave: true,
-            crouch: threat ? threat.lane === "high" : game.cpu.crouching, jump: !!threat && threat.lane === "low"
-        };
+        const guardHigh = !!threat && threat.lane === "high";
+        return { move: game.player.facing, punch: !guardHigh && distance < REACH - 4,
+            wave: !guardHigh, crouch: guardHigh || (!threat && game.cpu.guarding), jump: !!threat && threat.lane === "low" };
     }
     function camping(game) {
         return { crouch: true, wave: true, punch: Math.abs(game.player.x - game.cpu.x) < REACH - 4 };
