@@ -19,8 +19,12 @@ namespace ZhihuPet
 
         internal bool HasUsableLink
         {
-            get { return Kind == "local-html" ? IsLocalHtmlAddress(Url) : Kind == "web" ? IsPublicWebUrl(Url) :
-                String.IsNullOrEmpty(Kind) && ZhihuOfficialClient.IsChatSourceUrl(Url); }
+            get {
+                if (Kind == "browser") return PublicWebsiteSession.AllowedAddress(Url);
+                if (Kind == "web") return IsPublicWebUrl(Url);
+                if (Kind == "local-html") return IsLocalHtmlAddress(Url);
+                return String.IsNullOrEmpty(Kind) && ZhihuOfficialClient.IsChatSourceUrl(Url);
+            }
         }
 
         // A local source is a copyable address only. Never resolve, read or launch the user's file.

@@ -181,11 +181,11 @@ namespace ZhihuPet
             ClearDiscovery();
         }
 
-        internal void SetEnabled(bool value)
+        internal void SetEnabled(bool value, bool modeChanged = false)
         {
             lock (gate)
             {
-                if (disposed || enabled == value) return;
+                if (disposed || (enabled == value && !modeChanged)) return;
                 enabled = value;
                 CancelVisit();
             }

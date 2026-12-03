@@ -3,7 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Media;
+using System.Windows.Input;
 
 namespace ZhihuPet
 {
@@ -11,72 +11,117 @@ namespace ZhihuPet
     {
         private void BuildUsageSettings(StackPanel form)
         {
-            form.Children.Add(Paper.Text("哪些事交给模型？", 20, Paper.Ink, true));
-            var note = Paper.Text("勾选后使用当前聊天模型。每项单独保存，从下一次请求起生效。", 12, Paper.Soft);
-            note.Margin = new Thickness(0, 4, 0, 8); form.Children.Add(note);
-            var chat = UsageGroup(form, "聊天里的工具");
-            UsageChoice(chat, "公开搜索", () => DesktopPrefs.ModelSearch, v => DesktopPrefs.ModelSearch = v,
-                "她选查词和来源，读完结果再回你。", "明确说「在知乎搜柯南」时直接列出搜索结果。");
-            UsageChoice(chat, "知乎主页与网页", () => DesktopPrefs.ModelProfile, v => DesktopPrefs.ModelProfile = v,
-                "她按「知乎」页的授权查资料、读页面。看本人头像还需开启整站浏览。", "明确查询主页栏目时直接列条目。聊天里查看本人头像需要开启此项。");
-            UsageChoice(chat, "搜图、取图和发图", () => DesktopPrefs.ModelImages, v => DesktopPrefs.ModelImages = v,
-                "她可以自己想主题、取图并选择发哪张。", "明确索要图片时使用快速找图；也可以直接转发已有图片。");
+            form.Children.Add(Paper.Text("用量偏好", 22, Paper.Ink, true));
+            var intro = Paper.Text("为每件事选一种方式，点选即保存。", 12, Paper.Soft);
+            intro.Margin = new Thickness(0, 3, 0, 12);
+            form.Children.Add(intro);
 
-            var tasks = UsageGroup(form, "手记和陪伴");
-            UsageChoice(tasks, "自主阅读选帖", () => DesktopPrefs.ModelReadingChoice, v => DesktopPrefs.ModelReadingChoice = v,
-                "允许她看知乎时，她会自己选来源、挑帖子，也可以暂时不看。", "本机按兴趣挑帖，读后感仍交给模型。");
-            UsageChoice(tasks, "对话亲密度", () => DesktopPrefs.ModelBond, v => DesktopPrefs.ModelBond = v,
-                "她结合这段对话判断关系有没有变化。", "保留当前亲密度，聊天照常影响心情。");
-            UsageChoice(tasks, "主动来信", () => DesktopPrefs.ModelInitiative, v => DesktopPrefs.ModelInitiative = v,
-                "有开口机会时，她自己决定要不要说、接哪件事。", "暂停主动来信。待办提醒和看山小知识照常。", Reader.SetInitiativeEnabled);
-            UsageChoice(tasks, "待办文字整理", () => DesktopPrefs.ModelAgenda, v => DesktopPrefs.ModelAgenda = v,
-                "复杂交代交给模型拆分；单次倒计时仍由本机计算。", "用本机规则拆分和提取时间，加入前可编辑。");
-            UsageChoice(tasks, "看山小知识", () => DesktopPrefs.ModelKnowledge, v => DesktopPrefs.ModelKnowledge = v,
-                "她读摘录，决定这次要不要分享。", "本机按兴趣匹配摘录，手动打开仍能查看。");
-            UsageChoice(tasks, "聊天记忆整理", () => DesktopPrefs.ModelLearning, v => DesktopPrefs.ModelLearning = v,
-                "后台分批提炼最近未整理的聊天，存进记忆星图。", "暂停自动提炼，仍可说「记住」；重新开启后可继续整理旧聊天。");
-            form.Children.Add(Paper.Text("普通聊天回复仍会调用模型。网站访问权限在「知乎」页设置。", 11, Paper.Soft));
+            var web = UsageGroup(form, "联网与图片");
+            GradeRow(web, "公开搜索", p => p.SearchGrade, (p, v) => p.SearchGrade = v,
+                new[] { "关闭", "快速查询", "她自己查" },
+                new[] { "不发起关键词搜索。公开网页开启时，仍能读你给的网址。", "你明确请她搜索时，本机直接列出结果和出处。",
+                    "聊天时她选搜索词和来源，读到结果后决定要不要继续。" });
+            BinaryRow(web, "公开网页", p => p.AllowPublicBrowsing, (p, v) => p.AllowPublicBrowsing = v,
+                "关闭", "允许浏览", "暂停聊天里的公开网页浏览。知乎账号仍按原有授权访问。",
+                "她可打开公开网址、顺着链接读下一页。使用独立的访客会话。");
+            GradeRow(web, "搜图与发图", p => p.ImageGrade, (p, v) => p.ImageGrade = v,
+                new[] { "关闭", "明确索图", "她自己挑" },
+                new[] { "关闭联网找图和发送外部图片。", "你明确索图时由程序快速查找。",
+                    "聊天时她可找图、取图，从实际取得的图片里选一张发给你。" });
+
+            var reading = UsageGroup(form, "阅读与分享");
+            GradeRow(reading, "她自己看知乎", p => p.ReadingGrade, (p, v) => p.ReadingGrade = v,
+                new[] { "不主动看", "半自动", "自主阅读" },
+                new[] { "暂停后台选帖，仍可手动一起看知乎。", "本机按兴趣挑帖，她读摘录、写心得，再决定想不想分享。",
+                    "当前由她选择来源和候选帖子，也可跳过。自主连续翻页将在后续接入。" },
+                delegate { ReadingChoiceSaved(true); });
+            GradeRow(reading, "看山小知识", p => p.KnowledgeGrade, (p, v) => p.KnowledgeGrade = v,
+                new[] { "不自动弹", "本机挑", "她来决定" },
+                new[] { "停止自动分享。手点看山仍可取卡。",
+                    "按兴趣匹配摘录，选卡不调用模型。", "每次机会让她读一条摘录，自选分享或沉默。" },
+                NotifyKnowledgeChoice);
+
+            var notebook = UsageGroup(form, "手记和陪伴");
+            BinaryRow(notebook, "知乎主页与网页", p => p.ModelProfile, (p, v) => p.ModelProfile = v,
+                "栏目摘要", "模型协助", "明确查询时由程序列出栏目条目。",
+                "聊天时可调用已授权的资料。账号和栏目授权在「知乎」页设置。");
+            BinaryRow(notebook, "主动来信", p => p.ModelInitiative && !p.MuteLetters,
+                (p, v) => { p.ModelInitiative = v; p.MuteLetters = !v; },
+                "暂停", "允许来信", "看山小知识和待办提醒仍各自运行。",
+                "有开口机会时，她自己决定接哪件事，也可以沉默。",
+                delegate { Reader.SetInitiativeEnabled(DesktopPrefs.ModelInitiative); });
+            BinaryRow(notebook, "对话亲密度", p => p.ModelBond, (p, v) => p.ModelBond = v,
+                "暂停变化", "随聊天变化", "保留当前亲密度，心情照常变化。", "她结合原话和前情判断这次相处的感受。");
+            BinaryRow(notebook, "待办文字整理", p => p.ModelAgenda, (p, v) => p.ModelAgenda = v,
+                "本机整理", "智能整理", "用本机规则把交代拆成草稿，加入前可编辑。",
+                "复杂交代可交给模型拆分。已有待办和简单倒计时由本机处理。");
+            var memory = Paper.Text("聊天记忆由她分批整理，已有星点可在「记忆」里查看。", 12, Paper.Soft);
+            memory.Margin = new Thickness(2, 3, 0, 7);
+            form.Children.Add(memory);
         }
 
-        private static StackPanel UsageGroup(StackPanel form, string title)
+        private static StackPanel UsageGroup(Panel form, string title)
         {
             var body = new StackPanel();
-            body.Children.Add(Paper.Text(title, 15, Paper.Blue, true));
-            var card = Paper.Card(body, new Thickness(12, 10, 12, 9), Paper.White, Paper.Line, 6);
-            card.Margin = new Thickness(0, 0, 0, 9);
+            body.Children.Add(Paper.Text(title, 16, Paper.Blue, true));
+            var card = Paper.Card(body, new Thickness(13, 10, 13, 8), Paper.White, Paper.Line, 6);
+            card.Margin = new Thickness(0, 0, 0, 10);
             form.Children.Add(card);
             return body;
         }
 
-        private void UsageChoice(Panel group, string name, Func<bool> read, Action<bool> set, string on, string off, Action<bool> saved = null)
+        private void GradeRow(Panel group, string name, Func<DesktopPreferences, UsageGrade> read,
+            Action<DesktopPreferences, UsageGrade> write, string[] labels, string[] details, Action saved = null)
         {
-            var choice = new CheckBox { Content = name, Foreground = Paper.Ink, IsChecked = read(),
-                VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 9, 0, 2) };
-            AutomationProperties.SetName(choice, name);
-            group.Children.Add(choice);
-            var detail = Paper.Text(read() ? on : off, 12, Paper.Soft);
-            detail.Margin = new Thickness(21, 0, 0, 2);
+            UsageRow(group, name, p => (int)read(p), (p, i) => write(p, (UsageGrade)i), labels, details, saved);
+        }
+
+        private void BinaryRow(Panel group, string name, Func<DesktopPreferences, bool> read,
+            Action<DesktopPreferences, bool> write, string off, string on, string offDetail, string onDetail, Action saved = null)
+        {
+            UsageRow(group, name, p => read(p) ? 1 : 0, (p, i) => write(p, i == 1),
+                new[] { off, on }, new[] { offDetail, onDetail }, saved);
+        }
+
+        private void UsageRow(Panel group, string name, Func<DesktopPreferences, int> read, Action<DesktopPreferences, int> write,
+            string[] labels, string[] details, Action saved)
+        {
+            var heading = Paper.Text(name, 14, Paper.Ink, true);
+            heading.Margin = new Thickness(0, 10, 0, 5);
+            group.Children.Add(heading);
+            var choices = new WrapPanel();
+            AutomationProperties.SetLabeledBy(choices, heading);
+            group.Children.Add(choices);
+            var detail = Paper.Text(details[read(DesktopPrefs)], 12, Paper.Soft);
+            detail.Margin = new Thickness(0, 2, 0, 4);
             group.Children.Add(detail);
-            RoutedEventHandler change = delegate {
-                bool before = read(), enabled = choice.IsChecked == true;
-                if (before == enabled) return;
-                set(enabled);
-                try {
-                    DesktopPrefs.Save(service.DataDirectory);
-                    detail.Text = enabled ? on : off;
+            for (int i = 0; i < labels.Length; i++) {
+                int index = i;
+                var choice = new RadioButton { Content = labels[i], FontSize = 13, MinHeight = 29,
+                    VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(9, 4, 9, 4),
+                    Margin = new Thickness(0, 0, 5, 3), Cursor = Cursors.Hand, ToolTip = details[i],
+                    IsChecked = read(DesktopPrefs) == i };
+                Paper.FontRole(choice, "Face");
+                if (!SystemParameters.HighContrast) choice.Template = (ControlTemplate)Stationery.Resources["UsageTab"];
+                AutomationProperties.SetName(choice, name + " · " + labels[i]);
+                AutomationProperties.SetHelpText(choice, details[i]);
+                choices.Children.Add(choice);
+                choice.Checked += delegate {
+                    int before = read(DesktopPrefs);
+                    if (before == index) return;
+                    try { DesktopPrefs.SaveChoice(service.DataDirectory, p => write(p, index)); }
+                    catch (Exception ex) {
+                        if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                        ((RadioButton)choices.Children[before]).IsChecked = true;
+                        detail.Text = "保存失败，仍使用「" + labels[before] + "」。" + ex.Message;
+                        detail.Foreground = Paper.Coral;
+                        return;
+                    }
+                    detail.Text = details[index];
                     detail.Foreground = Paper.Soft;
-                } catch (Exception ex) {
-                    if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
-                    set(before);
-                    choice.IsChecked = before;
-                    detail.Text = "这项选择未保存：" + ex.Message;
-                    detail.Foreground = Paper.Coral;
-                    return;
-                }
-                if (saved != null) saved(enabled);
-            };
-            choice.Checked += change;
-            choice.Unchecked += change;
+                    if (saved != null) saved();
+                };
+            }
         }
     }
 }

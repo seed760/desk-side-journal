@@ -33,7 +33,7 @@ namespace ZhihuPet
                         parameters=new {type="object",properties=new {query=new{type="string",description="公开图片主题，例如 soap bubble macro，切勿使用私人账号、地址、姓名或整句对话。"},
                             library=new{type="string",@enum=new[]{"commons","openverse"},description="commons 为 Wikimedia Commons，openverse 为多来源的开放授权图库。"}},
                             required=new[]{"query"},additionalProperties=false}}},
-                    new {type="function",function=new{name="fetch_image",description="按 search_images 返回的编号下载并打开图片，成功后可看像素决定是否分享。可换另一张。",
+                    new {type="function",function=new{name="fetch_image",description="取图库或公开网页实际返回的图片编号（img1 或 pageimg1 等），查看后决定是否分享。可换另一张。",
                         parameters=new {type="object",properties=new {id=new{type="string",description="本轮候选编号，如 img1。"}},required=new[]{"id"},additionalProperties=false}}},
                     new {type="function",function=new{name="send_image",description="把已取到的图作为真实可点开附件发送。只选本轮成功 fetch_image 的编号。另有随软件附带的 portrait（自己的头像）和 figure（自己和看山的合照），可直接发。一次回复最多附一张。",
                         parameters=new {type="object",properties=new {id=new{type="string",description="已取到的候选编号，或 portrait / figure。"}},required=new[]{"id"},additionalProperties=false}}}
@@ -85,23 +85,39 @@ namespace ZhihuPet
                     return Note("已将本地"+(choice=="portrait"?"知乎娘头像":"知乎娘和看山的合照")+"附到这次回复。");
                 }
                 ChatSource selected;
-                if (!candidates.TryGetValue(choice,out selected)) return Note("这个编号不在本轮图库候选里。请用真实编号。");
+                if (!candidates.TryGetValue(choice,out selected)) return Note("这个编号不在本轮图片候选里。请用真实编号。");
                 ChatImageAttachment picture;
                 if (name=="fetch_image") {
-                    picture=await service.ReadImage(new List<ChatSource>{selected},token).ConfigureAwait(false);
+                    if (choice.StartsWith("pageimg",StringComparison.Ordinal)) {
+                        try { picture=await publicBrowser.FetchImageAsync(selected,token).ConfigureAwait(false); }
+                        catch(Exception e) {
+                            token.ThrowIfCancellationRequested();
+                            if (!(e is IOException || e is TimeoutException || e is InvalidOperationException)) throw;
+                            return Note("这次网页取图失败。"+Clip(e.Message,240));
+                        }
+                    } else picture=await service.ReadImage(new List<ChatSource>{selected},token).ConfigureAwait(false);
                     if (picture==null) return Note("没有取到 "+choice+" 的可用图片。可以挑另一个编号或换图库。");
                     fetched[choice]=picture;
-                    QueueToolImage(picture,"图库编号 "+choice+" 的实际画面。需要分享时请调用 send_image。");
+                    QueueToolImage(picture,"图片编号 "+choice+" 的实际画面。需要分享时请调用 send_image。");
                     return Note("已下载并解码 "+choice+"（"+selected.Title+"），尚未发送。");
                 }
                 if (!fetched.TryGetValue(choice,out picture)) return Note("尚未取到这张图片，请先调用 fetch_image。");
-                sentArtwork=null; SentImage=picture; sentSource=selected;
-                return Note("已将 "+choice+" 作为可点开图片附到本次回复，附原作出处和署名。可以给对方写配文。");
+                sentArtwork=null; SentImage=picture;
+                sentSource=choice.StartsWith("pageimg",StringComparison.Ordinal) ?
+                    new ChatSource{Kind="browser",Title=selected.Title,Url=selected.Url,ImageCredit=selected.ImageCredit} : selected;
+                return Note("已将 "+choice+" 作为可点开的图片附到本次回复，并附来源。");
             }
 
             private bool FromPersonalMaterial(string query)
             {
                 if (receipts.Any(r=>r.ProfileRequestKey!=null || r.ProfilePermissions!=null)) return true;
+                var privateText=PersonalMaterials();
+                return query.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries).Where(s=>s.Length>1)
+                    .Any(part=>privateText.Any(t=>t!=null && t.IndexOf(part,StringComparison.OrdinalIgnoreCase)>=0));
+            }
+
+            private List<string> PersonalMaterials()
+            {
                 var privateText=new List<string>{attachedAgenda};
                 privateText.AddRange(owner.Memories.Where(n=>n!=null).Select(n=>n.Text));
                 foreach (var entry in owner.Turns) {
@@ -110,8 +126,11 @@ namespace ZhihuPet
                     privateText.Add(entry.DiscussionExcerpt);
                     privateText.AddRange(ChatSource.Displayed(entry.Sources).Select(s=>s.Title+" "+s.Excerpt));
                 }
-                return query.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries).Where(s=>s.Length>1)
-                    .Any(part=>privateText.Any(t=>t!=null && t.IndexOf(part,StringComparison.OrdinalIgnoreCase)>=0));
+                foreach (var receipt in receipts.Where(r=>r.ProfileRequestKey!=null || r.ProfilePermissions!=null)) {
+                    privateText.Add(receipt.Content);
+                    privateText.AddRange(ChatSource.Displayed(receipt.Sources).Select(s=>s.Title+" "+s.Excerpt));
+                }
+                return privateText;
             }
 
             private void QueueToolImage(ChatImageAttachment image,string caption)

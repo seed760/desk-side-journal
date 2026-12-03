@@ -399,10 +399,10 @@ namespace ZhihuPet
                     panel.Children.Add(copy);
                     continue;
                 }
-                bool outside = source.Kind == "web" && !ZhihuWebsite.AllowedPage(url);
+                bool outside = (source.Kind == "browser" || source.Kind == "web") && !ZhihuWebsite.AllowedPage(url);
                 string kind = ZhihuOfficialClient.IsPostUrl(url) ? "原帖" : ZhihuProfileWeb.IsPerson(url) ? "用户主页" : "页面";
                 var link = Paper.Button("", delegate {
-                    if (outside) OpenPublicSource(url);
+                    if (outside) OpenPublicSource(source);
                     else OpenZhihuBrowser(url);
                 });
                 var caption = Paper.Text("↗ " + (kind == "用户主页" ? "主页 · " : "") + title, 12, Paper.Blue);
@@ -415,7 +415,8 @@ namespace ZhihuPet
                 link.ToolTip = outside ? "在浏览器打开 " + new Uri(url).DnsSafeHost + "\n" + title : "打开知乎" + kind + " · " + title;
                 AutomationProperties.SetName(link, (outside ? "打开网页来源" : "打开知乎" + kind) + "：" + title);
                 panel.Children.Add(link);
-                if (source.Kind == "web" && ChatSource.IsThumbnail(source.ThumbnailUrl) && !String.IsNullOrWhiteSpace(source.ImageCredit)) {
+                if (!String.IsNullOrWhiteSpace(source.ImageCredit) &&
+                    (source.Kind == "browser" || source.Kind == "web" && ChatSource.IsThumbnail(source.ThumbnailUrl))) {
                     var credit = Paper.Text(source.ImageCredit, 11, Paper.Soft);
                     credit.Margin = new Thickness(5, 0, 0, 3);
                     credit.MaxHeight = 32; credit.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -428,10 +429,10 @@ namespace ZhihuPet
             new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
         internal Action<string> CopyLocalAddress = url => Clipboard.SetText(url);
 
-        private void OpenPublicSource(string url)
+        private void OpenPublicSource(ChatSource source)
         {
-            if (quitting || !ChatSource.IsPublicWebUrl(url)) return;
-            try { LaunchPublicPage(url); }
+            if (quitting || (source.Kind != "browser" && source.Kind != "web") || !source.HasUsableLink) return;
+            try { LaunchPublicPage(source.Url); }
             catch (Exception error) {
                 if (!(error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
                 chatError = "系统浏览器未能打开这个网页。";

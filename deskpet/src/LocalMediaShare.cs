@@ -40,6 +40,7 @@ namespace ZhihuPet
                     Title=local ? Uri.UnescapeDataString(uri.Segments.Last()) : uri.DnsSafeHost });
                 return " ";
             }).Trim();
+            if (hasAddress && !attached && Regex.IsMatch(words,@"网页上|页面[里上的]|链接[里中]|第二页|下一页|正文|配图|点开|翻页|打开.{0,10}(网页|链接|网址)")) return null;
             if (!Resend.IsMatch(words) || Refusal.IsMatch(words) ||
                 Regex.IsMatch(words, @"[「」“”]|(?:他说|她说|引用|转述|示例|这句话)|发给(?:别人|他|她|朋友|同事)|(?:发|传)(?:了|一张|张)(?:图片|照片)(?:发)?给你")) return null;
             request.Link = hasAddress && LinkWord.IsMatch(words);

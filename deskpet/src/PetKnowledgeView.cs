@@ -40,6 +40,7 @@ namespace ZhihuPet
             grid.ColumnDefinitions.Add(Paper.Col());
             panel.ZhihuAccount.Changed += AccountSourceChanged;
             panel.ReadingPreferenceChanged += ReadingPreferenceChanged;
+            panel.KnowledgePreferenceChanged += KnowledgePreferenceChanged;
             panel.ReadingPaceChanged += ReadingPaceChanged;
             panel.ActivityChanged += SpeakingActivityChanged;
             SourceInitialized += delegate {
@@ -99,6 +100,13 @@ namespace ZhihuPet
         }
 
         void SpeakingActivityChanged(string activityName) { UpdateSpeakingAvailability(); DelayKnowledge(); }
+
+        void KnowledgePreferenceChanged()
+        {
+            ++knowledgeRequest;
+            HideKnowledge();
+            DelayKnowledge();
+        }
 
         IntPtr OnPowerMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
@@ -398,6 +406,7 @@ namespace ZhihuPet
         {
             panel.ZhihuAccount.Changed -= AccountSourceChanged;
             panel.ReadingPreferenceChanged -= ReadingPreferenceChanged;
+            panel.KnowledgePreferenceChanged -= KnowledgePreferenceChanged;
             panel.ReadingPaceChanged -= ReadingPaceChanged;
             panel.ActivityChanged -= SpeakingActivityChanged;
             if (powerMessages != null && !powerMessages.IsDisposed) powerMessages.RemoveHook(OnPowerMessage);

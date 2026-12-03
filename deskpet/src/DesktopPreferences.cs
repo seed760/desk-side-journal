@@ -5,6 +5,8 @@ using System.Web.Script.Serialization;
 
 namespace ZhihuPet
 {
+    internal enum UsageGrade { Off, Quick, Autonomous }
+
     internal sealed class DesktopPreferences
     {
         public double? Left { get; set; }
@@ -25,9 +27,39 @@ namespace ZhihuPet
         public bool ModelSearch { get; set; }
         public bool ModelProfile { get; set; }
         public bool ModelImages { get; set; }
+        // Older desktop.json files stored only the model choice. Their false means quick lookup.
+        public bool DisablePublicSearch { get; set; }
+        public bool DisableExternalImages { get; set; }
+        public bool AllowPublicBrowsing { get; set; }
+        internal UsageGrade SearchGrade {
+            get { return Grade(!DisablePublicSearch, ModelSearch); }
+            set { DisablePublicSearch = value == UsageGrade.Off; ModelSearch = value == UsageGrade.Autonomous; }
+        }
+        internal UsageGrade ImageGrade {
+            get { return Grade(!DisableExternalImages, ModelImages); }
+            set { DisableExternalImages = value == UsageGrade.Off; ModelImages = value == UsageGrade.Autonomous; }
+        }
+        internal UsageGrade ReadingGrade {
+            get { return Grade(AllowZhihuReading, ModelReadingChoice); }
+            set {
+                AllowZhihuReading = value != UsageGrade.Off;
+                if (AllowZhihuReading) ModelReadingChoice = value == UsageGrade.Autonomous;
+            }
+        }
+        internal UsageGrade KnowledgeGrade {
+            get { return Grade(!MuteKnowledge, ModelKnowledge); }
+            set {
+                MuteKnowledge = value == UsageGrade.Off;
+                if (!MuteKnowledge) ModelKnowledge = value == UsageGrade.Autonomous;
+            }
+        }
+        private static UsageGrade Grade(bool enabled, bool model)
+        {
+            if (!enabled) return UsageGrade.Off;
+            return model ? UsageGrade.Autonomous : UsageGrade.Quick;
+        }
         public bool ModelAgenda { get; set; }
         public bool ModelKnowledge { get; set; }
-        public bool ModelLearning { get; set; }
         public bool ModelBond { get; set; }
         public bool ModelInitiative { get; set; }
         public bool ModelReadingChoice { get; set; }
@@ -45,7 +77,8 @@ namespace ZhihuPet
         public DesktopPreferences()
         {
             Size = 1; Topmost = true; ReadingPace = 1;
-            ModelSearch = ModelProfile = ModelImages = ModelAgenda = ModelKnowledge = ModelLearning = true;
+            AllowPublicBrowsing = true;
+            ModelSearch = ModelProfile = ModelImages = ModelAgenda = ModelKnowledge = true;
             ModelBond = ModelInitiative = ModelReadingChoice = true;
         }
 
@@ -84,6 +117,16 @@ namespace ZhihuPet
             File.WriteAllText(temp, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(false));
             if (File.Exists(file)) File.Replace(temp, file, null);
             else File.Move(temp, file);
+        }
+
+        // The pet and journal share this live instance. Publish the user's new choice
+        // only after its complete combination (permission and mode) is safely on disk.
+        internal void SaveChoice(string directory, Action<DesktopPreferences> change)
+        {
+            var next = (DesktopPreferences)MemberwiseClone();
+            change(next);
+            next.Save(directory);
+            change(this);
         }
     }
 

@@ -23,7 +23,9 @@ namespace ZhihuPet
             + @"|(?:你|你那边)?(?:能不能|能否|有没有|是否|能|可以|可不可以)?(?:看到|看见|收到|打开)(?:了)?(?:我(?:这次)?(?:发|贴)(?:给你)?的|这(?:个|条))" + Link
             + @")" + Ending, RegexOptions.IgnoreCase);
 
-        internal static ChatEntry Answer(string text)
+        internal static bool HasAddress(string text) { return !String.IsNullOrEmpty(text) && Address.IsMatch(text); }
+
+        internal static ChatEntry Answer(string text, bool canBrowse = false)
         {
             if (String.IsNullOrWhiteSpace(text) || text.Length > 4000) return null;
             int received = 0;
@@ -38,6 +40,8 @@ namespace ZhihuPet
             question = Regex.Replace(question, @"[\s,，.。?!？！:：；;、]+", "");
             question = OwnSetupExplanation.Replace(question, "");
             if (!ReceiptQuestion.IsMatch(question) && !(received > 0 && AddressQuestion.IsMatch(question))) return null;
+            if (canBrowse && received > 0 && (question.Contains("打开") || question.Contains("读") ||
+                (AddressQuestion.IsMatch(question) && question.Contains("看")))) return null;
             return new ChatEntry { Role = "assistant", Content = received > 0
                 ? "看到你贴的网址了。页面正文我还没读到。"
                 : "这条消息里还没看到网址。把链接粘贴过来，或者在知乎页面点「和知乎娘聊聊这篇帖子」把帖子带过来就好。" };

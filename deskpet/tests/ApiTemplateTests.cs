@@ -32,6 +32,15 @@ internal static class ApiTemplateTests
         if (!ok) throw new InvalidOperationException(detail);
     }
 
+    private static RadioButton Usage(FrameworkElement root, string feature, string grade)
+    {
+        root.UpdateLayout();
+        string name = feature + " · " + grade;
+        var button = Controls<RadioButton>(root).SingleOrDefault(r => AutomationProperties.GetName(r) == name);
+        if (button == null) throw new InvalidOperationException("Missing usage control: " + name);
+        return button;
+    }
+
     private static void SelectProfile(FrameworkElement root, string id)
     {
         var picker = Controls<ComboBox>(root).Single(c => AutomationProperties.GetName(c) == "接口配置");
@@ -58,13 +67,24 @@ internal static class ApiTemplateTests
             Directory.CreateDirectory(migratedDir);
             File.WriteAllText(Path.Combine(migratedDir,"desktop.json"),"{\"QuickChatLookup\":true,\"MuteKnowledge\":true}");
             var migrated = DesktopPreferences.Load(migratedDir);
-            Check(!migrated.ModelProfile && !migrated.ModelSearch && migrated.ModelImages && migrated.ModelBond && migrated.ModelInitiative && migrated.ModelReadingChoice && migrated.MuteKnowledge,
+            Check(!migrated.ModelProfile && migrated.SearchGrade == UsageGrade.Quick && migrated.ImageGrade == UsageGrade.Autonomous &&
+                migrated.KnowledgeGrade == UsageGrade.Off && migrated.ReadingGrade == UsageGrade.Off && migrated.AllowPublicBrowsing,
                 "A v0.25 quick preference migrates the two original choices only");
             migrated.ModelSearch = true; migrated.Save(migratedDir);
             migrated = DesktopPreferences.Load(migratedDir);
             Check(!File.ReadAllText(Path.Combine(migratedDir,"desktop.json")).Contains("QuickChatLookup") &&
                 migrated.ModelSearch && !migrated.ModelProfile && migrated.ModelImages && migrated.MuteKnowledge,
                 "A split preference survives migration and a save/restart");
+            File.WriteAllText(Path.Combine(migratedDir, "desktop.json"),
+                "{\"ModelSearch\":true,\"ModelImages\":false,\"AllowZhihuReading\":true,\"ModelReadingChoice\":false,\"ModelKnowledge\":false,\"ModelLearning\":false}");
+            migrated = DesktopPreferences.Load(migratedDir);
+            Check(migrated.SearchGrade == UsageGrade.Autonomous && migrated.ImageGrade == UsageGrade.Quick &&
+                migrated.ReadingGrade == UsageGrade.Quick && migrated.KnowledgeGrade == UsageGrade.Quick, "v0.27 enabled, fast and local modes migrate");
+            migrated.AllowZhihuReading = false; migrated.MuteKnowledge = true;
+            migrated.AllowZhihuReading = true; migrated.MuteKnowledge = false; migrated.Save(migratedDir);
+            Check(migrated.ReadingGrade == UsageGrade.Quick && migrated.KnowledgeGrade == UsageGrade.Quick &&
+                !File.ReadAllText(Path.Combine(migratedDir, "desktop.json")).Contains("ModelLearning"),
+                "Older pause/resume controls preserve their selected methods, retired memory switch drops from next save");
             var zhihu = service.Profiles.Single(p => p.BaseUrl == "https://developer.zhihu.com/v1");
             service.SaveProfile(zhihu.Id, "我的直答", zhihu.BaseUrl, zhihu.Model, "dummy-zhihu-key");
             panel = new DeskPanel(service);
@@ -75,20 +95,37 @@ internal static class ApiTemplateTests
                 VisibleMessage(root, "DeepSeek", "API Key", "api.deepseek.com") &&
                 VisibleMessage(root, service.ChatDataDirectory), "first open is the active DeepSeek profile and shows the real data path");
             Press(root, "用量");
-            var usage = Controls<CheckBox>(root).ToDictionary(c => AutomationProperties.GetName(c));
-            Check(usage.Count == 9 && usage.Values.All(c => c.IsChecked == true), "Nine independently enabled model features");
-            usage["公开搜索"].IsChecked = false;
-            usage["聊天记忆整理"].IsChecked = false;
-            usage["对话亲密度"].IsChecked = false;
-            usage["主动来信"].IsChecked = false;
-            usage["自主阅读选帖"].IsChecked = false;
+            Check(Usage(root, "公开搜索", "她自己查").IsChecked == true && Usage(root, "她自己看知乎", "不主动看").IsChecked == true &&
+                Usage(root, "公开网页", "允许浏览").IsChecked == true && VisibleMessage(root, "记忆", "分批"),
+                "Graded controls show current defaults; memory has no toggle");
+            Usage(root, "公开搜索", "快速查询").IsChecked = true;
+            Usage(root, "搜图与发图", "关闭").IsChecked = true;
+            Usage(root, "她自己看知乎", "自主阅读").IsChecked = true;
+            Check(VisibleMessage(root, "连续翻页", "后续"), "Autonomous reading states its currently available behavior");
+            Usage(root, "她自己看知乎", "半自动").IsChecked = true;
+            Usage(root, "看山小知识", "本机挑").IsChecked = true;
+            Usage(root, "公开网页", "关闭").IsChecked = true;
+            Usage(root, "对话亲密度", "暂停变化").IsChecked = true;
+            Usage(root, "主动来信", "暂停").IsChecked = true;
             var saved = DesktopPreferences.Load(dir);
-            Check(!saved.ModelSearch && saved.ModelProfile && saved.ModelImages && !saved.ModelLearning &&
-                saved.ModelKnowledge && saved.ModelAgenda && !saved.ModelBond && !saved.ModelInitiative && !saved.ModelReadingChoice &&
-                VisibleMessage(root, "在知乎搜柯南"), "Separate preferences persist immediately");
+            Check(saved.SearchGrade == UsageGrade.Quick && saved.ImageGrade == UsageGrade.Off && saved.ModelProfile && !saved.AllowPublicBrowsing &&
+                saved.KnowledgeGrade == UsageGrade.Quick && saved.ReadingGrade == UsageGrade.Quick && saved.ModelAgenda && !saved.ModelBond &&
+                !saved.ModelInitiative && saved.MuteLetters, "Each independently selected grade and its existing behavior persist immediately");
+            panel.SetReadingAllowed(false); panel.SetKnowledgeAllowed(false);
+            Check(Usage(root, "她自己看知乎", "不主动看").IsChecked == true && Usage(root, "看山小知识", "不自动弹").IsChecked == true,
+                "Other notebook and desktop entry points update an already open usage view");
+            panel.SetReadingAllowed(true); panel.SetKnowledgeAllowed(true);
+            Usage(root, "公开搜索", "关闭").IsChecked = true;
             Press(root, "接口"); Press(root, "用量");
-            Check(Controls<CheckBox>(root).Single(c => AutomationProperties.GetName(c) == "公开搜索").IsChecked == false,
-                "Usage view restores the search setting when reopened");
+            Check(Usage(root, "公开搜索", "关闭").IsChecked == true && Usage(root, "她自己看知乎", "半自动").IsChecked == true &&
+                Usage(root, "搜图与发图", "关闭").IsChecked == true && Usage(root, "看山小知识", "本机挑").IsChecked == true &&
+                DesktopPreferences.Load(dir).SearchGrade == UsageGrade.Off, "Reopening the settings retains the three-way preferences");
+            using (var locked = new FileStream(Path.Combine(dir, "desktop.json.tmp"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {
+                Usage(root, "她自己看知乎", "自主阅读").IsChecked = true;
+                Check(Usage(root, "她自己看知乎", "半自动").IsChecked == true && VisibleMessage(root, "保存失败") &&
+                    panel.DesktopPrefs.ReadingGrade == UsageGrade.Quick && DesktopPreferences.Load(dir).ReadingGrade == UsageGrade.Quick,
+                    "A failed choice write restores the selected control and keeps live and persisted reading preferences intact");
+            }
             Press(root, "接口");
             Press(root, "试聊一句");
             Check(VisibleMessage(root, "请填写", "API Key") && service.History.Count == 0 && !service.ActiveProfile.HasKey,

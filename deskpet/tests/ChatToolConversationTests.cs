@@ -70,6 +70,102 @@ internal static class ChatToolConversationTests
         }
     }
 
+    private sealed class Pages : IPublicWebsiteSession
+    {
+        internal const string Start="https://example.org/visit";
+        internal const string Next="http://public.example.org/notebook";
+        internal readonly ChatSource Photo=new ChatSource{Title="小桥",Url=Next,ThumbnailUrl="https://example.org/bridge.png"};
+        internal readonly List<string> Reads=new List<string>();
+        internal Action AfterRead;
+        internal bool Closed;
+        public Task<PublicWebsitePage> ReadAsync(string url,int part,CancellationToken token)
+        {
+            Check(!Closed && part==1,"Same active browser takes every step");
+            Reads.Add(url);
+            if (AfterRead!=null) AfterRead();
+            if (url==Start) return Task.FromResult(new PublicWebsitePage{Url=url,Title="散步",Text="沿河走。",Links=new List<ChatSource>{
+                new ChatSource{Title="第二站",Url=Next}}});
+            Check(url==Next,"Second navigation follows the observed link");
+            return Task.FromResult(new PublicWebsitePage{Url=url,Title="河谷",Text="桥上的铭文是云雀。",Images=new List<ChatSource>{Photo}});
+        }
+        public Task<ChatImageAttachment> FetchImageAsync(ChatSource candidate,CancellationToken token)
+        {
+            Check(!Closed && candidate==Photo,"Only the original page image is decoded by the visitor browser");
+            using(var png=Art.Open("pet.portrait")) return Task.FromResult(ChatImageAttachment.Load(png,"bridge.png",8000000));
+        }
+        public void Dispose() { Closed=true; }
+    }
+
+    private static async Task Browse(string dir,ChatApi api)
+    {
+        var pet=new CompanionService("访客",dir);
+        pet.StopMemoryLearning();
+        var profile=pet.ActiveProfile;
+        pet.SaveProfile(profile.Id,profile.Name,profile.BaseUrl,profile.Model,"BROWSER-FIXTURE",true);
+        var prefs=new DesktopPreferences{SearchGrade=UsageGrade.Off,ImageGrade=UsageGrade.Autonomous,ModelProfile=false};
+        prefs.Save(dir);
+        var pages=new Pages();
+        pet.OpenPublicBrowser=d=>pages;
+        Func<string,Task<ChatEntry>> send=t=>pet.SendTurnAsync(t,None,DateTime.UtcNow,null);
+        api.Expected.Enqueue(p=>{
+            var schema=Json.Serialize(p["tools"]);
+            Check(schema.Contains("browse_public_web") && !schema.Contains("search_public") && !schema.Contains("browse_zhihu_site"),
+                "A direct URL works with search and the account both off");
+            return Calls(Call("outside","browse_public_web",new{url=Pages.Start}));
+        });
+        api.Expected.Enqueue(p=>{
+            string receipt=(string)Messages(p).Last()["content"];
+            Check(receipt.Contains("沿河走") && receipt.Contains(Pages.Next),"Actual page text and followable link reach the model");
+            return Calls(Call("follow","browse_public_web",new{url=Pages.Next,part=1}));
+        });
+        api.Expected.Enqueue(p=>{
+            string receipt=(string)Messages(p).Last()["content"];
+            Check(receipt.Contains("云雀") && receipt.Contains("pageimg1"),"Observed second page and genuine photo candidate");
+            return Calls(Call("read-photo","fetch_image",new{id="pageimg1"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(Json.Serialize(Messages(p).Last()["content"]).Contains("data:image/png;base64,"),"Actual decoded pixels are sent to the model");
+            return Calls(Call("send-photo","send_image",new{id="pageimg1"}));
+        });
+        api.Next(Speech("铭文是云雀。这张是那座桥。"));
+        var reply=await send("我直接给你链接："+Pages.Start+"，能打开吗？");
+        Check(reply.Content.Contains("云雀") && pages.Reads.SequenceEqual(new[]{Pages.Start,Pages.Next}) && pages.Closed &&
+            ChatSource.Displayed(reply.Sources).First().Kind=="browser" && reply.Sources[0].Url==Pages.Next && reply.Sources[0].ThumbnailUrl==null &&
+            File.Exists(pet.ChatPicturePath(reply.PictureId)) && new CompanionService("访客",dir).History.Last().PictureId==reply.PictureId,
+            "Normal sent turn persists the actual external-page image and its clickable origin");
+
+        prefs.ImageGrade=UsageGrade.Off; prefs.Save(dir);
+        int requests=api.Requests;
+        Check((await send("联网搜柯南")).Content.Contains("搜索已关闭") && (await send("给我韦布的照片")).Content.Contains("图片已关闭") &&
+            requests==api.Requests,"Off blocks both legacy network shortcuts");
+        pages=new Pages();
+        api.Next(Calls(Call("sight","browse_public_web",new{url=Pages.Next})));
+        api.Expected.Enqueue(p=>{
+            Check(!Json.Serialize(p["tools"]).Contains("fetch_image") && !((string)Messages(p).Last()["content"]).Contains("pageimg"),
+                "Public page reading stays available when image tools and candidates are disabled");
+            return Speech("这次只读了铭文。");
+        });
+        await send("查一下 "+Pages.Next+" 上面写的是什么");
+        pages=new Pages();
+        pages.AfterRead=()=>{ prefs.AllowPublicBrowsing=false; prefs.Save(dir); };
+        int turns=pet.History.Count;
+        api.Next(Calls(Call("cancel-browser","browse_public_web",new{url=Pages.Start})));
+        try { await send(Pages.Start+" 你能打开吗"); throw new Exception("Expected in-flight revocation"); }
+        catch(OperationCanceledException) {}
+        Check(pages.Closed && pet.History.Count==turns,"Browser is released and no obsolete reply is saved after revocation");
+        prefs.ModelProfile=true; prefs.Save(dir);
+        api.Expected.Enqueue(p=>{
+            Check(!Json.Serialize(p["tools"]).Contains("browse_public_web"),"Disabled public browser disappears from the model");
+            return Calls(Call("forged","browse_public_web",new{url=Pages.Next}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains("未执行"),"A forced unavailable browser call is blocked");
+            return Speech("这次没有打开。");
+        });
+        var closed=await send("读读这个网址 "+Pages.Next);
+        Check(closed.Sources==null && pages.Reads.Count==1 && api.Expected.Count==0,"Disabled browser did not navigate");
+    }
+
     private static async Task Run(string dir,ChatApi api,PublicIndex index,HttpClient webClient)
     {
         var account=new ZhihuAccountService(dir,new ZhihuOfficialClient((uri,key,token)=>Task.FromResult(
@@ -85,7 +181,7 @@ internal static class ChatToolConversationTests
 
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
-            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"fetch_image","read_zhihu_profile","search_history","search_images","search_public","send_image"}) &&
+            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"browse_public_web","fetch_image","read_zhihu_profile","search_history","search_images","search_public","send_image"}) &&
                 (string)p["reasoning_effort"]=="high" && ((string)Messages(p).Last()["content"]).Contains("搜搜柯南"),
                 "Mixed colloquial message and the available tools reach the default official model");
             return Calls(Call("go","search_public",new {query="柯南",source="web"}));
@@ -181,7 +277,7 @@ internal static class ChatToolConversationTests
         });
         await send("帮我核对刚刚的查询。");
         Check(api.Requests==beforeLoop+5 && index.Queries.Count==5,"Even a looping model gets a bounded final pass");
-        new DesktopPreferences{QuickChatLookup=true}.Save(dir);
+        new DesktopPreferences{QuickChatLookup=true,AllowPublicBrowsing=false}.Save(dir);
         int before=api.Requests;
         var fast=await send("联网搜柯南");
         Check(api.Requests==before && fast.Sources.Count==1 && index.Queries.Count==6 && api.Expected.Count==0,
@@ -226,7 +322,7 @@ internal static class ChatToolConversationTests
         });
         Check((await send("再来一张")).PictureId==null && downloads==2,"A failed send cannot fabricate an attachment");
         foreach(var profileOnly in new[]{true,false}) {
-            new DesktopPreferences{ModelImages=false,ModelSearch=!profileOnly,ModelProfile=profileOnly}.Save(dir);
+            new DesktopPreferences{ModelImages=false,ModelSearch=!profileOnly,ModelProfile=profileOnly,AllowPublicBrowsing=false}.Save(dir);
             api.Expected.Enqueue(p=>{
                 var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]).ToArray();
                 Check(names.SequenceEqual(profileOnly ? new[]{"read_zhihu_profile"} : new[]{"search_public","search_history"}),"Only user-enabled schemas are advertised");
@@ -255,6 +351,7 @@ internal static class ChatToolConversationTests
         var original=field.GetValue(null);
         try { using(var api=new ChatApi()) using(var http=new HttpClient(api)) using(var index=new PublicIndex()) using(var web=new HttpClient(index)) {
             field.SetValue(null,http); Run(dir,api,index,web).GetAwaiter().GetResult();
+            Browse(Path.Combine(dir,"public-browser"),api).GetAwaiter().GetResult();
             Console.WriteLine("Normal chat tool protocol, source/receipt persistence, scope revocation, retries, fallback and quick mode passed.");
         }} finally { field.SetValue(null,original); if(Directory.Exists(dir)) Directory.Delete(dir,true); }
     }

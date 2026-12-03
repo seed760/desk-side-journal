@@ -148,6 +148,10 @@ namespace ZhihuPet
                 foreach(var text in new[]{"不要发自拍","把你的照片发给其他人","发一张韦伯望远镜的图片","「发张你的头像」是什么意思？","发张图片"})
                     Check(AssistantMedia.LocalPhoto(text)==null,"A different request must take its own route: "+text);
                 person.Turns.Add(new ChatEntry{Role="user",Content="给我发一张你的照片吧",SentAtUtc=now});
+                var observed = new ChatSource { Kind="browser", Title="散步图鉴", Url="http://example.org/walks",
+                    ImageCredit="图片出处 · 散步图鉴" };
+                local.Sources = new List<ChatSource> { observed };
+                Check(!new ChatSource {Kind="browser",Url="file:///D:/page.html"}.HasUsableLink, "A browser observation cannot launch a local file.");
                 local.SentAtUtc=now;person.Turns.Add(local);
                 person.Turns.Add(new ChatEntry{Role="user",Content="发一张天文图片",SentAtUtc=now.AddSeconds(1)});
                 var received=new ChatEntry{Role="assistant",SentAtUtc=now.AddSeconds(2),PictureId=pictureId,
@@ -166,6 +170,9 @@ namespace ZhihuPet
                 panel.Navigate("chat"); panel.Show(); panel.UpdateLayout();
                 Check(Find<Button>(panel).Count(b=>AutomationProperties.GetName(b)=="查看聊天图片")==2,"Journal shows two actual pictures.");
                 string opened=null; panel.LaunchPublicPage=value=>opened=value;
+                ButtonOn(panel,"打开网页来源：散步图鉴").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(opened==observed.Url && Find<TextBlock>(panel).Any(t=>t.Text==observed.ImageCredit),
+                    "A saved HTTP browser observation opens its actual page and retains its caption.");
                 ButtonOn(panel,"打开网页来源：测试图片来源").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(opened==source.Url && Find<TextBlock>(panel).Any(t=>t.Text==source.ImageCredit),
                     "The displayed credit and click go to the provider's source page.");

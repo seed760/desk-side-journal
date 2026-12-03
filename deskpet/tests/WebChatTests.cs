@@ -148,7 +148,7 @@ internal static class WebChatTests
         try {
             var pet=new CompanionService(persona,directory);
             pet.SaveProfile(null,"local","http://127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port,"local","",true);
-            new DesktopPreferences {ModelSearch=false,ModelProfile=false,ModelImages=false}.Save(directory);
+            new DesktopPreferences {ModelSearch=false,ModelProfile=false,ModelImages=false,AllowPublicBrowsing=false}.Save(directory);
             string path=Path.Combine(directory,"companion.json");
             var state=CompanionService.ReadState(path);
             state.Character(state.PersonaId).PauseEmotionalContinuity=true;

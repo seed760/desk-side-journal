@@ -940,11 +940,8 @@ internal static class ServiceTests
             api.Body = "{\"choices\":[{\"message\":{\"content\":\"听上去不错。\"}}]}";
             Send(api, last, "正好是给家人做陶杯。");
             string priorId = last.GetMemoryNodes(owner).Single(n => n.Topic == "陶艺体验").Id;
-            var learningPrefs = DesktopPreferences.Load(dir);
-            learningPrefs.ModelLearning = false; learningPrefs.Save(dir);
-            Check(last.LearnPendingMemoriesAsync(ct).Result == 0 && last.MemoryLearningStatus.Contains("暂停") &&
-                !last.History[last.History.Count - 2].LearningReviewed, "Pausing model extraction retains pending material for later");
-            learningPrefs.ModelLearning = true; learningPrefs.Save(dir);
+            // Before the graded usage page, this setting could suspend already-queued learning.
+            File.WriteAllText(Path.Combine(dir, "desktop.json"), "{\"ModelLearning\":false}");
             api.Body = WrapModel(new { notes = new[] { new {kind="shared", prior=1, topic="陶艺体验",summary="计划周末参加陶艺体验，想亲手给家人做一个陶杯。",
                 evidence=new[] {new {turn=1,quote="参加第一次陶艺体验课"},new {turn=2,quote="给家人做陶杯"} } } } });
             server = api.AcceptOne();
@@ -952,7 +949,7 @@ internal static class ServiceTests
                 last.GetMemoryNodes(owner).Single(n => n.Topic == "陶艺体验").Id == priorId &&
                 last.GetMemoryNodes(owner).Single(n => n.Id == priorId).Text.Contains("给家人") &&
                 last.GetMemoryNodes(owner).Single(n => n.Id == priorId).Evidence.Length >= 2,
-                "later grounded context refines the same note with earlier and fresh evidence");
+                "A legacy paused preference resumes normal batched learning and refines the same note with earlier and fresh evidence");
             ResetLearningTime(dir);
             api.Body = "{\"choices\":[{\"message\":{\"content\":\"记下来了。\"}}]}";
             Send(api, last, "之前还说过现在想系统学视频制作");
@@ -1101,7 +1098,7 @@ internal static class ServiceTests
         catch (Exception ex)
         {
             for (Exception current = ex; current != null; current = current.InnerException)
-                Console.Error.WriteLine(current.GetType().Name + ": " + current.Message);
+                Console.Error.WriteLine(current.GetType().Name + ": " + current.Message + Environment.NewLine + current.StackTrace);
             Environment.ExitCode = 1;
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }

@@ -397,7 +397,8 @@ namespace ZhihuPet
                 question.ForwardedQuote = forwarded;
                 var usage=DesktopPreferences.Load(DataDirectory);
                 bool canUseTools=!quick && (api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl)));
-                bool modelImages=canUseTools && usage.ModelImages;
+                bool modelImages=canUseTools && usage.ImageGrade==UsageGrade.Autonomous;
+                bool modelBrowser=canUseTools && usage.AllowPublicBrowsing;
                 if (!forwarded && discussion == null) {
                     var share = LocalMediaShare.Parse(userText,image!=null);
                     if (share!=null && (!modelImages || share.Link || image!=null || share.UserPicture))
@@ -455,21 +456,30 @@ namespace ZhihuPet
                     }, true);
                 }
                 // Model mode offers the same tools to every ordinary text conversation, including mixed or colloquial requests.
-                bool modelSearch=canUseTools && usage.ModelSearch, modelProfile=canUseTools && usage.ModelProfile;
-                bool toolChat = plainChat && (modelSearch || modelProfile || modelImages);
-                ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText) ?? (modelImages ? null : AssistantMedia.LocalPhoto(userText)) ?? SharePreviousLinks(userText,persona,scope) : null;
-                var search = plainChat && !modelSearch ? ParseSearchConversation(userText,persona,scope) : null;
-                var lookup = plainChat && (!modelSearch || !modelProfile) && search==null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
+                bool modelSearch=canUseTools && usage.SearchGrade==UsageGrade.Autonomous, modelProfile=canUseTools && usage.ModelProfile;
+                bool toolChat = plainChat && (modelSearch || modelProfile || modelImages || modelBrowser);
+                ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText,modelBrowser) ?? (modelImages ? null : AssistantMedia.LocalPhoto(userText)) ?? SharePreviousLinks(userText,persona,scope) : null;
+                // An explicit page can be opened with browsing alone, including "查一下 <URL>".
+                bool useQuickParser = plainChat && !(modelBrowser && IncomingLinkReceipt.HasAddress(userText));
+                var search = useQuickParser && !modelSearch ? ParseSearchConversation(userText,persona,scope) : null;
+                var lookup = useQuickParser && (!modelSearch || !modelProfile) && search==null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
                 if (lookup!=null && (lookup.Action==ZhihuChatAction.Search ? modelSearch : modelProfile)) lookup=null;
-                var web = plainChat && search==null && lookup == null && mediaReply == null ? ParseWebRequest(userText,persona,scope) : null;
+                var web = useQuickParser && search==null && lookup == null && mediaReply == null ? ParseWebRequest(userText,persona,scope) : null;
                 if (web!=null && (web.Images ? modelImages : modelSearch)) web=null;
+                bool directSearch=search!=null && !search.Status && !search.Withheld || web!=null && !web.Images || lookup!=null && lookup.Action==ZhihuChatAction.Search;
+                bool directImage=web!=null && web.Images;
+                if (directSearch && usage.SearchGrade==UsageGrade.Off || directImage && usage.ImageGrade==UsageGrade.Off) {
+                    mediaReply=new ChatEntry{ Role="assistant",Content=directImage ? "外部图片已关闭。可在「设置 → 用量」选择快速找图或自主找图。" :
+                        "公开搜索已关闭。可在「设置 → 用量」选择快速查询或自主搜索。" };
+                    search=null; web=null; lookup=null; directSearch=directImage=false;
+                }
                 bool boundWeb = web != null && !web.Images && Zhihu.IsConnected;
                 ChatImageAttachment receivedImage = null;
                 var recalled = new List<MemoryNode>();
                 FeelingReceipt moodReceipt = null;
                 BondChange bondReceipt = null;
                 int joyAtSend = 0;
-                ChatToolConversation tools=null;
+                using (var tools=toolChat ? new ChatToolConversation(this,atStart,persona,userText,accountRevision,usage) : null) {
                 ChatEntry answer;
                 if (search!=null)
                     answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation,quick || !usage.ModelSearch).ConfigureAwait(false);
@@ -516,7 +526,6 @@ namespace ZhihuPet
                     string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
                     context[0]["content"] += timeline.Describe(userText,personalChat,letterStatus);
                     if (toolChat) {
-                        tools=new ChatToolConversation(this,atStart,persona,userText,accountRevision,usage);
                         context[0]["content"] += tools.Guide;
                     }
                     if (plainChat && !modelProfile)
@@ -620,6 +629,7 @@ namespace ZhihuPet
                     ChatReplyBubbles.Store(answer,parts);
                 }
                 if (web != null && web.Images && answer.Sources != null) {
+                    CheckDirectUsage(directSearch,directImage,cancellation);
                     receivedImage = await AssistantMedia.FetchPictureAsync(answer.Sources,cancellation).ConfigureAwait(false);
                     if (receivedImage == null) answer.Content += "\n图片预览暂时没取到，可以点来源看原图。";
                 }
@@ -628,6 +638,8 @@ namespace ZhihuPet
                     answer.ProfileWebOwner = Zhihu.ProfileWebOwner;
                 Access(s => {
                     cancellation.ThrowIfCancellationRequested();
+                    if (tools!=null) tools.CheckUsage(cancellation);
+                    CheckDirectUsage(directSearch,directImage,cancellation);
                     if (boundWeb || search!=null || lookup != null || discussion != null || answer.ReadingScope != null) CheckZhihuAccount(accountRevision, cancellation);
                     if (!CanUseProfileEntry(answer, Zhihu.ReadingScope))
                         throw new OperationCanceledException("知乎连接已更换，这条回复已取消。");
@@ -667,6 +679,16 @@ namespace ZhihuPet
                 ScheduleMemoryLearning();
                 NotifyRelationship(atStart.PersonaId);
                 return answer;
+                }
+        }
+
+        private void CheckDirectUsage(bool search,bool image,CancellationToken token)
+        {
+            if (!search && !image) return;
+            var prefs=DesktopPreferences.Read(DataDirectory);
+            token.ThrowIfCancellationRequested();
+            if (prefs==null || search && prefs.SearchGrade==UsageGrade.Off || image && prefs.ImageGrade==UsageGrade.Off)
+                throw new OperationCanceledException("用量设置已变化，这次查询已停止。");
         }
 
         partial void ScheduleMemoryLearning();

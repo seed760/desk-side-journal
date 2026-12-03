@@ -11,6 +11,7 @@ namespace ZhihuPet
     public partial class DeskPanel
     {
         internal event Action ReadingPreferenceChanged;
+        internal event Action KnowledgePreferenceChanged;
         private ReadingResult lastReading;
         private TextBlock letterCheckStatus;
         internal void NoteDesktopInput() { service.NoteDesktopInput(DateTime.UtcNow); }
@@ -119,13 +120,30 @@ namespace ZhihuPet
         internal void SetReadingAllowed(bool allow)
         {
             if (DesktopPrefs.AllowZhihuReading == allow) return;
-            DesktopPrefs.AllowZhihuReading = allow;
-            try { DesktopPrefs.Save(service.DataDirectory); }
-            catch { DesktopPrefs.AllowZhihuReading = !allow; throw; }
-            Reader.SetEnabled(allow);
+            DesktopPrefs.SaveChoice(service.DataDirectory, p => p.AllowZhihuReading = allow);
+            ReadingChoiceSaved(false);
+            if (currentPage == "settings" && (settingsPart == "reading" || settingsPart == "usage")) RefreshStage();
+        }
+
+        private void ReadingChoiceSaved(bool modeChanged)
+        {
+            Reader.SetEnabled(DesktopPrefs.AllowZhihuReading, modeChanged);
             var changed = ReadingPreferenceChanged;
             if (changed != null) changed();
-            if (currentPage == "settings" && settingsPart == "reading") RefreshStage();
+        }
+
+        internal void SetKnowledgeAllowed(bool allow)
+        {
+            if (DesktopPrefs.MuteKnowledge == !allow) return;
+            DesktopPrefs.SaveChoice(service.DataDirectory, p => p.MuteKnowledge = !allow);
+            NotifyKnowledgeChoice();
+            if (currentPage == "settings" && settingsPart == "usage") RefreshStage();
+        }
+
+        private void NotifyKnowledgeChoice()
+        {
+            var changed = KnowledgePreferenceChanged;
+            if (changed != null) changed();
         }
 
         private void SetReadingPace(int pace)
@@ -172,10 +190,10 @@ namespace ZhihuPet
                 catch (Exception ex) { allow.IsChecked = DesktopPrefs.AllowZhihuReading; ReadingFeedback(ex.Message); }
             };
             controls.Children.Add(allow);
-            var letters = new CheckBox { Content = "允许她偶尔来信", IsChecked = !DesktopPrefs.MuteLetters,
+            var letters = new CheckBox { Content = "允许她偶尔来信", IsChecked = !DesktopPrefs.MuteLetters && DesktopPrefs.ModelInitiative,
                 FontSize = 14, FontFamily = Paper.Face, Foreground = Paper.Ink, Margin = new Thickness(0,6,0,0) };
             letters.ToolTip = "来信和看山小知识分别累计 10–45 个在线分钟。她可以只说一句、分成 2–10 个短气泡，也可以保持安静。休息、专注、收起或退出会暂停，下次接着算。";
-            var occasions = new WrapPanel { Margin = new Thickness(18, 5, 0, 0), IsEnabled = !DesktopPrefs.MuteLetters };
+            var occasions = new WrapPanel { Margin = new Thickness(18, 5, 0, 0), IsEnabled = letters.IsChecked == true };
             var topics = Paper.Text("来信可以聊", 13, Paper.Ink);
             topics.Margin = new Thickness(0, 0, 12, 3); occasions.Children.Add(topics);
             occasions.Children.Add(LetterSource("待办", "偶尔提起手记中的安排。截止提醒仍在提醒栏单独显示。",
@@ -185,11 +203,10 @@ namespace ZhihuPet
             occasions.Children.Add(LetterSource("天气", "只用天气页最近查到的观测。",
                 () => DesktopPrefs.MuteWeatherLetters, v => DesktopPrefs.MuteWeatherLetters = v));
             letters.Click += delegate {
-                bool previous = DesktopPrefs.MuteLetters;
-                DesktopPrefs.MuteLetters = letters.IsChecked != true;
-                try { DesktopPrefs.Save(service.DataDirectory); }
-                catch (Exception ex) { DesktopPrefs.MuteLetters = previous; letters.IsChecked = !previous; ReadingFeedback(ex.Message); }
-                occasions.IsEnabled = !DesktopPrefs.MuteLetters;
+                bool enabled = letters.IsChecked == true;
+                try { DesktopPrefs.SaveChoice(service.DataDirectory, p => { p.ModelInitiative = enabled; p.MuteLetters = !enabled; }); }
+                catch (Exception ex) { letters.IsChecked = !DesktopPrefs.MuteLetters && DesktopPrefs.ModelInitiative; ReadingFeedback(ex.Message); }
+                occasions.IsEnabled = letters.IsChecked == true;
                 Reader.SetInitiativeEnabled(DesktopPrefs.ModelInitiative);
                 RefreshLetterCheck();
             };

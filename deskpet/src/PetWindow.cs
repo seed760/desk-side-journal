@@ -344,8 +344,9 @@ namespace ZhihuPet
             Add(menu, "记忆星图", delegate { OpenPage("memory"); });
             Add(menu, "待机时分享小知识", delegate
             {
-                prefs.MuteKnowledge = !prefs.MuteKnowledge;
-                HideKnowledge(); DelayKnowledge(); Persist();
+                try { panel.SetKnowledgeAllowed(prefs.MuteKnowledge); }
+                catch (IOException) { ReportSaveFailure(); }
+                catch (UnauthorizedAccessException) { ReportSaveFailure(); }
             }, !prefs.MuteKnowledge);
             Add(menu, "模型、人格与记忆", delegate { OpenPage("settings"); });
             menu.Items.Add(new Separator());
