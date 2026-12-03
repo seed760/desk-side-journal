@@ -27,11 +27,12 @@ namespace ZhihuPet
         internal DesktopOccasion Occasion;
         internal RecentLetterConversation Recent;
         internal string NodeId, Text, InteractionPreference, TopicId, Feeling, WitnessId, Evidence, VoiceTexture, RecentNotes;
+        internal bool OwnThought;
         internal long ConversationRevision, AttemptUtcTicks;
 
         internal string Receipt
         {
-            get { return Recent != null ? Recent.Receipt : Occasion != null ? Occasion.Key : TopicId != null ? "topic:" + TopicId : NodeId != null ? "quiet:" + NodeId : "moment:" + WitnessId; }
+            get { return OwnThought ? "thought:"+AttemptUtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture) : Recent != null ? Recent.Receipt : Occasion != null ? Occasion.Key : TopicId != null ? "topic:" + TopicId : NodeId != null ? "quiet:" + NodeId : "moment:" + WitnessId; }
         }
     }
 
@@ -108,7 +109,7 @@ namespace ZhihuPet
             if (letter == null || letter.AfterRound < 0 || String.IsNullOrEmpty(letter.Receipt)) return false;
             if (letter.Binding == null) {
                 bool local = DesktopOccasion.Receipt.IsMatch(letter.Receipt) && !letter.Receipt.StartsWith("occasion:profile:");
-                return (local || RecentLetterConversation.ValidReceipt(letter.Receipt) || Regex.IsMatch(letter.Receipt,@"\A(?:(?:quiet|topic|moment):[0-9a-f]{32}|aside:[0-9a-f]{64})\z")) &&
+                return (local || RecentLetterConversation.ValidReceipt(letter.Receipt) || Regex.IsMatch(letter.Receipt,@"\A(?:(?:quiet|topic|moment):[0-9a-f]{32}|aside:[0-9a-f]{64}|thought:[0-9]{1,19})\z")) &&
                     letter.Title == null && letter.Url == null && (letter.Body == null || BriefLetter(letter.Body));
             }
             if (letter.Binding.Length == 0) return false;
@@ -203,84 +204,104 @@ namespace ZhihuPet
 
         internal QuietLetterSeed ReserveQuietLetter(DateTime now, List<DesktopOccasion> occasions, double variety, out LetterOutcome reason, bool newTopic = false)
         {
-            var why = LetterOutcome.None;
-            var reserved = Access(s => {
-                var model = ConfiguredModel(s);
-                if (model == null) { why=LetterOutcome.NoModel; return null; }
-                if (!LetterDue(s, now) || (s.QuietLetterAttemptUtcTicks > 0 &&
-                    now.ToUniversalTime().Ticks - s.QuietLetterAttemptUtcTicks < MinimumLetterInterval.Ticks)) { why=LetterOutcome.RecentLetter; return null; }
-                var owner = s.Character(s.PersonaId);
+            var choices=ReserveLetterChoices(now,occasions,newTopic,false,out reason);
+            if (choices==null) return null;
+            var personal=choices.FirstOrDefault(s=>s.Occasion==null);
+            var desk=choices.Where(s=>s.Occasion!=null).GroupBy(s=>s.Occasion.Kind).Select(g=>g.First()).ToArray();
+            if (desk.Length==0 || personal!=null && (personal.TopicId!=null || personal.WitnessId!=null || variety<.5)) return personal;
+            double draw=personal==null ? variety : (variety-.5)*2;
+            var chosen=desk[Math.Min(desk.Length-1,(int)(Math.Max(0,draw)*desk.Length))];
+            return MarkOccasionAttempt(chosen,now) ? chosen : null;
+        }
+
+        internal List<QuietLetterSeed> ReserveLetterChoices(DateTime now,List<DesktopOccasion> occasions,bool newTopic,bool allowThought,out LetterOutcome reason)
+        {
+            var why=LetterOutcome.None;
+            var choices=Access(s=>{
+                var model=ConfiguredModel(s);
+                if (model==null) { why=LetterOutcome.NoModel; return null; }
+                if (!LetterDue(s,now) || s.QuietLetterAttemptUtcTicks>0 && now.ToUniversalTime().Ticks-s.QuietLetterAttemptUtcTicks<MinimumLetterInterval.Ticks)
+                    { why=LetterOutcome.RecentLetter; return null; }
+                var owner=s.Character(s.PersonaId);
                 why=ConversationPause(owner,now);
                 if (why!=LetterOutcome.None) return null;
-                var visible = owner.Memories.Where(n => VisibleMemory(n, null, now));
-                var preference = visible.Where(n => IsInteractionPreference(n) && !PrivateDetails.IsMatch(n.Text))
-                    .OrderByDescending(n => n.UpdatedUtc).FirstOrDefault();
-                var letters = owner.Letters ?? new List<ChatLetter>();
-                var topic = owner.OpenTopic;
-                bool follow = !newTopic && TopicReady(owner, now);
-                var witness = newTopic ? null : FeelingWitness(owner, now, follow);
-                string quote = witness == null ? null : owner.Feeling.Quote;
-                var sent = new HashSet<string>(letters.Where(l => l.Binding == null).Select(l => l.Receipt));
-                var notes = visible.Where(n => (n.Kind == MemoryKind.Interest || n.Kind == MemoryKind.Shared) &&
-                    !IsInteractionPreference(n) && LetterMaterial(n.Text) && (n.Evidence ?? new string[0]).All(LetterMaterial) &&
-                    n.UpdatedUtc.ToUniversalTime() >= now.ToUniversalTime().AddDays(-30) &&
-                    (!newTopic || n.UpdatedUtc.ToUniversalTime() < now.ToUniversalTime()-RecentLetterConversation.Window) &&
-                    !sent.Contains("quiet:" + n.Id) && !owner.Turns.Any(t => t.Role == "user" && t.MemoryIds != null &&
-                        t.MemoryIds.Contains(n.Id) && sent.Contains("moment:" + t.LearningId)));
-                // Prefer the particular detail that is still on her mind over another unrelated, newer star.
-                var basis = notes.OrderByDescending(n => quote != null && witness.MemoryIds != null && witness.MemoryIds.Contains(n.Id))
-                    .ThenByDescending(n => n.Kind == MemoryKind.Shared).ThenByDescending(n => n.UpdatedUtc).FirstOrDefault();
-                bool revisit = !follow && witness != null && !sent.Contains("moment:" + witness.LearningId) &&
-                    !(witness.MemoryIds ?? new List<string>()).Any(id => sent.Contains("quiet:" + id)) &&
-                    (basis == null || witness.MemoryIds == null || !witness.MemoryIds.Contains(basis.Id));
-                bool useNode = !follow && !revisit && basis != null;
-                string text = follow ? topic.Quote + (topic.NewPlan == null ? "" : "\n后来改约：" + topic.NewPlan) :
-                    revisit ? quote : useNode ? basis.Text : null;
-                DesktopOccasion occasion = null;
-                if (occasions != null && !follow && !revisit && (text == null || variety >= .5 && letters.Count != 0)) {
-                    var attempted = owner.OccasionAttempts ?? new List<OccasionAttempt>();
-                    var available = occasions.Where(o => !letters.Any(l => l.Receipt == o.Key || o.Post != null &&
-                        l.Binding == o.Binding && l.Receipt == ZhihuOfficialClient.PostKey(o.Post.Url)) &&
-                        !attempted.Any(a => a.Key == o.Key && now-a.AtUtc < TimeSpan.FromDays(1))).GroupBy(o => o.Kind).ToList();
-                    if (available.Count != 0) {
-                        // If half the draw was reserved for a personal memory, spread the
-                        // remaining half across all available desktop source types.
-                        double categoryDraw = text == null ? variety : (variety - .5) * 2;
-                        int index = Math.Min(available.Count-1,(int)(Math.Max(0,categoryDraw)*available.Count));
-                        occasion = available[index].First();
-                        text = null; useNode = false;
-                        owner.OccasionAttempts = attempted.Where(a => now-a.AtUtc < TimeSpan.FromDays(1)).OrderByDescending(a=>a.AtUtc).Take(255).ToList();
-                        owner.OccasionAttempts.Add(new OccasionAttempt {Key=occasion.Key,AtUtc=now});
-                    }
+                var visible=owner.Memories.Where(n=>VisibleMemory(n,null,now)).ToList();
+                var preference=visible.Where(n=>IsInteractionPreference(n) && !PrivateDetails.IsMatch(n.Text)).OrderByDescending(n=>n.UpdatedUtc).FirstOrDefault();
+                var letters=owner.Letters ?? new List<ChatLetter>();
+                var sent=new HashSet<string>(letters.Where(l=>l.Binding==null).Select(l=>l.Receipt));
+                var topic=owner.OpenTopic;
+                bool follow=!newTopic && TopicReady(owner,now);
+                var witness=newTopic ? null : FeelingWitness(owner,now,follow);
+                string quote=witness==null ? null : owner.Feeling.Quote;
+                var notes=visible.Where(n=>(n.Kind==MemoryKind.Interest || n.Kind==MemoryKind.Shared) && !IsInteractionPreference(n) &&
+                    LetterMaterial(n.Text) && (n.Evidence ?? new string[0]).All(LetterMaterial) && n.UpdatedUtc.ToUniversalTime()>=now.ToUniversalTime().AddDays(-30) &&
+                    (!newTopic || n.UpdatedUtc.ToUniversalTime()<now.ToUniversalTime()-RecentLetterConversation.Window) &&
+                    !sent.Contains("quiet:"+n.Id) && !owner.Turns.Any(t=>t.Role=="user" && t.MemoryIds!=null && t.MemoryIds.Contains(n.Id) && sent.Contains("moment:"+t.LearningId)))
+                    .OrderByDescending(n=>witness!=null && witness.MemoryIds!=null && witness.MemoryIds.Contains(n.Id))
+                    .ThenByDescending(n=>n.Kind==MemoryKind.Shared).ThenByDescending(n=>n.UpdatedUtc).Take(3).ToList();
+                var pool=new List<QuietLetterSeed>();
+                if (follow) pool.Add(new QuietLetterSeed{TopicId=topic.Id,Text=topic.Quote+(topic.NewPlan==null ? "" : "\n后来改约："+topic.NewPlan)});
+                if (witness!=null && !sent.Contains("moment:"+witness.LearningId) &&
+                    !(witness.MemoryIds ?? new List<string>()).Any(id=>sent.Contains("quiet:"+id) || notes.Any(n=>n.Id==id)))
+                    pool.Add(new QuietLetterSeed{WitnessId=witness.LearningId,Text=quote,Evidence=quote});
+                pool.AddRange(notes.Select(n=>new QuietLetterSeed{NodeId=n.Id,Text=n.Text,Evidence=(n.Evidence ?? new string[0]).LastOrDefault()}));
+                if (occasions!=null) {
+                    var attempted=owner.OccasionAttempts ?? new List<OccasionAttempt>();
+                    var available=occasions.Where(o=>!letters.Any(l=>l.Receipt==o.Key || o.Post!=null && l.Binding==o.Binding && l.Receipt==ZhihuOfficialClient.PostKey(o.Post.Url)) &&
+                        !attempted.Any(a=>a.Key==o.Key && now-a.AtUtc<TimeSpan.FromDays(1)));
+                    var desktop=available.Where(o=>o.Kind!="profile").GroupBy(o=>o.Kind).SelectMany(group=>group.Take(2));
+                    var profile=available.Where(o=>o.Kind=="profile").GroupBy(o=>o.Access.Sources.First()).Select(group=>group.First());
+                    pool.AddRange(desktop.Concat(profile).Select(o=>new QuietLetterSeed{Occasion=o}));
                 }
-                if (text == null && occasion == null) { why=LetterOutcome.NoMaterial; return null; }
-                bool relatedFeeling = quote != null && text != null && (revisit || useNode && witness.MemoryIds != null &&
-                    witness.MemoryIds.Contains(basis.Id) || follow && topic.Quote.Contains(quote));
-                string evidence = revisit || relatedFeeling ? quote : useNode && basis.Evidence != null ?
-                    basis.Evidence.LastOrDefault() : null;
-                var mood = CharacterAffect.At(owner, now);
-                s.QuietLetterAttemptUtcTicks = now.ToUniversalTime().Ticks;
-                return new QuietLetterSeed { Model = model, NodeId = useNode ? basis.Id : null, Text = text, Occasion = occasion,
-                    TopicId = follow ? topic.Id : null, WitnessId = revisit ? witness.LearningId : null,
-                    Evidence = evidence == null ? null : Clip(evidence, 96),
-                    Feeling = relatedFeeling ? FeelingContext(owner, text, now, true) : null,
-                    VoiceTexture = mood.PresentDisposition(relatedFeeling),
-                    RecentNotes = String.Join("、", letters.Where(l => l.Binding == null && l.Body != null &&
-                        l.SentAtUtc >= now.ToUniversalTime().AddDays(-2) && l.SentAtUtc <= now.ToUniversalTime())
-                        .Reverse().Take(2).Select(l => ConversationVoice.EndsWithQuestion(l.Body) ? "问了问题" :
-                            l.HasSegments ? "分开说了几句" : "留了一句话")),
-                    InteractionPreference = preference == null ? null : preference.Text,
-                    AttemptUtcTicks = s.QuietLetterAttemptUtcTicks,
-                    ConversationRevision = s.ConversationRevision, Persona = new ReadingPersonaSnapshot {
-                        Persona = owner.Snapshot(), Revision = s.PersonaRevision } };
-            }, true, seed => seed != null);
-            reason = why;
-            return reserved;
+                if (allowThought) pool.Add(new QuietLetterSeed{OwnThought=true});
+                if (pool.Count==0) { why=LetterOutcome.NoMaterial; return null; }
+                var mood=CharacterAffect.At(owner,now);
+                var persona=new ReadingPersonaSnapshot{Persona=owner.Snapshot(),Revision=s.PersonaRevision};
+                var shape=String.Join("、",letters.Where(l=>l.Binding==null && l.Body!=null && l.SentAtUtc>=now.ToUniversalTime().AddDays(-2) && l.SentAtUtc<=now.ToUniversalTime())
+                    .Reverse().Take(2).Select(l=>ConversationVoice.EndsWithQuestion(l.Body) ? "问了问题" : l.HasSegments ? "分开说了几句" : "留了一句话"));
+                s.QuietLetterAttemptUtcTicks=now.ToUniversalTime().Ticks;
+                foreach (var seed in pool) {
+                    bool related=quote!=null && (seed.WitnessId!=null || seed.NodeId!=null && witness.MemoryIds!=null && witness.MemoryIds.Contains(seed.NodeId) ||
+                        seed.TopicId!=null && topic.Quote.Contains(quote));
+                    if (related) { seed.Evidence=quote; seed.Feeling=FeelingContext(owner,seed.Text,now,true); }
+                    if (seed.Evidence!=null) seed.Evidence=Clip(seed.Evidence,96);
+                    seed.Model=model; seed.Persona=persona; seed.ConversationRevision=s.ConversationRevision;
+                    seed.AttemptUtcTicks=s.QuietLetterAttemptUtcTicks; seed.InteractionPreference=preference==null ? null : preference.Text;
+                    seed.VoiceTexture=mood.PresentDisposition(related); seed.RecentNotes=shape;
+                }
+                return pool;
+            },true,pool=>pool!=null);
+            reason=why;
+            return choices;
+        }
+
+        internal bool MarkOccasionAttempt(QuietLetterSeed seed,DateTime now)
+        {
+            return Access(s=>{
+                if (!CurrentSeed(s,seed)) return false;
+                var p=s.Character(s.PersonaId);
+                p.OccasionAttempts=(p.OccasionAttempts ?? new List<OccasionAttempt>()).Where(a=>now-a.AtUtc<TimeSpan.FromDays(1) && a.Key!=seed.Receipt)
+                    .OrderByDescending(a=>a.AtUtc).Take(255).ToList();
+                p.OccasionAttempts.Add(new OccasionAttempt{Key=seed.Receipt,AtUtc=now});
+                return true;
+            },true,changed=>changed);
+        }
+
+        internal void ReleaseLetterChoice(QuietLetterSeed seed)
+        {
+            Access(s=>{
+                if (s.QuietLetterAttemptUtcTicks!=seed.AttemptUtcTicks) return false;
+                s.QuietLetterAttemptUtcTicks=0;
+                var p=s.Characters.Find(x=>x.Id==seed.Persona.Persona.Id);
+                if (p!=null && p.OccasionAttempts!=null && seed.Occasion!=null)
+                    p.OccasionAttempts.RemoveAll(a=>a.Key==seed.Receipt && a.AtUtc.Ticks/TimeSpan.TicksPerMillisecond==seed.AttemptUtcTicks/TimeSpan.TicksPerMillisecond);
+                return true;
+            },true,changed=>changed);
         }
 
         private bool CurrentSeed(CompanionState s, QuietLetterSeed seed)
         {
-            return seed != null && (seed.Recent != null || seed.Occasion != null || seed.TopicId != null || seed.NodeId != null || seed.WitnessId != null) &&
+            return seed != null && (seed.OwnThought || seed.Recent != null || seed.Occasion != null || seed.TopicId != null || seed.NodeId != null || seed.WitnessId != null) &&
                 SameReadingPersona(s, seed.Persona) && CurrentModel(s, seed.Model) &&
                 (seed.Recent == null ? s.QuietLetterAttemptUtcTicks == seed.AttemptUtcTicks :
                     (s.Character(s.PersonaId).OccasionAttempts ?? new List<OccasionAttempt>())
@@ -297,7 +318,8 @@ namespace ZhihuPet
         internal bool IsQuietLetterCurrent(QuietLetterSeed seed) { return Access(s => CurrentSeed(s, seed)); }
 
         internal LetterDelivery DeliverLetter(ReadingPersonaSnapshot snapshot, string binding, ZhihuPost post,
-            string text, string deliveryId, DateTime now, QuietLetterSeed seed = null, ReadingAccess access = null, bool autonomousPost = false)
+            string text, string deliveryId, DateTime now, QuietLetterSeed seed = null, ReadingAccess access = null, bool autonomousPost = false,
+            QuietLetterSeed selectionStamp = null)
         {
             if (seed == null && (post == null || String.IsNullOrEmpty(binding) || !ZhihuOfficialClient.IsPostUrl(post.Url) ||
                 deliveryId != ZhihuOfficialClient.PostKey(post.Url) || String.IsNullOrWhiteSpace(post.Title))) return LetterDelivery.Unavailable;
@@ -308,7 +330,8 @@ namespace ZhihuPet
                 binding=seed.Recent.Binding; access=new ReadingAccess {PublicReading=true,Sources=new string[0]};
             }
             var delivered = Access(s => {
-                if (!SameReadingPersona(s, snapshot) || !ReadingAccess.Allowed(access,Zhihu) || (seed != null ? !CurrentSeed(s, seed) : Zhihu.ReadingScope != binding))
+                if (!SameReadingPersona(s, snapshot) || !ReadingAccess.Allowed(access,Zhihu) ||
+                    selectionStamp!=null && !CurrentSeed(s,selectionStamp) || (seed != null ? !CurrentSeed(s, seed) : Zhihu.ReadingScope != binding))
                     return LetterDelivery.Unavailable;
                 if (occasion != null && !CurrentOccasion(occasion,now)) return LetterDelivery.Unavailable;
                 var owner = s.Character(s.PersonaId);
@@ -331,6 +354,7 @@ namespace ZhihuPet
                     owner.OpenTopic.Asked = true;
                 }
                 string source = post == null ? QuietLetterSource : "知乎娘来信 · " + Clip(post.Title, 100);
+                if (seed!=null && seed.OwnThought) source=PersonaLetterSource;
                 if (occasion != null) source = OccasionLetterSource;
                 if (seed != null && seed.TopicId != null) source = TopicLetterSource;
                 var note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Text = occasion != null && post == null ? occasion.Memory : Clip(text.Trim(), MaxMemoryText), Kind = MemoryKind.Letter,

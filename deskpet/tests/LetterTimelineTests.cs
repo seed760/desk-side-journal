@@ -144,10 +144,10 @@ namespace ZhihuPet
             DateTime now = DateTime.UtcNow.Date.AddDays(1).AddHours(10);
             int calls = 0;
             string output = "沉默";
-            Dictionary<string,string> inputSeen = null;
+            Dictionary<string,object> inputSeen = null;
             Func<ModelTaskProfile,string,string,int,CancellationToken,Task<string>> model = (profile, system, input, budget, ct) => {
                 calls++;
-                inputSeen = new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(input);
+                inputSeen = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(input);
                 Check(profile.PersonaId == persona && system.Contains("按你自己的人设") &&
                     !input.Contains("https") && budget == ZhihuReadingService.LetterOutputTokens, "Only the bounded persona-aware quiet-letter task uses this model");
                 return Task.FromResult(output);
@@ -164,7 +164,7 @@ namespace ZhihuPet
                 Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 0, "A way of talking alone cannot become a letter topic");
                 await service.SendAsync("记住：我们周末一起看海", token);
                 Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 &&
-                    inputSeen["chat_memory"] == "我们周末一起看海", "With a real shared detail the model may still choose silence");
+                    Equals(inputSeen["chat_memory"],"我们周末一起看海"), "With a real shared detail the model may still choose silence");
                 now = now.AddMinutes(10).AddTicks(-1);
                 Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1, "A declined attempt cannot charge again inside the cooldown");
                 now = now.AddTicks(1);
@@ -172,7 +172,7 @@ namespace ZhihuPet
                 output = "还记得上次你说的海。那种蓝，我也想看看。";
                 var stale = await reader.PrepareQuietLetterAsync(token);
                 Check(stale != null && stale.Entry == null && service.Transcript.Count == 4 && calls == 2 &&
-                    inputSeen["chat_memory"] == original.Text && inputSeen["interaction_preference"] == preference,
+                    Equals(inputSeen["chat_memory"],original.Text) && Equals(inputSeen["interaction_preference"],preference),
                     "A fresh opportunity can use the memory at 10 minutes and does not deliver during drafting");
                 service.EditMemory(persona, original.Id, "我们上周提起过夜里的海");
                 Check(!reader.MarkShown(stale), "A generated remark about an outdated memory cannot enter chat");

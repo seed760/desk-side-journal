@@ -190,6 +190,7 @@ namespace ZhihuPet
                 try { DesktopPrefs.Save(service.DataDirectory); }
                 catch (Exception ex) { DesktopPrefs.MuteLetters = previous; letters.IsChecked = !previous; ReadingFeedback(ex.Message); }
                 occasions.IsEnabled = !DesktopPrefs.MuteLetters;
+                Reader.SetInitiativeEnabled(DesktopPrefs.ModelInitiative);
                 RefreshLetterCheck();
             };
             controls.Children.Add(letters);
@@ -215,8 +216,8 @@ namespace ZhihuPet
             try
             {
                 history = Reader.Recent();
-                var budget = Paper.Text(String.Format("今天的阅读用量　知乎取帖 {0}/{1} 次 · 心得模型 {2}/{3} 次",
-                    Reader.SearchesToday, Reader.SearchLimit, Reader.ModelCallsToday, Reader.ModelLimit), 12, Paper.Green);
+                var budget = Paper.Text(String.Format("今天的阅读用量　知乎取帖 {0}/{1} 次 · 模型选帖 {2}/{3} 次 · 心得 {4}/{5} 次",
+                    Reader.SearchesToday, Reader.SearchLimit, Reader.ChoiceCallsToday, Reader.ChoiceLimit, Reader.ModelCallsToday, Reader.ModelLimit), 12, Paper.Green);
                 budget.Margin = new Thickness(0, 7, 0, 0); controls.Children.Add(budget);
             }
             catch (Exception ex) { form.Children.Add(Paper.Text("阅读手帐暂时打不开。" + ex.Message, 13, Paper.Coral)); return; }

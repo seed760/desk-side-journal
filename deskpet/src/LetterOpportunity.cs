@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace ZhihuPet
 {
-    internal enum LetterOpening { Quiet, Either, Personal }
+    internal enum LetterOpening { Quiet, Either }
 
     public sealed partial class CompanionService
     {
@@ -79,17 +79,17 @@ namespace ZhihuPet
             if (Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromHours(3))) {
                 if ((answer.Silent || Ending.IsMatch(user.Content)) && activity <= (user.SentAtUtc ?? answer.SentAtUtc.Value).ToUniversalTime().Ticks)
                     return LetterOutcome.RecentGoodbye;
-                if (DropTopic.IsMatch(user.Content) || DirectDistress.IsMatch(user.Content))
+                if (DropTopic.IsMatch(user.Content))
                     return LetterOutcome.LeaveSpace;
             }
             // A reply can finish immediately before the awake timer fires.
             return Fresh(answer.SentAtUtc.Value, now, TimeSpan.FromMinutes(2)) ? LetterOutcome.RecentConversation : LetterOutcome.None;
         }
 
-        internal LetterOpening ChooseLetterOpening(DateTime now, double sample)
-        { LetterOutcome reason; return ChooseLetterOpening(now,sample,out reason); }
+        internal LetterOpening ChooseLetterOpening(DateTime now)
+        { LetterOutcome reason; return ChooseLetterOpening(now,out reason); }
 
-        internal LetterOpening ChooseLetterOpening(DateTime now, double sample, out LetterOutcome reason)
+        internal LetterOpening ChooseLetterOpening(DateTime now,out LetterOutcome reason)
         {
             reason = LetterOutcome.RecentConversation;
             if (sendGate.CurrentCount == 0) return LetterOpening.Quiet;
@@ -99,19 +99,25 @@ namespace ZhihuPet
                 why = ConversationPause(owner,now);
                 if (why != LetterOutcome.None) return LetterOpening.Quiet;
                 if (!LetterDue(s, now)) { why = LetterOutcome.RecentLetter; return LetterOpening.Quiet; }
-                if (TopicReady(owner, now)) return LetterOpening.Personal;
-                int unanswered = UnansweredLetters(owner);
-                // Give an unanswered message room. An independent thought can still be shared.
-                if (unanswered >= 2 && sample < (unanswered >= 3 ? .85 : .65)) { why=LetterOutcome.FewReplies; return LetterOpening.Quiet; }
-                var mood = CharacterAffect.At(owner, now);
-                if (mood.Enabled && mood.Energy < CharacterAffect.RestEnergy - 6) {
-                    double quietChance = Math.Min(.65, (CharacterAffect.RestEnergy - mood.Energy) / 65.0);
-                    if (sample < quietChance) { why=LetterOutcome.LowEnergy; return LetterOpening.Quiet; }
-                }
                 return LetterOpening.Either;
             });
             reason = why;
             return opening;
+        }
+
+        internal object LetterSituation(string persona,DateTime now)
+        {
+            return Access(s=>{
+                var p=s.Character(s.PersonaId);
+                if (p.Id!=persona) throw new OperationCanceledException("人设已切换。");
+                var mood=CharacterAffect.At(p,now);
+                var relationship=new RelationshipJournal(p,new List<SharedMoment>());
+                var last=p.Turns.LastOrDefault(t=>t.Role=="user" && !t.ForwardedQuote && t.SentAtUtc.HasValue && t.SentAtUtc.Value<=now);
+                return new {relationship=relationship.Stage,rapport=relationship.Score/10m,
+                    mood=mood.Enabled ? new {愉快=mood.Joy,精力=mood.Energy,好奇=mood.Curiosity,无聊=mood.Boredom,牵挂=mood.Concern} : null,
+                    unanswered_letters=UnansweredLetters(p),
+                    minutes_since_user=last==null ? (long?)null : (long)(now-last.SentAtUtc.Value).TotalMinutes};
+            });
         }
 
         private static bool TopicReady(StoredPersona owner, DateTime now)

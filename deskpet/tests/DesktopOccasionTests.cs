@@ -27,6 +27,7 @@ namespace ZhihuPet
             internal int Calls;
             internal string Input;
             internal Action BeforeReply;
+            internal Func<string,string,string> Respond;
             internal Scene(string dir, ZhihuAccountService account=null)
             {
                 Directory=dir; Prefs.Save(dir);
@@ -35,7 +36,7 @@ namespace ZhihuPet
                 Reader=new ZhihuReadingService(Pet,()=>Now,(profile,system,input,budget,cancel)=>{
                     Calls++; Input=system+input;
                     if (BeforeReply!=null) BeforeReply();
-                    return Task.FromResult(Draft);
+                    return Task.FromResult(Respond==null ? Draft : Respond(system,input));
                 });
             }
             internal ReadingShare Offer()
@@ -199,7 +200,20 @@ namespace ZhihuPet
                 acc.SetProfileAccess("followees",true);
                 await acc.ReadProfileSourceAsync("followees",None);
                 s.Now=s.Now.AddMinutes(11);
-                var artist=s.Offer();
+                string selection=null;
+                s.Respond=(system,input)=>{
+                    if (!system.Contains("options")) return s.Draft;
+                    selection=input;
+                    var json=new JavaScriptSerializer();
+                    var candidates=(System.Collections.IList)json.Deserialize<Dictionary<string,object>>(input)["options"];
+                    var artistOption=candidates.Cast<Dictionary<string,object>>().Single(o=>((string)o["detail"]).Contains("示例画师"));
+                    return json.Serialize(new{choice=artistOption["id"]});
+                };
+                LetterOutcome why;
+                var opening=s.Reader.ChooseLetterOpening(out why);
+                var artist=await s.Reader.PrepareOpportunityAsync(opening,true,null,None,outcome=>why=outcome);
+                Check(selection!=null && !selection.Contains("蓝本子") && !selection.Contains("fixture-artist") && !selection.Contains("https:"),
+                    "Model can select a currently authorized title; the withdrawn article and private URL do not cross into selection");
                 Check(artist!=null && artist.Text.Contains("示例画师") && !s.Input.Contains("示例画师") && s.Reader.MarkShown(artist),
                     "An actually observed account can start a letter without treating the profile as a post");
                 var later=new CompanionService("占位",path,acc);

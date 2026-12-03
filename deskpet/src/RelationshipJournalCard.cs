@@ -48,7 +48,7 @@ namespace ZhihuPet
             catch (UnauthorizedAccessException) { title.Text="相处手记 · 暂时读不到记录"; body.Children.Clear(); return; }
             title.Text="相处手记 · "+journal.Stage+"　亲密度 "+(journal.Score/10m).ToString("0.#"); body.Children.Clear();
             if (!IsExpanded) return;
-            body.Children.Add(Paper.Text("亲密度随聊天变化。她开心的时候，聊到投缘的事会多涨一点。",13,Paper.Ink));
+            body.Children.Add(Paper.Text("她结合前后文判断你们是近了一点、远了一点，还是照旧。她开心时，投缘的对话会多涨一点。",13,Paper.Ink));
             string next = journal.Level==0 ? "到 40 分会变得熟悉。" :
                 journal.Level==1 ? "到 70 分会更有默契。" : "再提起共同熟悉的事，她可以顺着你们以前的聊法接话。";
             var caption=Paper.Text(next,12,Paper.Soft); caption.Margin=new Thickness(0,3,0,6); body.Children.Add(caption);

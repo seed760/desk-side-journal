@@ -167,24 +167,31 @@ namespace ZhihuPet
         // display text and source of the feeling are kept separate in the local transaction.
         private const string ReactionGuidance = "\n【此刻的反应】读完这句，你原先的心情可能变了。按这句话带来的反应、你们的熟悉程度和刚才的话头来决定怎么接；动心也可以说得很平常。" +
             "回执单独给程序看。对方只在分享时不诊断成因、不布置补救步骤。" + EverydayReaction;
-        internal const string InTurnFeeling = ReactionGuidance +
+        private const string FeelingTagGuide = ReactionGuidance +
             "\n【程序回执，不显示在气泡】上面的人设管你说出口的正文。正文写完后，另起一行给程序一条 feeling 回执：" +
             "有可延续的真实反应，写 [[feeling:主要感受|次要感受|用户原话|程度]]；平常应答、转述、依据薄或根本没有特别感受，写 [[feeling:none]]。" +
             "主要感受与可留空的次要感受从" + FeelingNames + "选，指你自己的反应。程度只填轻、明显、强之一。" + ClosenessRule +
             "符合时可在程度后追加 |亲近，放在结束的 ]] 之前。其他时候只写原来四项。" +
-            QuoteRule + "不添引号、改字或概括。动作标记若有，放在回执上一行。" + RapportRule +
-            "关系有变化时另起一行给程序 [[bond:靠近|本轮用户连续原话]] 或 [[bond:受伤|本轮用户连续原话]]；没有变化就省略该行。";
+            QuoteRule + "不添引号、改字或概括。动作标记若有，放在回执上一行。";
+        internal const string InTurnFeeling = FeelingTagGuide + RapportRule + BondTag;
 
-        internal const string StructuredFeeling = ReactionGuidance +
+        private const string FeelingJsonGuide = ReactionGuidance +
             "\n本次是桌宠的 JSON 接口，消息里只有 reply 的内容会给对方看到。返回单个 JSON 对象，包含 reply 和 feeling。" +
             "reply 用字符串写人设会说的原话，正常分泡和动作记号可放在这个字符串里。" +
             "同一件事里确实动了心，feeling 填对象。first 是你自己的主要反应，second 是第二种反应或空字符串；" +
             "从" + FeelingNames + "里选。" + QuoteRule + "不加引号、不换叙述者。" +
             "strength 为轻、明显、强之一。" + ClosenessRule + "符合时 feeling 里可带布尔值 close:true，其他时候省略 close。" +
-            "办事、只是在更新物品位置或没有可核对的触动，feeling 填 null。" + RapportRule +
-            "顶层字段 rapport 填 null，或填对象 {\"direction\":\"closer\",\"quote\":\"本轮用户连续原话\"}。确实受到了针对自己的伤害时 direction 用 hurt。" +
-            "\n完整 JSON 的格式是 {\"reply\":\"这一轮你想说的话\",\"feeling\":null,\"rapport\":null}。" +
-            "先写左花括号，直接在 reply 字符串里写正文。两个 null 分别按本轮判断填写，历史消息的显示格式不用仿写。";
+            "办事、只是在更新物品位置或没有可核对的触动，feeling 填 null。";
+        private const string ReplyEnvelope = "\n完整 JSON 的格式是 {\"reply\":\"这一轮你想说的话\",\"feeling\":null,\"rapport\":null}。先写左花括号，两个 null 分别按你的判断填写。";
+        internal const string StructuredFeeling = FeelingJsonGuide + RapportRule + BondFields + ReplyEnvelope;
+
+        private static string ReactionInstructions(bool json,bool mood,bool bond)
+        {
+            if (mood && bond) return json ? StructuredFeeling : InTurnFeeling;
+            if (mood) return json ? FeelingJsonGuide + "\n完整 JSON 的格式是 {\"reply\":\"你想说的话\",\"feeling\":null}。" : FeelingTagGuide;
+            return "\n【相处判断】" + RapportRule + (json ? BondFields + "返回单个 JSON 对象 {\"reply\":\"你想说的话\",\"rapport\":null}。" :
+                "先照常回答，对方只会看到正文。" + BondTag);
+        }
 
         internal static bool SupportsStructuredFeeling(Uri endpoint, string model)
         {
@@ -301,31 +308,29 @@ namespace ZhihuPet
 
         // A scoped chat may need private reading context for its spoken answer. Its model output
         // cannot create an unscoped feeling. This independent request sees exactly two messages.
-        private static async Task<FeelingReceipt> AssessCurrentWordsAsync(Uri endpoint, string model, string key,
-            string persona, ChatEntry question, CancellationToken cancellation)
+        private static async Task<FeelingReceipt> AssessCurrentWordsAsync(Uri endpoint, StoredApi api, string key,
+            string persona, ChatEntry question, bool bond, CancellationToken cancellation)
         {
             const string instruction = "\n【本轮原话的心情判读】返回 JSON，不写聊天正文。只依据以下人设和用户当下说的一句话判断角色本人的反应。" +
                 EverydayReaction + "这里没有前文。连说话对象都拿不准时，返回 {\"feeling\":null}。" +
                 "有触动时返回 {\"feeling\":{\"first\":\"主要感受\",\"second\":\"次要感受或空字符串\",\"quote\":\"用户原话\",\"strength\":\"轻、明显、强三选一\"}}。" +
                 ClosenessRule + "符合时可以在 feeling 里另给 close:true。" +
-                "感受从" + FeelingNames + "中选。" + QuoteRule + "仅报告事物位置时 feeling 填 null；意外的变化、亲手做的尝试、有意思的想象都可以按人设反应。" +
-                RapportRule + "可带顶层 rapport 对象，direction 为 closer 或 hurt，quote 为当前这句话的原文。单看当前这句话分不清就省略。";
-            using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
-                budget.CancelAfter(TimeSpan.FromSeconds(12));
-                try {
-                    var messages = new List<Dictionary<string,string>> { Message("system",persona + instruction), Message("user",question.Content) };
-                    string raw = await RequestReply(endpoint,model,key,messages,budget.Token,192,
-                        jsonReply:SupportsStructuredFeeling(endpoint,model)).ConfigureAwait(false);
-                    var obj = Serializer().DeserializeObject(raw) as Dictionary<string,object>;
-                    object field;
-                    var reaction = obj != null && obj.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : FeelingReceipt.Unconfirmed;
-                    return obj != null && obj.TryGetValue("rapport",out field) ? reaction.WithBond(ReadBond(question,field)) : reaction;
-                }
-                catch (Exception e) {
-                    if (!(e is OperationCanceledException || e is TimeoutException || e is InvalidOperationException ||
-                        e is System.IO.InvalidDataException || e is ArgumentException || e is System.IO.IOException)) throw;
-                    return FeelingReceipt.Unconfirmed;
-                }
+                "感受从" + FeelingNames + "中选。" + QuoteRule + "仅报告事物位置时 feeling 填 null；意外的变化、亲手做的尝试、有意思的想象都可以按人设反应。";
+            try {
+                string judgement = bond ? RapportRule + BondFields + "这次只看本轮原话，分不清就留空。" : "";
+                var messages = new List<Dictionary<string,string>> { Message("system",persona + instruction + judgement), Message("user",question.Content) };
+                string raw = await RequestReply(endpoint,api.Model,key,messages,cancellation,384,
+                    jsonReply:SupportsStructuredFeeling(endpoint,api.Model),thinkingMode:api.ThinkingMode).ConfigureAwait(false);
+                var obj = Serializer().DeserializeObject(raw) as Dictionary<string,object>;
+                object field;
+                var reaction = obj != null && obj.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : FeelingReceipt.Unconfirmed;
+                return bond && obj != null && obj.TryGetValue("rapport",out field) ? reaction.WithBond(ReadBond(question,field)) : reaction;
+            }
+            catch (Exception e) {
+                if (!(e is OperationCanceledException || e is TimeoutException || e is InvalidOperationException ||
+                    e is System.IO.InvalidDataException || e is ArgumentException || e is System.IO.IOException)) throw;
+                cancellation.ThrowIfCancellationRequested();
+                return FeelingReceipt.Unconfirmed;
             }
         }
 
@@ -389,14 +394,7 @@ namespace ZhihuPet
             if (p.PauseEmotionalContinuity || String.IsNullOrWhiteSpace(input)) return;
             bool correction = CorrectFeeling.IsMatch(input) && (!AttributedSpeech.IsMatch(input) ||
                 Regex.IsMatch(input,@"^(?:我)?刚才.{0,6}(?:引用|转述|在开玩笑)"));
-            if (correction) {
-                // A clarification about the last turn withdraws just that turn's judgement.
-                var previous = p.Turns == null ? null : p.Turns.LastOrDefault(t=>t.Role=="user");
-                if (p.BondChanges != null && previous != null && previous.LearningId != null &&
-                    Regex.IsMatch(input,@"误会|听错|理解错|理解反|转述|引用|开玩笑|不是我|没有?说|没这个意思"))
-                    p.BondChanges.RemoveAll(c=>c.TurnId==previous.LearningId);
-                CharacterAffect.Retract(p,utc);
-            }
+            if (correction) CharacterAffect.Retract(p,utc);
             var thread = p.OpenTopic;
             if (thread != null && utc >= thread.UntilUtc) p.OpenTopic = thread = null;
             if (input.Length > 300 || AttributedSpeech.IsMatch(input) || PrivateDetails.IsMatch(input)) return;

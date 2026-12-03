@@ -15,6 +15,7 @@ namespace ZhihuPet
         public int Failures { get; set; }
         public long FailureModelRevision { get; set; }
         public bool MayRemember { get; set; }
+        public bool ModelSelected { get; set; }
         public string Reflection { get; set; }
         public bool WantsToShare { get; set; }
         public string LetterText { get; set; }
@@ -97,12 +98,12 @@ namespace ZhihuPet
             }
 
             string reflection, letter;
-            bool share;
+            bool share, remember;
             try
             {
-                string response = await runModel(model, ReflectionPrompt + BeijingTime.ForConversation(clock()), ReflectionInput(visit, entry),
+                string response = await runModel(model, ReflectionPrompt + (entry.ModelSelected ? "再给一个布尔字段 remember，决定这条发现以后还想不想记得。值得记住和想不想分享分开判断。" : "") + BeijingTime.ForConversation(clock()), ReflectionInput(visit, entry),
                     ReflectionOutputTokens, token).ConfigureAwait(false);
-                DecodeReflection(response, entry, out reflection, out share, out letter);
+                DecodeReflection(response, entry, out reflection, out share, out letter, out remember);
             }
             catch (Exception ex)
             {
@@ -133,6 +134,7 @@ namespace ZhihuPet
                 entry.Reflection = reflection;
                 entry.WantsToShare = share;
                 entry.LetterText = letter;
+                if (entry.ModelSelected) entry.MayRemember=remember;
                 entry.ReadingMemoryPending = entry.MayRemember && !entry.Remembered;
                 Save(ledger);
                 FlushMemoryWrites(visit, ledger);
@@ -146,21 +148,28 @@ namespace ZhihuPet
             if (!Current(visit) || !companion.IsModelTaskCurrent(model)) throw new OperationCanceledException();
         }
 
-        private static void DecodeReflection(string response, ReadingEntry entry, out string reflection, out bool share, out string letter)
+        private static string ModelJson(string response)
+        {
+            string raw = (response ?? "").Trim();
+            var fenced = Regex.Match(raw, @"\A\x60\x60\x60(?:json)?\s*(\{[\s\S]*\})\s*\x60\x60\x60\z", RegexOptions.IgnoreCase);
+            return fenced.Success ? fenced.Groups[1].Value : raw;
+        }
+
+        private static void DecodeReflection(string response, ReadingEntry entry, out string reflection, out bool share, out string letter, out bool remember)
         {
             if (String.IsNullOrWhiteSpace(response) || response.Length > 5000) throw BadReflection();
-            string raw = response.Trim();
-            var fenced = Regex.Match(raw, @"\A\x60\x60\x60(?:json)?\s*(\{[\s\S]*\})\s*\x60\x60\x60\z", RegexOptions.IgnoreCase);
-            if (fenced.Success) raw = fenced.Groups[1].Value;
             Dictionary<string,object> data;
-            try { data = new JavaScriptSerializer { RecursionLimit = 5 }.Deserialize<Dictionary<string,object>>(raw); }
+            try { data = new JavaScriptSerializer { RecursionLimit = 5 }.Deserialize<Dictionary<string,object>>(ModelJson(response)); }
             catch (ArgumentException) { throw BadReflection(); }
             catch (InvalidOperationException) { throw BadReflection(); }
-            object r, want, draft;
+            object r, want, draft, keep;
             if (data == null || !data.TryGetValue("reflection", out r) || !data.TryGetValue("share", out want) ||
                 !(want is bool) || !(r is string)) throw BadReflection();
             reflection = ((string)r).Trim();
             share = (bool)want;
+            bool hasRemember = data.TryGetValue("remember",out keep) && keep is bool;
+            if (entry.ModelSelected && !hasRemember) throw new InvalidDataException("模型漏掉了是否记住这篇帖子的决定。");
+            remember = hasRemember && (bool)keep;
             letter = null;
             if (reflection.Length < 2 || reflection.Length > 480 || reflection == entry.Title || reflection == entry.Summary.Trim()) throw BadReflection();
             if (!share) return;

@@ -28,7 +28,7 @@ namespace ZhihuPet
         CancellationTokenSource awakeSession;
         HwndSource powerMessages;
         Button originalLink;
-        bool fetchingKnowledge, reading, preferPersonalLetter, systemSuspended;
+        bool fetchingKnowledge, reading, systemSuspended;
         int knowledgeRequest;
 
         void InitializeKnowledge()
@@ -261,7 +261,7 @@ namespace ZhihuPet
                     {
                         if (CanOfferKnowledge()) await OfferKnowledgeAsync(session.Token);
                     }
-                    else if (!prefs.MuteLetters)
+                    else if (!prefs.MuteLetters && prefs.ModelInitiative)
                     {
                         waitingForChat = await ConsiderLetter(session.Token);
                     }
@@ -286,17 +286,16 @@ namespace ZhihuPet
         {
             string persona = panel.LetterPersonaId;
             LetterOutcome outcome;
-            var opening = panel.Reader.ChooseLetterOpening(random.NextDouble(),out outcome);
+            var opening = panel.Reader.ChooseLetterOpening(out outcome);
             if (opening == LetterOpening.Quiet) {
                 panel.NoteLetterCheck(persona,outcome);
                 return outcome == LetterOutcome.RecentConversation;
             }
             outcome = LetterOutcome.Changed;
             try {
-                var letter = await panel.Reader.PrepareOpportunityAsync(opening,prefs.AllowZhihuReading,!preferPersonalLetter,
-                    random.NextDouble(),panel.CurrentReplyExposure(),token,reason => outcome=reason);
-                if (!CanFinishSpeech(token) || prefs.MuteLetters) return false;
-                preferPersonalLetter = letter != null && letter.Seed == null;
+                var letter = await panel.Reader.PrepareOpportunityAsync(opening,prefs.AllowZhihuReading,
+                    panel.CurrentReplyExposure(),token,reason => outcome=reason);
+                if (!CanFinishSpeech(token) || prefs.MuteLetters || !prefs.ModelInitiative) return false;
                 if (PresentShare(letter)) outcome = LetterOutcome.Delivered;
             } catch (OperationCanceledException) { throw; }
             catch (Exception) { panel.NoteLetterCheck(persona,LetterOutcome.Unavailable); throw; }
@@ -306,7 +305,7 @@ namespace ZhihuPet
 
         internal bool PresentShare(ReadingShare share)
         {
-            if (!IsVisible || cleaned || prefs.Sleeping || prefs.MuteLetters || panel.FocusSessionRunning || share == null ||
+            if (!IsVisible || cleaned || prefs.Sleeping || prefs.MuteLetters || !prefs.ModelInitiative || panel.FocusSessionRunning || share == null ||
                 !share.IsLetter || !panel.Reader.MarkShown(share)) return false;
             panel.RefreshReadingDesk();
             ShowLetterNotification(share);

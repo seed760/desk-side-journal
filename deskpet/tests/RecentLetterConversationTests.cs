@@ -23,7 +23,8 @@ namespace ZhihuPet
             internal readonly ZhihuReadingService Reader;
             internal readonly string Dir;
             internal DateTime Now=new DateTime(2026,12,2,9,40,0,DateTimeKind.Utc);
-            internal string LastInput, Decision;
+            internal string LastInput, Decision, NewTopic="p0", DraftText="我忽然想在书页上画一只歪歪的小鸟。", PlannerInput;
+            internal Func<string,string> SelectTopic;
             internal Func<Task<string>> Delayed;
             internal int Calls;
             internal LetterOutcome Outcome;
@@ -38,8 +39,11 @@ namespace ZhihuPet
                 if (model) Pet.SaveProfile(null,"本地测试","http://127.0.0.1:49523","local","",true);
                 Reader=new ZhihuReadingService(Pet,()=>Now,(p,s,input,n,c)=>{
                     Calls++; LastInput=input;
-                    Check(s.Contains("recent") && p.PersonaId==Pet.ActivePersona.Id,"Use the current persona and ask for an explicit conversation decision");
-                    return Delayed==null ? Task.FromResult(Decision) : Delayed();
+                    Check(p.PersonaId==Pet.ActivePersona.Id,"Use the current persona");
+                    if (Delayed!=null) return Delayed();
+                    if (s.Contains("options")) { PlannerInput=input; return Task.FromResult(Json.Serialize(new{choice=SelectTopic==null ? NewTopic : SelectTopic(input)})); }
+                    if (!s.Contains("recent")) return Task.FromResult(DraftText);
+                    return Task.FromResult(Decision);
                 });
                 Reader.SetEnabled(true);
                 var entry=new ReadingEntry{Scope=account.ReadingScope+"."+Pet.ActivePersona.Id,Title="节拍",Topic="练琴",
@@ -66,8 +70,8 @@ namespace ZhihuPet
             internal Task<ReadingShare> Opportunity(ReplyExposure view=null,CancellationToken token=default(CancellationToken))
             {
                 Outcome=LetterOutcome.None;
-                var opening=Reader.ChooseLetterOpening(.99,out Outcome);
-                return Reader.PrepareOpportunityAsync(opening,true,true,.9,view,token,r=>Outcome=r);
+                var opening=Reader.ChooseLetterOpening(out Outcome);
+                return Reader.PrepareOpportunityAsync(opening,true,view,token,r=>Outcome=r);
             }
             public void Dispose() { Reader.Dispose(); }
         }
@@ -87,17 +91,17 @@ namespace ZhihuPet
             using(var f=new Fixture(Path.Combine(root,"old"))) {
                 f.Pair(TimeSpan.FromMinutes(20)+TimeSpan.FromMilliseconds(1));
                 var post=await f.Opportunity();
-                Check(f.Calls==0 && post.Text==Article,"20 minutes plus one millisecond goes to the regular sources");
+                Check(f.Calls==1 && post.Text==Article && f.LastInput.Contains("unanswered_letters"),"20 minutes plus one millisecond goes to the regular sources");
             }
             using(var f=new Fixture(Path.Combine(root,"other"))) {
                 f.Pair(TimeSpan.FromMinutes(5));
                 f.Decision="{\"choice\":\"other\"}";
                 var post=await f.Opportunity();
-                Check(f.Calls==1 && post.Text==Article && f.Reader.MarkShown(post),"Only the model's explicit change of subject releases the ready article");
+                Check(f.Calls==2 && post.Text==Article && f.Reader.MarkShown(post),"Only the model's explicit change of subject releases the ready article");
             }
             using(var f=new Fixture(Path.Combine(root,"quiet"))) {
                 f.Pair(TimeSpan.FromMinutes(5));
-                f.Decision="{\"choice\":\"quiet\"}";
+                f.Decision="```json\n{\"choice\":\"quiet\"}\n```";
                 Check(await f.Opportunity()==null && f.Outcome==LetterOutcome.Declined && f.Calls==1,"The model may leave this opportunity quiet");
                 Check(await f.Opportunity()==null && f.Calls==1 && f.Pet.Transcript.All(e=>e.Role!="letter"),"Do not rejudge an unchanged recent round or replace silence with a post");
                 f.Now=f.Now.AddMinutes(10);
@@ -117,7 +121,52 @@ namespace ZhihuPet
                     Check(f.Reader.MarkShown(await f.Opportunity()) && f.Calls==2,"Cancelling a paused session releases the reservation for the resumed opportunity");
                 }
                 f.Now=f.Now.AddMinutes(10);
-                Check((await f.Opportunity()).Text==Article && f.Calls==2,"After a recent conversation letter is delivered, a fresh opportunity can change the subject exactly once");
+                Check((await f.Opportunity()).Text==Article && f.Calls==3,"After a recent conversation letter is delivered, a fresh opportunity can change the subject exactly once");
+            }
+            using(var f=new Fixture(Path.Combine(root,"own-thought"))) {
+                f.SelectTopic=input=>{
+                    var data=Json.Deserialize<Dictionary<string,object>>(input);
+                    var situation=(Dictionary<string,object>)data["situation"];
+                    Check(Equals(situation["relationship"],"初识") && Convert.ToDecimal(situation["rapport"])==20m && situation["mood"]!=null,
+                        "Initiative sees the same 20-point relationship and mood scale as the notebook");
+                    var options=((System.Collections.IList)data["options"]).Cast<Dictionary<string,object>>();
+                    return (string)options.Single(x=>Equals(x["kind"],"随想"))["id"];
+                };
+                var note=await f.Opportunity();
+                Check(f.Calls==2 && note!=null && note.Seed.OwnThought && !f.LastInput.Contains("节拍") &&
+                    f.Reader.MarkShown(note),"A model can start a personal thought instead of the available article, from a single-source writing prompt");
+                var restarted=new CompanionService("恢复",f.Dir,f.Pet.Zhihu);
+                Check(restarted.Transcript.Last().Content==f.DraftText,"The spontaneous letter survives restart");
+            }
+            using(var f=new Fixture(Path.Combine(root,"planner-quiet"))) {
+                f.NewTopic="quiet";
+                Check(await f.Opportunity()==null && f.Calls==1 && f.Outcome==LetterOutcome.Declined,"A ready post waits for the model to choose this opportunity");
+                f.Now=f.Now.AddMinutes(11); f.NewTopic="s999";
+                Check(await f.Opportunity()==null && f.Calls==2 && f.Outcome==LetterOutcome.UnusableDraft,"Unknown selection never sends an unrelated post");
+            }
+            using(var f=new Fixture(Path.Combine(root,"post-revision"))) {
+                var pick=await f.Opportunity();
+                f.Pair(TimeSpan.FromMinutes(6));
+                var selected=pick.ChoiceStamp;
+                var entry=pick.Entry;
+                Check(!f.Reader.MarkShown(pick) && f.Pet.DeliverLetter(pick.Visit.Persona,pick.Visit.Source.Scope,entry.Post(),
+                    pick.Text,ZhihuOfficialClient.PostKey(entry.Url),f.Now,access:ReadingAccess.From(entry),autonomousPost:true,
+                    selectionStamp:selected)==LetterDelivery.Unavailable && !f.Pet.Transcript.Any(m=>m.Role=="letter"),
+                    "A new conversation invalidates a selected post even at the final storage boundary");
+            }
+            using(var f=new Fixture(Path.Combine(root,"usage"))) {
+                f.Reader.SetInitiativeEnabled(false);
+                Check(await f.Opportunity()==null && f.Calls==0 && f.Reader.PrepareShare(true)==null,"Disabled initiative makes zero model calls and sends no cached posts");
+                f.Reader.SetInitiativeEnabled(true);
+                var waiting=new TaskCompletionSource<string>(); f.Delayed=()=>waiting.Task;
+                var inFlight=f.Opportunity(); f.Reader.SetInitiativeEnabled(false); f.Reader.SetInitiativeEnabled(true);
+                waiting.SetResult("{\"choice\":\"p0\"}");
+                try { await inFlight; throw new Exception("A revoked opportunity returned normally"); } catch(OperationCanceledException) {}
+                f.Delayed=null;
+                var next=await f.Opportunity();
+                Check(next!=null && next.Text==Article,"The cancelled reservation does not block a new opportunity after re-enabling");
+                f.Reader.SetInitiativeEnabled(false); f.Reader.SetInitiativeEnabled(true);
+                Check(!f.Reader.MarkShown(next),"A prepared letter cannot survive an off/on cycle");
             }
             using(var f=new Fixture(Path.Combine(root,"bad"))) {
                 f.Pair(TimeSpan.FromMinutes(8)); f.Decision=Json.Serialize(new{choice="continue",quote="没有说过的证据",text=Draft});
@@ -150,7 +199,7 @@ namespace ZhihuPet
             }
             using(var f=new Fixture(Path.Combine(root,"private-source"))) {
                 f.Pair(TimeSpan.FromMinutes(4),"我的知乎收藏","私人摘录",(q,a)=>{a.ReadingScope=f.Pet.Zhihu.ReadingScope;a.ProfilePermissions=new[]{"favorites"};});
-                Check((await f.Opportunity()).Text==Article && f.Calls==0,"Private profile topics cannot leak into unsolicited model calls");
+                Check((await f.Opportunity()).Text==Article && f.Calls==1 && !f.LastInput.Contains("私人摘录"),"Private profile topics cannot leak into unsolicited model calls");
             }
             using(var f=new Fixture(Path.Combine(root,"source-change"))) {
                 f.Pair(TimeSpan.FromMinutes(4),Question,Answer,(q,a)=>{

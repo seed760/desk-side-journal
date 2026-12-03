@@ -467,6 +467,7 @@ namespace ZhihuPet
                 ChatImageAttachment receivedImage = null;
                 var recalled = new List<MemoryNode>();
                 FeelingReceipt moodReceipt = null;
+                BondChange bondReceipt = null;
                 int joyAtSend = 0;
                 ChatToolConversation tools=null;
                 ChatEntry answer;
@@ -539,12 +540,16 @@ namespace ZhihuPet
                     var usedIds = recalled.Select(n => n.Id).ToList();
                     if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
                     bool accountContext = usesScopedHistory || requestedProfilePermissions.Count != 0 || recalled.Any(n => n.Binding != null);
-                    bool offerFeeling = !forwarded && !persona.PauseEmotionalContinuity && image == null && discussion == null &&
-                        !readingScoped && CanOfferFeeling(userText) && (!accountContext || CanAssessIsolatedFeeling(userText));
-                    bool inChat = offerFeeling && !accountContext;
-                    if (offerFeeling) joyAtSend = CharacterAffect.At(persona,question.SentAtUtc.Value).Joy;
+                    bool reviewChat=personalChat && !persona.PauseEmotionalContinuity && !readingScoped;
+                    bool offerFeeling = reviewChat && CanOfferFeeling(userText) && (!accountContext || CanAssessIsolatedFeeling(userText));
+                    // In ordinary dialogue the model can recognize a cold 'fine', a repair, or a shared joke
+                    // from both sides' visible words, even when there is no new mood to record.
+                    bool offerBond = reviewChat && usage.ModelBond && !PrivateDetails.IsMatch(userText) && !userText.Contains("[[") &&
+                        (!accountContext || offerFeeling);
+                    bool inChat = (offerFeeling || offerBond) && !accountContext;
+                    if (offerBond) joyAtSend = CharacterAffect.At(persona,question.SentAtUtc.Value).Joy;
                     if (discussion != null || accountContext) CheckZhihuAccount(accountRevision, cancellation);
-                    if (offerFeeling) question.LearningId = Guid.NewGuid().ToString("N");
+                    if (offerFeeling || offerBond) question.LearningId = Guid.NewGuid().ToString("N");
                     string key = UnprotectKey(api.ProtectedKey);
                     string reply;
                     string conversationSystem = context[0]["content"];
@@ -553,7 +558,8 @@ namespace ZhihuPet
                         : RequestReply(endpoint,api.Model,key,context,cancellation,image:image,jsonReply:json,thinkingMode:api.ThinkingMode);
                     if (inChat) {
                         var spoken = await RequestSpokenReactionAsync(json => {
-                            context[0]["content"] = conversationSystem + (json ? StructuredFeeling : InTurnFeeling);
+                            context[0]["content"] = conversationSystem + ReactionInstructions(json,offerFeeling,offerBond) +
+                                (offerBond ? PriorBondContext(persona,json) : "");
                             return write(json);
                         },SupportsStructuredFeeling(endpoint,api.Model),question,cancellation).ConfigureAwait(false);
                         reply = spoken.Text;
@@ -564,7 +570,7 @@ namespace ZhihuPet
                             try {
                                 var spoken = write(false);
                                 var isolated = offerFeeling
-                                    ? AssessCurrentWordsAsync(endpoint,api.Model,key,persona.Prompt,question,auxiliary.Token) : null;
+                                    ? AssessCurrentWordsAsync(endpoint,api,key,persona.Prompt,question,offerBond,auxiliary.Token) : null;
                                 reply = await spoken.ConfigureAwait(false);
                                 if (isolated != null) moodReceipt = await isolated.ConfigureAwait(false);
                             }
@@ -600,9 +606,13 @@ namespace ZhihuPet
                     if (tools!=null && tools.Used) {
                         tools.Attach(answer);
                         receivedImage=tools.SentImage;
-                        // A statement based on private pages is not an independent assessment of the user's words.
-                        moodReceipt=null;
+                        // Isolated judgments used only the user's words. A judgment made together
+                        // with a tool result cannot become an unscoped record in the relationship journal.
+                        if (inChat) moodReceipt=null;
                     }
+                    if (offerBond && moodReceipt!=null && moodReceipt.Bond!=null && (inChat || moodReceipt.Bond.Change!=0))
+                        bondReceipt=moodReceipt.Bond;
+                    if (!offerFeeling) moodReceipt=null;
                 }
                 if (unsupported) {
                     string[] parts=ChatReplyBubbles.Read(answer);
@@ -639,10 +649,11 @@ namespace ZhihuPet
                         CaptureConversationMemory(owner, question);
                     }
                     else question.LearningReviewed = true;
+                    bool recordBond=usage.ModelBond && DesktopPreferences.Load(DataDirectory).ModelBond;
                     if (ordinary)
                         OnUserExperience(owner,userText,question.SentAtUtc.Value,answer.ReadingScope != null || answer.ProfilePermissions != null);
                     if (!owner.PauseEmotionalContinuity) {
-                        if (moodReceipt != null) DialogueBond.Record(owner,moodReceipt.Bond,joyAtSend);
+                        if (recordBond) DialogueBond.Record(owner,bondReceipt,joyAtSend);
                         if (moodReceipt != null) KeepFeeling(owner,moodReceipt.Feeling,DateTime.UtcNow);
                         answer.MoodReview = moodReceipt == null ? "skipped" : moodReceipt.StatusAfterCommit(owner);
                         if (ordinary)

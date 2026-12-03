@@ -709,7 +709,8 @@ internal static class ServiceTests
                 if (((string)messages[0]["content"]).Contains("本轮原话的心情判读")) {
                     lock (isolated) isolated.Add(request);
                     if (malformed) return response("无有效回执");
-                    return WrapModel(new { feeling=new {first="感动",quote="薄荷糖分你一半",strength="轻"} });
+                    return WrapModel(new { feeling=new {first="感动",quote="薄荷糖分你一半",strength="轻"},
+                        rapport=new {direction="closer",quote="围巾也留给你"} });
                 }
                 lock (spoken) spoken.Add(request);
                 return response("我收下这一半了。");
@@ -726,7 +727,8 @@ internal static class ServiceTests
             var two = ((System.Collections.IList)probe["messages"]).Cast<Dictionary<string,object>>().ToArray();
             Check(two.Length == 2 && ((string)two[0]["content"]).Contains("沉静的同桌") && (string)two[1]["content"] == overlap &&
                 !isolated[0].Contains(oldPrivateAnswer) && !isolated[0].Contains(ordinary) &&
-                read().AffectEvents.Count == 2 && read().Feeling.First == "感动" && read().Feeling.Quote == "薄荷糖分你一半",
+                read().AffectEvents.Count == 2 && read().Feeling.First == "感动" && read().Feeling.Quote == "薄荷糖分你一半" &&
+                read().BondChanges.Single().Quote=="围巾也留给你",
                 "isolated judgment contains only persona and current words; scoped answer and prior questions cannot feed its saved affect");
             malformed = true;
             Check(sendPair("薄荷糖明天再分给你，今天先把围巾留给你。") == "我收下这一半了。" && read().AffectEvents.Count == 2,
@@ -832,7 +834,7 @@ internal static class ServiceTests
                 if (((string)list[0]["content"]).Contains("本轮原话的心情判读")) {
                     Interlocked.Increment(ref judged);
                     Check(list.Count == 2 && (string)list.Last()["content"] == current && !wire.Contains(marker) &&
-                        Convert.ToInt32(payload["max_tokens"]) == 192,"only current words and persona reach the bounded judge");
+                        Convert.ToInt32(payload["max_tokens"]) == 384,"only current words and persona reach the bounded mood and relationship judge");
                     return reply;
                 }
                 Interlocked.Increment(ref posted);

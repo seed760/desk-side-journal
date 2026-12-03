@@ -56,6 +56,11 @@ namespace ZhihuPet
             {
                 return ReplyText(new JavaScriptSerializer().Serialize(new { reflection = Thought, share = share, letter = share ? Letter : "" }));
             }
+            internal async Task ReplyThen(string first, string second)
+            {
+                await ReplyText(first).ConfigureAwait(false);
+                await ReplyText(second).ConfigureAwait(false);
+            }
             internal Task ReplyText(string content, Action beforeReply = null)
             {
                 return Task.Run(delegate {
@@ -293,7 +298,7 @@ namespace ZhihuPet
                     pet = new PetWindow(panel, directory) { Opacity = 0, IsHitTestVisible = false, ShowActivated = false };
                     pet.Show(); Pump(pet);
                     string[] parts = {"【这一处】","我想留一张。","夹进本子里。","就这儿。","留点空白。","嗯。","靠近页脚。","像个小书签。","不用贴胶带。","这样我喜欢。"};
-                    var received = model.ReplyText(String.Join("\n",parts));
+                    var received = model.ReplyThen("{\"choice\":\"s0\"}",String.Join("\n",parts));
                     Due(pet, false);
                     Until(pet, () => service.Transcript.Any(t => t.Role == "letter" && t.Content.Contains("校对纸鹤图样")),
                         "The normal pet timer must publish a real agenda-based letter without a Zhihu account.");
@@ -334,12 +339,7 @@ namespace ZhihuPet
                 Check(status().Contains("还没配置好"),"Unconfigured model has its own reason");
                 using(var model=new ReadingModel()) {
                     service.SaveProfile(null,"测试",model.Url,"local-status","",true);
-                    Due(pet,false);
-                    Check(status().Contains("没有找到合适的新话题"),"No material is distinct from a model declining");
-                    panel.DesktopPrefs.MuteAgendaLetters=false; panel.DesktopPrefs.Save(directory);
-                    var now=DateTimeOffset.UtcNow;
-                    new AgendaStore(directory).Add("检查封面草图",now.AddHours(1),now);
-                    var response=model.ReplyText("「沉默」"); Due(pet,false);
+                    var response=model.ReplyText("{\"choice\":\"quiet\"}"); Due(pet,false);
                     Until(pet,()=>status().Contains("选择了沉默"),"Model silence was never recorded in the reading desk");
                     response.GetAwaiter().GetResult();
                     var report=service.LetterStatusForChat("今天怎么不主动说话啦 不开心吗",service.ActivePersona.Id);
@@ -372,6 +372,7 @@ namespace ZhihuPet
                 FrozenSchedule(Path.Combine(temp,"freeze"));
                 QuietLetterAtDesk(Path.Combine(temp,"quiet-desk"));
                 AgendaLetterAtDesk(Path.Combine(temp,"desk-letter"));
+                new DesktopPreferences { ModelReadingChoice=false }.Save(temp);
                 var account = new ZhihuAccountService(temp,new ZhihuOfficialClient(OfficialFixture.Get));
                 account.ConnectAsync("reading-ui-fixture",CancellationToken.None).GetAwaiter().GetResult();
                 var service = new CompanionService("你喜欢天文。",temp,account);
@@ -436,7 +437,10 @@ namespace ZhihuPet
                     panel.Navigate("chat"); Pump(panel);
                     Find<TextBox>(panel).Single(t => !t.IsReadOnly).Text = "我正在写的草稿";
                     CheckNewWait(pet);
-                    Due(pet,false); // In chat, the only eligible channel is the prepared letter.
+                    server=model.ReplyText("{\"choice\":\"p0\"}");
+                    Due(pet,false);
+                    Until(pet,()=>service.Transcript.Any(t=>t.Role=="letter"),"The normal pet timer must wait for the model to select the read post.");
+                    server.GetAwaiter().GetResult();
                     CheckNewWait(pet);
                     Check(service.Transcript.Where(t => t.Role == "letter").Select(t => t.Content)
                         .SequenceEqual(new[] { ReadingModel.FirstLine, ReadingModel.SecondLine }) &&

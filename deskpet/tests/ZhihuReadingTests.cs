@@ -36,6 +36,9 @@ namespace ZhihuPet
 
             internal Fixture(string path, bool configureModel = true)
             {
+                // These fixtures exercise the local selector plus model reflections, including old journals.
+                // Model-selected sources, posts, skipping and revocation have their own integration scenarios.
+                new DesktopPreferences {ModelReadingChoice=false}.Save(path);
                 var client = new ZhihuOfficialClient((uri, key, token) => {
                     if (uri.AbsolutePath.EndsWith("/favlists")) return Task.FromResult(
                         "{\"Code\":0,\"Data\":{\"Items\":[{\"UrlToken\":7,\"Title\":\"图书角\",\"IsPublic\":true}]}}");
@@ -109,9 +112,9 @@ namespace ZhihuPet
             DateTime later = start.AddMinutes(23);
             var neutral = TimeSpan.FromMinutes(27.5);
             Func<bool> slowed = () => f.Companion.NextLetterInterval(later,.5) > neutral &&
-                f.Companion.ChooseLetterOpening(later,.2) == LetterOpening.Quiet;
+                f.Companion.ChooseLetterOpening(later) == LetterOpening.Either;
             Func<bool> normal = () => f.Companion.NextLetterInterval(later,.5) == neutral &&
-                f.Companion.ChooseLetterOpening(later,.2) == LetterOpening.Either;
+                f.Companion.ChooseLetterOpening(later) == LetterOpening.Either;
             Check(f.Companion.CountUnreadLetters(false) == 2 && slowed(),"a visible pair with no new chat slows down new offers");
             f.Companion.CountUnreadLetters(true);
             Check(slowed(),"opening the journal clears its badge without pretending the user replied");

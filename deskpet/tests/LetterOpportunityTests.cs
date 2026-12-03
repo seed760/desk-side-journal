@@ -69,26 +69,25 @@ namespace ZhihuPet
             Check(reopened.DeliverLetter(second.Persona,null,null,next,second.Receipt,later,second) == LetterDelivery.Added,
                 "A different source supports a personal thought.");
             now = later.AddMinutes(11);
-            Check(reopened.ChooseLetterOpening(now,.2) == LetterOpening.Quiet &&
-                reopened.ChooseLetterOpening(now,.95) == LetterOpening.Either, "Two unanswered notes allow an opportunity to pass locally.");
+            Check(reopened.ChooseLetterOpening(now) == LetterOpening.Either, "Unanswered notes influence timing and the model; the random draw no longer prevents a decision.");
             Change(dir, p => { p.OpenTopic = new OpenConversation { Id = Guid.NewGuid().ToString("N"), Quote = "回头跟你说纸张的事",
                 FromUtc = now.AddMinutes(-1), UntilUtc = now.AddDays(1) }; });
-            Check(reopened.ChooseLetterOpening(now,.2) == LetterOpening.Personal, "An actual invitation takes priority over another post.");
+            Check(reopened.ChooseLetterOpening(now) == LetterOpening.Either, "An open invitation is available for the model to consider.");
             Change(dir,p => {
                 p.Turns.Add(new ChatEntry { Role = "user", Content = "我想一个人静静，先不要给我发消息。", SentAtUtc=now.AddMinutes(-4) });
                 p.Turns.Add(new ChatEntry { Role = "assistant", Content = "好。", SentAtUtc=now.AddMinutes(-4) });
             });
-            Check(reopened.ChooseLetterOpening(now,.99) == LetterOpening.Quiet && reopened.ReserveQuietLetter(now) == null,
+            Check(reopened.ChooseLetterOpening(now) == LetterOpening.Quiet && reopened.ReserveQuietLetter(now) == null,
                 "A requested pause suppresses both personal and article proposals, including an eligible invitation.");
             Change(dir,p => {
                 p.Turns.Add(new ChatEntry { Role="user", Content="现在几点了", ExcludeFromContext=true, SentAtUtc=now.AddMinutes(-3) });
                 p.Turns.Add(new ChatEntry { Role="assistant", Content="现在是北京时间 14:54。", ExcludeFromContext=true, SentAtUtc=now.AddMinutes(-3) });
             });
-            Check(reopened.ChooseLetterOpening(now,.99) == LetterOpening.Quiet,
+            Check(reopened.ChooseLetterOpening(now) == LetterOpening.Quiet,
                 "A local clock lookup must not cancel the user's preceding request for quiet");
             Change(dir,p => p.Turns.RemoveRange(p.Turns.Count-2,2));
             Change(dir,p => p.Turns[p.Turns.Count-2].ForwardedQuote=true);
-            Check(reopened.ChooseLetterOpening(now,.99) == LetterOpening.Personal,
+            Check(reopened.ChooseLetterOpening(now) == LetterOpening.Either,
                 "A forwarded request for quiet does not cancel the owner's invitation.");
             Change(dir,p => {
                 p.OpenTopic = null; p.Feeling.Quote = "不属于原话的片段"; p.Feeling.TurnId = Guid.NewGuid().ToString("N");
@@ -161,13 +160,13 @@ namespace ZhihuPet
                 p.Turns.Add(new ChatEntry {Role="assistant",Content="晚安。",SentAtUtc=old});
             });
             LetterOutcome why;
-            Check(pet.ChooseLetterOpening(now,.95,out why)==LetterOpening.Quiet && why==LetterOutcome.RecentGoodbye,
+            Check(pet.ChooseLetterOpening(now,out why)==LetterOpening.Quiet && why==LetterOutcome.RecentGoodbye,
                 "A recent goodbye can leave space while the desk remains open");
-            Check(pet.ChooseLetterOpening(old.AddHours(3),.95)==LetterOpening.Either,"Time alone expires yesterday's plans");
+            Check(pet.ChooseLetterOpening(old.AddHours(3))==LetterOpening.Either,"Time alone expires yesterday's plans");
             pet.NoteDesktopInput(now);
-            Check(pet.ChooseLetterOpening(now,.95)==LetterOpening.Either,"Actually reopening the app retires an old goodbye");
+            Check(pet.ChooseLetterOpening(now)==LetterOpening.Either,"Actually reopening the app retires an old goodbye");
             Change(dir,p=>p.Turns[0].Content="今天别打扰我");
-            Check(pet.ChooseLetterOpening(now,.95,out why)==LetterOpening.Quiet && why==LetterOutcome.QuietRequest,
+            Check(pet.ChooseLetterOpening(now,out why)==LetterOpening.Quiet && why==LetterOutcome.QuietRequest,
                 "An explicit quiet request survives reopening");
             Change(dir,p=> {
                 p.Turns[0].Content="我去睡了";
@@ -175,12 +174,12 @@ namespace ZhihuPet
                 p.Turns.Add(new ChatEntry {Role="assistant",Content="15:27。",ExcludeFromContext=true,SentAtUtc=now});
             });
             var reopened = new CompanionService("测试",dir);
-            Check(reopened.ChooseLetterOpening(now.AddMinutes(3),.95)==LetterOpening.Either,
+            Check(reopened.ChooseLetterOpening(now.AddMinutes(3))==LetterOpening.Either,
                 "A later factual chat establishes activity even when its contents stay private");
             Change(dir,p=> {
                 p.Turns.RemoveRange(2,2); p.Turns[0].Content="嗯 那就好"; p.Turns[1].Content="我在这待着，不吵你。";
             });
-            Check(reopened.ChooseLetterOpening(now,.95)==LetterOpening.Either,"The assistant's own speculation cannot set quiet time");
+            Check(reopened.ChooseLetterOpening(now)==LetterOpening.Either,"The assistant's own speculation cannot set quiet time");
             Check(reopened.LetterStatusForChat("今天怎么不主动说话啦 不开心吗",who).Contains("还没有记录") &&
                 reopened.LetterStatusForChat("午睡刚醒",who)=="","Only a direct question about letters gets a status");
             reopened.RecordLetterCheck(who,old,LetterOutcome.NoMaterial);

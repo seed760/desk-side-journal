@@ -21,7 +21,7 @@ internal static class RelationshipTests
 
     // Exercise the normal Send path with a synthetic endpoint and observe the
     // actual request. The selected provider returns its ordinary text/feeling receipt.
-    private static string Answer(TcpListener socket,string reply)
+    private static string Answer(TcpListener socket,string reply,Action beforeResponse=null)
     {
         using (var peer=socket.AcceptTcpClient())
         using (var stream=peer.GetStream()) {
@@ -36,6 +36,7 @@ internal static class RelationshipTests
             }
             byte[] body=new byte[Int32.Parse(size)];
             for(int read=0;read<body.Length;) { int got=stream.Read(body,read,body.Length-read); if (got==0) throw new EndOfStreamException(); read+=got; }
+            if (beforeResponse!=null) beforeResponse();
             var envelope=new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=reply}}}});
             byte[] response=Encoding.UTF8.GetBytes(envelope);
             byte[] header=Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+response.Length+"\r\n\r\n");
@@ -63,7 +64,7 @@ internal static class RelationshipTests
         int id=0;
         Func<string,string,string,BondChange> assess=(words,direction,quote)=>{
             var question=new ChatEntry {Role="user",Content=words,SentAtUtc=now,LearningId="talk-"+(++id)};
-            string reply=serializer.Serialize(new {reply="我听到了。",feeling=(object)null,rapport=new {direction,quote}});
+            string reply=serializer.Serialize(new {reply="我听到了。",feeling=(object)null,rapport=direction==null ? null : new {direction,quote}});
             var receipt=CompanionService.TakeStructuredFeeling(ref reply,question);
             Check(receipt.Feeling==null && reply=="我听到了。","The relationship judgement is independent of mood and absent from the bubbles");
             return receipt.Bond;
@@ -78,11 +79,17 @@ internal static class RelationshipTests
         Check(DialogueBond.Score(cheerful)==226,"The identical exchange earns 2.6 at joy 80");
         DialogueBond.Record(owner,assess(insult,"hurt",insult),25);
         Check(DialogueBond.Score(owner)==195 && owner.BondChanges.Last().Change==-20,"A deliberate personal insult takes two points");
-        foreach(var words in new[]{"我不觉得你是废物","同事说你是废物","你把日期看错了","我遇到糟心事了，你陪我待一会",
-            "我现在不想开玩笑","我帮人把写着“你是废物”的纸扔掉了","你真是笨蛋吗？"})
-            Check(assess(words,"hurt",words)==null,"A fabricated deduction should fail: "+words);
+        foreach (var words in new[]{"算了。","你还真一直在等啊？","抱歉，你的事以后再说吧。","留不留又有什么关系。"})
+            Check(assess(words,"hurt",words)!=null && assess(words,null,null)==null,
+                "A model can distinguish a contextual rebuff from a neutral reply without a keyword veto: "+words);
+        Check(assess("昨天是我没来，我知道你难过，我想把答应的事补上。","closer","我想把答应的事补上")!=null,
+            "A sincere repair can bring the relationship closer despite mentioning distress");
+        Check(assess(walk,"closer","@本句").Quote == walk &&
+            assess(new string('好',97),"closer","@本句")==null && assess("一行\n两行","hurt","@本句")==null,
+            "An explicit whole-turn reference resolves to the actual message and obeys the evidence limits");
         Check(assess(walk,"hurt",insult)==null && assess(walk,"set100",walk)==null &&
-            assess("我送你一个礼物","closer","送你一个礼物")==null,"Ungrounded claims, invalid directions and gift receipts cannot affect the score");
+            assess("我送你一个礼物",null,null)==null && assess("有个验证码 123456","hurt","有个验证码")==null,
+            "Invented evidence, invalid directions, neutral decisions and private fields cannot affect the score");
         owner.PauseEmotionalContinuity=true;
         DialogueBond.Record(owner,assess("今天刚烤了面包，想分你一块","closer","想分你一块"),100);
         Check(DialogueBond.Score(owner)==195,"Pausing continuity prevents relationship changes");
@@ -98,6 +105,59 @@ internal static class RelationshipTests
         var atTop=new StoredPersona {PriorBond=998};
         DialogueBond.Record(atTop,assess(walk,"closer",walk),90);
         Check(DialogueBond.Score(atTop)==1000 && atTop.BondChanges[0].Change==2,"Only the increase that fits below the maximum is recorded");
+    }
+
+    private static void ContextualBond(string dir,TcpListener server)
+    {
+        var pet=new CompanionService("她很在意答应过的小事。",dir);
+        pet.SaveProfile(null,"测试对话","http://127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port,"fixture","",true);
+        pet.StopMemoryLearning();
+        string who=pet.ActivePersona.Id;
+        Func<string,string,string> send=(words,reply)=>{
+            var capture=Task.Run(()=>Answer(server,reply));
+            using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8))) {
+                var answer=pet.SendTurnAsync(words,timeout.Token,DateTime.UtcNow,null).GetAwaiter().GetResult();
+                Check(!answer.Content.Contains("[[bond") && capture.Wait(3000) && !server.Pending(),
+                    "The relationship decision uses the same model reply and stays outside the speech");
+            }
+            return capture.Result;
+        };
+        const string promise="你还记得我们约好一起做的书签吗？", expectation="上次你让我在这里等，桌上那张蓝纸我一直留着。";
+        send(promise,expectation);
+        string dismissed=send("行吧。","我没想到你会这么应一声。\n[[bond:受伤|行吧]]");
+        Check(dismissed.Contains(expectation) && dismissed.Contains("【相处判断】") && !dismissed.Contains("【此刻的反应】") &&
+            pet.RelationshipFor(who).Score==180 && pet.RelationshipFor(who).Changes.Single().Quote=="行吧",
+            "The brief reply is judged in light of the earlier conversation; a subtle hurt can move rapport with no mood event");
+        const string followup="我们再试一次，这次我来剪蓝的。";
+        send("我想把这件事补上。",followup);
+        send("行吧。","那我拿剪刀。\n[[bond:靠近|行吧]]");
+        int repaired=pet.RelationshipFor(who).Score;
+        Check(repaired>180 && pet.RelationshipFor(who).Changes.Count==2,"A later turn with the same quote can carry a different meaning");
+        var prefs=DesktopPreferences.Load(dir);
+        const string waiting="我记得你挑的纸是雾蓝色的";
+        var pending=Task.Run(()=>Answer(server,"嗯，就是那张。\n[[bond:靠近|"+waiting+"]]",()=>{
+            prefs.ModelBond=false;prefs.Save(dir);
+        }));
+        pet.SendAsync(waiting,CancellationToken.None).GetAwaiter().GetResult();
+        Check(pending.Wait(3000) && pet.RelationshipFor(who).Score==repaired,
+            "Disabling rapport during the model call freezes it at the save boundary");
+        const string thanks="你在意的蓝纸我一直好好收着";
+        var disabled=send(thanks,"我收到了。\n[[feeling:感动||"+thanks+"|轻]]\n[[bond:靠近|"+thanks+"]]");
+        var owner=CompanionService.ReadState(Path.Combine(dir,"companion.json")).Character(who);
+        Check(disabled.Contains("【此刻的反应】") && !disabled.Contains("[[bond:") && owner.Feeling!=null && owner.Feeling.Quote==thanks &&
+            DialogueBond.Score(owner)==repaired,"Turning off model-based rapport freezes the score and keeps mood enabled even if metadata is volunteered");
+        prefs.ModelBond=true;prefs.Save(dir);
+        send("以后忘了也告诉我，我愿意和你一起补上。","嗯。\n[[bond:靠近|@本句]]");
+        int afterApology=pet.RelationshipFor(who).Score;
+        var clarification=send("你刚才理解错了，那家店门往里开。","门朝里，我记住了。");
+        Check(clarification.Contains("上一轮你判断关系靠近") && new CompanionService("重开",dir).RelationshipFor(who).Score==afterApology &&
+            afterApology>repaired,"An unrelated correction never erases the prior model judgement");
+        const string mistaken="那你一个人继续等下去吧。";
+        send(mistaken,"这句话让我有点难受。\n[[bond:受伤|@本句]]");
+        string clarified=send("等一下，我在帮你念书里的那行对白。","原来那是台词。\n[[bond:撤回上次|@本句]]");
+        Check(clarified.Contains(mistaken) && pet.RelationshipFor(who).Score==afterApology &&
+            !pet.RelationshipFor(who).Changes.Any(c=>c.Quote==mistaken),
+            "A model can explicitly withdraw the prior decision after an unanticipated clarification");
     }
 
     // Hold the clock, current message and prior visible dialogue fixed. Vary the
@@ -316,6 +376,7 @@ internal static class RelationshipTests
             Check(oldBook.Stage=="初识" && oldBook.Score==200 && oldBook.Pages.Count==2 && !oldBook.Pages.Any(m=>m.Detail.Contains("私人")),
                 "Older pages stay available without converting chess boards or private reading into dialogue points");
             BondJudgements();
+            ContextualBond(Path.Combine(root,"contextual-bond"),server);
             WordingAtSend(Path.Combine(root,"wording"),server);
             Console.WriteLine("Relationship journal passed: stages, evidence, mood and dialogue on the same request, boundaries, real Send, restart and erasure.");
             return 0;

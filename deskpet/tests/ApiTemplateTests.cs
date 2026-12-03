@@ -58,7 +58,7 @@ internal static class ApiTemplateTests
             Directory.CreateDirectory(migratedDir);
             File.WriteAllText(Path.Combine(migratedDir,"desktop.json"),"{\"QuickChatLookup\":true,\"MuteKnowledge\":true}");
             var migrated = DesktopPreferences.Load(migratedDir);
-            Check(!migrated.ModelProfile && !migrated.ModelSearch && migrated.ModelImages && migrated.MuteKnowledge,
+            Check(!migrated.ModelProfile && !migrated.ModelSearch && migrated.ModelImages && migrated.ModelBond && migrated.ModelInitiative && migrated.ModelReadingChoice && migrated.MuteKnowledge,
                 "A v0.25 quick preference migrates the two original choices only");
             migrated.ModelSearch = true; migrated.Save(migratedDir);
             migrated = DesktopPreferences.Load(migratedDir);
@@ -76,12 +76,16 @@ internal static class ApiTemplateTests
                 VisibleMessage(root, service.ChatDataDirectory), "first open is the active DeepSeek profile and shows the real data path");
             Press(root, "用量");
             var usage = Controls<CheckBox>(root).ToDictionary(c => AutomationProperties.GetName(c));
-            Check(usage.Count == 6 && usage.Values.All(c => c.IsChecked == true), "Six independently enabled model features");
+            Check(usage.Count == 9 && usage.Values.All(c => c.IsChecked == true), "Nine independently enabled model features");
             usage["公开搜索"].IsChecked = false;
             usage["聊天记忆整理"].IsChecked = false;
+            usage["对话亲密度"].IsChecked = false;
+            usage["主动来信"].IsChecked = false;
+            usage["自主阅读选帖"].IsChecked = false;
             var saved = DesktopPreferences.Load(dir);
             Check(!saved.ModelSearch && saved.ModelProfile && saved.ModelImages && !saved.ModelLearning &&
-                saved.ModelKnowledge && saved.ModelAgenda && VisibleMessage(root, "在知乎搜柯南"), "Separate preferences persist immediately");
+                saved.ModelKnowledge && saved.ModelAgenda && !saved.ModelBond && !saved.ModelInitiative && !saved.ModelReadingChoice &&
+                VisibleMessage(root, "在知乎搜柯南"), "Separate preferences persist immediately");
             Press(root, "接口"); Press(root, "用量");
             Check(Controls<CheckBox>(root).Single(c => AutomationProperties.GetName(c) == "公开搜索").IsChecked == false,
                 "Usage view restores the search setting when reopened");

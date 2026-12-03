@@ -64,6 +64,7 @@ namespace ZhihuPet
                 string pause = LetterTimerPause ?? "";
                 var prefs = DesktopPreferences.Read(DataDirectory);
                 if (prefs != null && prefs.MuteLetters) pause = "主动来信已关闭。";
+                else if (prefs!=null && !prefs.ModelInitiative) pause = "用量设置中的主动来信已关闭。";
                 return pause + (check == null || check.AtUtc == default(DateTime) || reason.Length == 0
                     ? "这份人设还没有记录到来信机会。"
                     : "上一次机会在北京时间 " + BeijingTime.FromUtc(check.AtUtc).ToString("M月d日 HH:mm",CultureInfo.InvariantCulture) + "。" + reason);

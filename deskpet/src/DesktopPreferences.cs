@@ -28,6 +28,9 @@ namespace ZhihuPet
         public bool ModelAgenda { get; set; }
         public bool ModelKnowledge { get; set; }
         public bool ModelLearning { get; set; }
+        public bool ModelBond { get; set; }
+        public bool ModelInitiative { get; set; }
+        public bool ModelReadingChoice { get; set; }
         private int interfaceVolume = 100;
         public int InterfaceVolume
         {
@@ -43,6 +46,7 @@ namespace ZhihuPet
         {
             Size = 1; Topmost = true; ReadingPace = 1;
             ModelSearch = ModelProfile = ModelImages = ModelAgenda = ModelKnowledge = ModelLearning = true;
+            ModelBond = ModelInitiative = ModelReadingChoice = true;
         }
 
         public static DesktopPreferences Load(string dir)

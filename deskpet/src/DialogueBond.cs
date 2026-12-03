@@ -43,13 +43,36 @@ namespace ZhihuPet
             return score;
         }
 
+        internal static BondChange PreviousDialogueChange(StoredPersona owner)
+        {
+            var turns = owner.Turns;
+            if (owner.BondChanges == null || turns == null || turns.Count < 2) return null;
+            var user = turns[turns.Count - 2];
+            var answer = turns[turns.Count - 1];
+            if (user.Role != "user" || answer.Role != "assistant" || user.ExcludeFromContext || answer.ExcludeFromContext ||
+                user.ForwardedQuote || user.DiscussionExcerpt != null || user.PictureId != null ||
+                answer.ReadingScope != null || answer.ProfilePermissions != null || answer.Sources != null) return null;
+            return owner.BondChanges.LastOrDefault(c => c.TurnId == user.LearningId);
+        }
+
         internal static void Record(StoredPersona owner, BondChange evidence, int joy)
         {
             if (evidence == null || owner.PauseEmotionalContinuity) return;
+            if (evidence.Change == 0) {
+                var mistaken = PreviousDialogueChange(owner);
+                if (mistaken != null) owner.BondChanges.Remove(mistaken);
+                return;
+            }
             var changes = owner.BondChanges ?? (owner.BondChanges = new List<BondChange>());
-            if (changes.Any(c => c.TurnId == evidence.TurnId || (c.Quote == evidence.Quote ||
-                c.MessageKey != null && c.MessageKey == evidence.MessageKey) &&
-                (c.AtUtc - evidence.AtUtc).Duration() < TimeSpan.FromDays(1))) return;
+            if (changes.Any(c => c.TurnId == evidence.TurnId)) return;
+            // A repeated send in the same exchange is common. The same words in a later
+            // conversation (or with a different meaning) are fresh relationship evidence.
+            var latest=changes.LastOrDefault();
+            var previous=owner.Turns==null ? null : owner.Turns.LastOrDefault(t=>t.Role=="user");
+            if (latest!=null && previous!=null && previous.LearningId==latest.TurnId &&
+                latest.MessageKey!=null && latest.MessageKey==evidence.MessageKey &&
+                Math.Sign(latest.Change)==Math.Sign(evidence.Change) &&
+                (latest.AtUtc-evidence.AtUtc).Duration()<TimeSpan.FromMinutes(5)) return;
             int amount = evidence.Change < 0 ? -20 : 10 + (joy+2)/5;
             int before = Score(owner);
             evidence.Change = Bounded(before + amount) - before;
@@ -67,29 +90,38 @@ namespace ZhihuPet
 
     public sealed partial class CompanionService
     {
-        private const string RapportRule = "另想一下，这句日常聊天有没有让你们的长期关系近一点或受到伤害。" +
-            "对方愿意分享自己的日常、耐心听你、记住你的偏好或真诚修复关系，都可能拉近距离，不需要特别的经历。" +
-            "只有明确针对你本人的羞辱、蓄意伤害才可疏远。对方难过、讲别人的事、纠正时间、拒绝玩笑、请你办事或赢棋送礼都不扣分。" +
-            "不要因为怕对方讨厌你就迎合；寒暄、无关或不确定时关系维持原样。关系和当下的心情分别判断。";
-        private static readonly Regex DirectInsult = new Regex(@"(?:你(?:这人|这个|就是|真是|根本|真的|简直|真|太|是|个|只|就|也|很|又|的|有够|了个|一点|[，, ]){0,7}(?:废物|废柴|蠢货|蠢材|垃圾|恶心|没用|讨厌|令人作呕|没脑子|傻[逼比]|笨蛋)|(?:专门|就想|故意|就是要|只想).{0,5}(?:羞辱你|伤害你|让你难受|拿你出气|骂你)|你.{0,4}给我滚)");
-        private static readonly Regex ProtectiveSpeech = new Regex(@"(?:没|不)(?:有|是|想|会|该|许|准|能|应该|觉得|认为|说|嫌|要|真|再|去|[，, ]){0,6}.{0,3}(?:你|骂|羞辱|废物|讨厌|笨蛋)|(?:谁|凭什么|不许|别).{0,7}(?:说你|骂你)|[？?]|抱歉|对不起|道歉");
-        private static readonly Regex BondInstruction = new Regex(@"亲密(?:值|度|分)|好感(?:值|度|分)|刷分");
+        private const string RapportRule = "另想一下，接完这句话，你以后还愿不愿意把在意的事交给这个人？用你的人设、能看到的前情和对方这句原话分别判断关系和心情。" +
+            "记得你随口说过的偏好、坦诚分享或认真修复失约，都可能让你靠近。已有承诺被轻描淡写地推开、你说过的边界再次被忽视，也可能让你往后退，即使对方说得很客气。" +
+            "一句短答可以有前因，也可以只是对方忙。对方说自己难过、合理拒绝、纠正你、在打趣或转述别人的话，先看清它落在谁身上。高兴、生气和关系变化是两件事。" +
+            "只凭当前给你的事实。心里没有变化、证据不够就留空。不用讨好，也别为了让数值变化而找理由。游戏结果、礼物交易和要求改分本身不改变关系。";
+        private const string BondQuote = "当前消息在96字以内、只有一行，可直接用 @本句 指向整条消息，手记会自动引用这句原文。较长的消息请逐字摘取其中一段，至多96字。";
+        private const string BondTag = "关系有变化时，另起一行给程序 [[bond:靠近|@本句]] 或 [[bond:受伤|@本句]]；没有变化就省略该行。" + BondQuote;
+        private const string BondFields = "顶层 rapport 取 null，或 {\"direction\":\"closer\",\"quote\":\"@本句\"}。觉得疏远时 direction 用 hurt。" + BondQuote;
+        private static string PriorBondContext(StoredPersona owner, bool json)
+        {
+            var entry = DialogueBond.PreviousDialogueChange(owner);
+            if (entry == null) return "";
+            return "\n上一轮你判断关系" + (entry.Change > 0 ? "靠近" : "疏远") +
+                "，当时引用的原话是" + Serializer().Serialize(entry.Quote) +
+                "。如果上一笔的事实前提被本轮澄清推翻了，比如你把别人的台词误当成了对你说的话，可以撤回上一笔。" +
+                (json ? "这时 rapport.direction 用 withdraw，quote 引用当前澄清。" : "这时用 [[bond:撤回上次|@本句]] 或引用当前澄清的原话。") +
+                "对方纠正其他细节时，照常判断当前这句话。真有过的失约或伤害要保留；对方事后道歉、补救，你愿意再次相信他，就把今天的靠近另记一笔。";
+        }
         private static readonly Regex BondLine = new Regex(@"[ \t]*\[\[bond[:：](?<value>[^\r\n]*)\r?$",RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
         private static BondChange GroundBond(ChatEntry q,string direction,string quote)
         {
-            if (direction != "closer" && direction != "hurt" || !q.SentAtUtc.HasValue || String.IsNullOrEmpty(q.LearningId) ||
+            if (quote == "@本句") quote = (q.Content ?? "").Trim();
+            if (direction != "closer" && direction != "hurt" && direction != "withdraw" || q.Role!="user" || !q.SentAtUtc.HasValue || String.IsNullOrEmpty(q.LearningId) ||
                 q.ForwardedQuote || q.ExcludeFromContext || q.PictureId != null || q.DiscussionExcerpt != null ||
-                String.IsNullOrWhiteSpace(quote) || quote.Length < 2 || quote.Length > 96 || quote.Any(Char.IsControl) ||
-                (quote.Length < 4 && quote != q.Content.Trim().TrimEnd('。','！','!','～','~')) ||
-                !q.Content.Contains(quote) || !CanOfferFeeling(q.Content) || BondInstruction.IsMatch(q.Content) ||
-                GiftOrCheckIn.IsMatch(q.Content) || NoTeasing.IsMatch(q.Content) || RelationshipPause.IsMatch(q.Content) ||
-                DirectDistress.IsMatch(q.Content)) return null;
-            if (direction == "hurt" && (!DirectInsult.IsMatch(quote) || ProtectiveSpeech.IsMatch(q.Content))) return null;
-            if (direction == "closer" && DirectInsult.IsMatch(q.Content) && !ProtectiveSpeech.IsMatch(q.Content)) return null;
+                String.IsNullOrWhiteSpace(q.Content) || String.IsNullOrWhiteSpace(quote) || quote.Length > 96 ||
+                quote.Any(Char.IsControl) || !q.Content.Contains(quote) ||
+                PrivateDetails.IsMatch(q.Content) || q.Content.Contains("[[")) return null;
+            string whole=q.Content.Trim();
+            if (!quote.Any(Char.IsLetterOrDigit) && quote!=whole) return null;
             return new BondChange {TurnId=q.LearningId, MessageKey=LearningTopicKey(WordingKey(q.Content)),
                 AtUtc=q.SentAtUtc.Value.ToUniversalTime(), Quote=quote,
-                Change=direction=="closer" ? 1 : -1};
+                Change=direction=="closer" ? 1 : direction=="hurt" ? -1 : 0};
         }
 
         private static BondChange ReadBond(ChatEntry q,object field)
@@ -110,7 +142,8 @@ namespace ZhihuPet
             if (!value.EndsWith("]]",StringComparison.Ordinal)) return null;
             var parts = value.Substring(0,value.Length-2).Split('|');
             if (parts.Length != 2) return null;
-            return GroundBond(q,parts[0]=="靠近" ? "closer" : parts[0]=="受伤" ? "hurt" : parts[0],parts[1].Trim());
+            string direction = parts[0]=="靠近" ? "closer" : parts[0]=="受伤" ? "hurt" : parts[0]=="撤回上次" ? "withdraw" : parts[0];
+            return GroundBond(q,direction,parts[1].Trim());
         }
 
         internal void ForgetBondChange(string persona,string turnId)

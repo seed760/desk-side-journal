@@ -23,6 +23,12 @@ namespace ZhihuPet
                 "她可以自己想主题、取图并选择发哪张。", "明确索要图片时使用快速找图；也可以直接转发已有图片。");
 
             var tasks = UsageGroup(form, "手记和陪伴");
+            UsageChoice(tasks, "自主阅读选帖", () => DesktopPrefs.ModelReadingChoice, v => DesktopPrefs.ModelReadingChoice = v,
+                "允许她看知乎时，她会自己选来源、挑帖子，也可以暂时不看。", "本机按兴趣挑帖，读后感仍交给模型。");
+            UsageChoice(tasks, "对话亲密度", () => DesktopPrefs.ModelBond, v => DesktopPrefs.ModelBond = v,
+                "她结合这段对话判断关系有没有变化。", "保留当前亲密度，聊天照常影响心情。");
+            UsageChoice(tasks, "主动来信", () => DesktopPrefs.ModelInitiative, v => DesktopPrefs.ModelInitiative = v,
+                "有开口机会时，她自己决定要不要说、接哪件事。", "暂停主动来信。待办提醒和看山小知识照常。", Reader.SetInitiativeEnabled);
             UsageChoice(tasks, "待办文字整理", () => DesktopPrefs.ModelAgenda, v => DesktopPrefs.ModelAgenda = v,
                 "复杂交代交给模型拆分；单次倒计时仍由本机计算。", "用本机规则拆分和提取时间，加入前可编辑。");
             UsageChoice(tasks, "看山小知识", () => DesktopPrefs.ModelKnowledge, v => DesktopPrefs.ModelKnowledge = v,
@@ -42,7 +48,7 @@ namespace ZhihuPet
             return body;
         }
 
-        private void UsageChoice(Panel group, string name, Func<bool> read, Action<bool> set, string on, string off)
+        private void UsageChoice(Panel group, string name, Func<bool> read, Action<bool> set, string on, string off, Action<bool> saved = null)
         {
             var choice = new CheckBox { Content = name, Foreground = Paper.Ink, IsChecked = read(),
                 VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 9, 0, 2) };
@@ -65,7 +71,9 @@ namespace ZhihuPet
                     choice.IsChecked = before;
                     detail.Text = "这项选择未保存：" + ex.Message;
                     detail.Foreground = Paper.Coral;
+                    return;
                 }
+                if (saved != null) saved(enabled);
             };
             choice.Checked += change;
             choice.Unchecked += change;
