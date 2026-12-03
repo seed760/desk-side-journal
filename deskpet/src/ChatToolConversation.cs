@@ -39,6 +39,7 @@ namespace ZhihuPet
             private readonly List<object> transcript=new List<object>();
             private readonly Dictionary<string,ChatEntry> results=new Dictionary<string,ChatEntry>(StringComparer.Ordinal);
             private readonly List<ChatEntry> receipts=new List<ChatEntry>();
+            private readonly HashSet<ChatEntry> imageReceipts=new HashSet<ChatEntry>();
             private string attachedAgenda;
 
             internal ChatToolConversation(CompanionService service,CompanionState state,StoredPersona owner,string userText,int revision,DesktopPreferences usage)
@@ -209,7 +210,8 @@ namespace ZhihuPet
                         break;
                     case "search_images": case "fetch_image": case "send_image":
                         if (!usage.ModelImages) goto default;
-                        result=await ImageToolAsync(f.name,args,token).ConfigureAwait(false); break;
+                        result=await ImageToolAsync(f.name,args,token).ConfigureAwait(false);
+                        imageReceipts.Add(result); break;
                     default: result=new ChatEntry {Content="未执行。没有名为 "+Clip(f.name,64)+" 的工具。"}; break;
                 }
                 results.Add(fingerprint,result);
@@ -219,8 +221,18 @@ namespace ZhihuPet
 
             private string FactualFallback()
             {
-                return "模型这次没有完成回复。"+(receipts.Count==0 ? "没有可展示的工具结果。" :
-                    "\n"+String.Join("\n",receipts.Select(r=>Clip(r.Content??"",2300))));
+                string photo=null;
+                if (imageReceipts.Count>0) {
+                    if (SentImage!=null || sentArtwork!=null) photo="给你。";
+                    else if (fetched.Count!=0) photo="图取到了，这次没发出来。";
+                    else if (candidates.Count!=0) photo="找到了几张候选图，这次没取到能发的图片。";
+                    else photo="这次没拿到能发的图片。";
+                }
+                // Search candidates, ids and instructions for the next tool call belong only on the wire.
+                var evidence=receipts.Where(r=>!imageReceipts.Contains(r)).Select(r=>Clip(r.Content??"",2300)).ToArray();
+                if (photo!=null && evidence.Length==0) return photo;
+                return (photo==null?"":photo+"\n")+"模型这次没有完成回复。"+(evidence.Length==0 ? "没有可展示的工具结果。" :
+                    "\n"+String.Join("\n",evidence));
             }
 
             internal void Attach(ChatEntry answer)

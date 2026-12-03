@@ -208,17 +208,23 @@ internal static class ChatToolConversationTests
             Check(Json.Serialize(observation).Contains("data:image/png;base64,"),"The model receives actual pixels for the selected image");
             return Calls(Call("show","send_image",new{id="img2"}));
         });
-        api.Next(Speech("我挑了这张。"));
+        api.Next(Speech(""));
         var photo=await send("没事 你现在能发图片吗 随便到网上找一张你感兴趣的图片发我");
-        Check(downloads==1 && File.Exists(pet.ChatPicturePath(photo.PictureId)) && photo.Sources.Single().ImageCredit.Contains("B") &&
+        Check(photo.Content=="给你。" && downloads==1 && File.Exists(pet.ChatPicturePath(photo.PictureId)) && photo.Sources.Single().ImageCredit.Contains("B") &&
             photo.Sources.Single().Url.EndsWith("/second") && photo.WasImageSearch &&
-            new CompanionService("测试",dir).History.Last().PictureId==photo.PictureId,"Only the selected image, credit and source persist after restart");
+            new CompanionService("测试",dir).History.Last().PictureId==photo.PictureId,"An empty caption after send_image retains the selected photo and credit with no internal receipts");
+        api.Next(Calls(Call("browse","search_images",new{query="Orion Nebula",library="openverse"})));
+        api.Next(Calls(Call("view","fetch_image",new{id="img2"})));
+        api.Next(Speech(""));
+        var fetchedOnly=await send("你自己先看看图。");
+        Check(fetchedOnly.PictureId==null && fetchedOnly.Content=="图取到了，这次没发出来。" && downloads==2,
+            "A successful fetch alone and empty final speech never claim delivery or expose candidate notes");
         api.Next(Calls(Call("unknown","send_image",new{id="img2"})));
         api.Expected.Enqueue(p=>{
             Check(((string)Messages(p).Last()["content"]).Contains("不在本轮"),"Candidate numbers cannot be guessed or reused across turns");
             return Speech("我重新挑。");
         });
-        Check((await send("再来一张")).PictureId==null && downloads==1,"A failed send cannot fabricate an attachment");
+        Check((await send("再来一张")).PictureId==null && downloads==2,"A failed send cannot fabricate an attachment");
         foreach(var profileOnly in new[]{true,false}) {
             new DesktopPreferences{ModelImages=false,ModelSearch=!profileOnly,ModelProfile=profileOnly}.Save(dir);
             api.Expected.Enqueue(p=>{
