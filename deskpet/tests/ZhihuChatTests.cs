@@ -187,11 +187,11 @@ namespace ZhihuPet
             });
         }
 
-        static async Task<string[]> NativeSearch(TcpListener server, string query, string answer, Action afterEvidence = null)
+        static async Task<string[]> NativeSearch(TcpListener server, string query, string answer, Action afterEvidence = null, bool history = false)
         {
-            string arguments = new JavaScriptSerializer().Serialize(new { query = query, source = "zhihu" });
+            string arguments = new JavaScriptSerializer().Serialize(history ? (object)new {query=query} : new { query = query, source = "zhihu" });
             string first = await Answer(server, null, null, new {
-                content = (string)null, tool_calls = new[] { new { id="read1",type="function",function=new { name="search_public",arguments=arguments } } }
+                content = (string)null, tool_calls = new[] { new { id="read1",type="function",function=new { name=history ? "search_history" : "search_public",arguments=arguments } } }
             }).ConfigureAwait(false);
             string second = await Answer(server,answer,afterEvidence).ConfigureAwait(false);
             return new[]{first,second};
@@ -643,8 +643,10 @@ namespace ZhihuPet
                     "Model answer, three displayed links, and total result count are retained: "+conclusion);
                 int beforeLinks = searches;
                 var savedUrls=pet.History.Last().Sources.Select(s=>s.Url).ToArray();
+                model = NativeSearch(server,"阅读","刚才搜到的原帖在这里。",history:true);
                 pet.SendAsync("给我链接",none).GetAwaiter().GetResult();
-                Check(beforeLinks==searches && pet.History.Last().Sources.Select(s=>s.Url).SequenceEqual(savedUrls),
+                Check(model.GetAwaiter().GetResult()[1].Contains("tool_call_id") && beforeLinks==searches &&
+                    pet.History.Last().Sources.Select(s=>s.Url).SequenceEqual(savedUrls),
                     "Requesting the links shares the last actual sources without inventing links or performing another search");
                 Links(pet, app);
                 int savedCount = pet.History.Count;
