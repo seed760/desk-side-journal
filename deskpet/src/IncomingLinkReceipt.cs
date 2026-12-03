@@ -25,6 +25,14 @@ namespace ZhihuPet
 
         internal static bool HasAddress(string text) { return !String.IsNullOrEmpty(text) && Address.IsMatch(text); }
 
+        internal static System.Collections.Generic.IEnumerable<string> SharedAddresses(string text)
+        {
+            foreach (Match match in Address.Matches(text ?? "")) {
+                string value = match.Value.TrimEnd('.', ',', ';', '!', '?', ')', ']', '"', '\'');
+                yield return value.Contains("://") ? value : "https://" + value;
+            }
+        }
+
         internal static ChatEntry Answer(string text, bool canBrowse = false)
         {
             if (String.IsNullOrWhiteSpace(text) || text.Length > 4000) return null;

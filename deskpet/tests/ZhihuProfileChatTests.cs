@@ -144,6 +144,11 @@ namespace ZhihuPet
             seen.Clear();
             messages = pet.Context(sampleOwner,"我明天要参加合唱团",true,acc.ReadingScope,new List<MemoryNode>(),out scoped,false,null,seen);
             Check(!scoped && seen.Count==0 && !messages.Any(m=>m["content"].Contains("动态只见的内容")),"Unrelated conversations release old permissions");
+            sampleOwner.Turns[0].Content="那你去看看古河渚，在知乎上找找。";
+            messages=pet.Context(sampleOwner,"发张她的图",true,acc.ReadingScope,new List<MemoryNode>(),out scoped,false,null,seen);
+            Check(messages.Any(m=>m["role"]=="user" && m["content"].Contains("古河渚")) &&
+                !messages.Any(m=>m["content"].Contains("动态只见的内容")) && !scoped && seen.Count==0,
+                "A pronoun can refer to the user's own character name even when the previous answer used an account source");
             acc.SetProfileAccess("pin",false);
             Check(!pet.Transcript.Any(m=>m.Content.Contains("动态只见的内容")) &&
                 !pet.Context(sampleOwner,"这条讲了什么",true,acc.ReadingScope,new List<MemoryNode>(),out scoped).Any(m=>m["content"].Contains("动态只见的内容")),

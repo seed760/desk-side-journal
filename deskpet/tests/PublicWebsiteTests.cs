@@ -21,6 +21,7 @@ namespace ZhihuPet
         private const string Next = "https://reader.example.org/second";
         private const string Image = "https://pictures.example.net/art.svg";
         private const string PrivateHost = "https://private.example.org/book";
+        private const string Gallery = "https://reader.example.org/gallery";
         private static void Check(bool ok, string why) { if (!ok) throw new Exception(why); }
 
         private static async Task Rejected(Func<Task> read, string message)
@@ -59,6 +60,7 @@ namespace ZhihuPet
             var documents = new List<string>();
             var dns = new HashSet<string>();
             CoreWebView2 live = null;
+            bool searched = false;
             Action<CoreWebView2> respond = core => {
                 live = core;
                 Check(core.Profile.IsInPrivateModeEnabled && core.Profile.ProfileName == "DeskpetGuest", "Browser is using the isolated private guest");
@@ -73,6 +75,37 @@ namespace ZhihuPet
                     else if (url == Next) html = "<html><title>详情</title><body><main><p>第二页的准确答案是栀子花。</p>" +
                         "<p hidden>不应显示的夹具</p><img alt='花签的实图' width='80' height='48' src='" + Image + "'>" +
                         new string('甲', 3200) + "<p>末段确实存在</p></main></body></html>";
+                    else if (url == Gallery) html = @"<html><title>画册</title><body>
+                        <label for='q'>找插画</label><input id='q' type='search'>
+                        <input type='password' aria-label='私密密码'>
+                        <button id='choice' role='tab'>手绘</button><div id='out'></div>
+                        <script>
+                        const field = document.getElementById('q'), out = document.getElementById('out');
+                        document.getElementById('choice').onclick = () => {out.textContent='手绘已选';};
+                        field.oninput = e => { if(e.isTrusted) out.textContent='正在筛选 '+field.value; };
+                        field.onkeydown = async e => {
+                            if (e.key !== 'Enter') return;
+                            const result = await fetch('/gallery/search',{method:'POST',body:field.value});
+                            if (!result.ok) return;
+                            const caption = await result.text();
+                            setTimeout(() => {
+                                history.pushState({},'', '/gallery/results');
+                                out.replaceChildren(); const img = new Image(80,48); img.alt=caption;
+                                img.src='" + Image + @"'; out.append(img);
+                            },180);
+                        };
+                        </script></body></html>";
+                    else if (url == Gallery+"/search" && e.Request.Method == "POST") {
+                        using (var body = new StreamReader(e.Request.Content, Encoding.UTF8))
+                            searched = body.ReadToEnd() == "Claude娘";
+                        html = searched ? "图库里的手绘图" : "错误关键词"; mime = "text/plain; charset=utf-8";
+                    }
+                    else if (url == Gallery+"/long") html = @"<!doctype html><title>长画卷</title>
+                        <div style='height:800px'><button>顶部按钮</button></div>
+                        <section style='height:900px'><button>下方按钮</button><aside></aside></section>
+                        <script>onscroll=()=>{ if(scrollY>300 && !document.images.length) {
+                            const img = new Image(80,48); img.alt='滚动后加载'; img.src='" + Image + @"';
+                            document.querySelector('aside').append(img); } };</script>";
                     else if (url == PrivateHost) html = "内网机密";
                     else if (url == Image) {
                         html = "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='48'><rect width='80' height='48' fill='#00dd00'/></svg>";
@@ -114,6 +147,29 @@ namespace ZhihuPet
                 await Rejected(() => tab.ReadAsync(PrivateHost, 1, token), "Accepted a private DNS answer");
                 await Rejected(() => tab.ReadAsync("https://reader.example.org/redirect", 1, token), "Redirect reached a non-public resource");
                 await Rejected(() => tab.ReadAsync("https://reader.example.org/missing", 1, token), "HTTP 404 returned success");
+                var gallery = await tab.ReadAsync(Gallery, 1, token);
+                var category = gallery.Controls.Single(c => c.Role == "tab" && c.Name == "手绘");
+                Check(gallery.Controls.All(c => c.Name != "私密密码"), "A password field was presented as a search input");
+                var chosen = await tab.InteractAsync("click", category.Id, null, token);
+                Check(chosen.Text.Contains("手绘已选"), "A model-chosen category activated on the real page");
+                await Rejected(() => tab.InteractAsync("click",category.Id,null,token), "Reused an obsolete handle");
+                var filled = await tab.InteractAsync("fill", chosen.Controls.Single(c=>c.Role=="searchbox").Id, "Claude娘", token);
+                Check(filled.Text.Contains("正在筛选 Claude娘"), "The actual site received a trusted text input event");
+                var result = await tab.InteractAsync("submit",filled.Controls.Single(c=>c.Role=="searchbox").Id,null,token);
+                Check(searched && result.Url == Gallery+"/results" && result.Images.Single().Title == "图库里的手绘图",
+                    "A submitted site search used its native POST and exposed the asynchronous SPA results");
+                var current = await tab.InteractAsync("observe",null,null,token);
+                var picture = await tab.FetchImageAsync(current.Images.Single(),token);
+                Check(picture.Bytes.Length > 0 && !documents.Contains(Gallery+"/results"),
+                    "The selected image is fetched from the live SPA without reloading it");
+                var back = await tab.InteractAsync("back",null,null,token);
+                Check(back.Url == Gallery, "Model can return to the preceding page");
+                var longGallery = await tab.ReadAsync(Gallery+"/long",1,token);
+                Check(longGallery.Images.Count == 0, "Lazy picture starts unloaded");
+                var below = await tab.InteractAsync("scroll","down",null,token);
+                Check(below.Controls.Any(c=>c.Name=="下方按钮") && below.Controls.All(c=>c.Name!="顶部按钮") &&
+                    below.Images.Single().Title=="滚动后加载" && !below.Text.Contains("顶部按钮"),
+                    "Scrolling returns visible controls, nearby text and lazy-loaded pictures from the new viewport");
                 Check(dns.Contains("private.example.org") && documents.Contains(Start) && documents.Contains(Next), "The guest followed hyperlinks and checked destinations");
                 Check(live != null && !Directory.Exists(Path.Combine(root, "zhihu-web")), "Public navigation did not create a signed-in Zhihu profile");
             }
@@ -133,7 +189,7 @@ namespace ZhihuPet
                 }
                 Check(task.IsCompleted, "Public WebView2 test timed out");
                 task.GetAwaiter().GetResult();
-                Console.WriteLine("Public browser passed: guest session, link navigation, continued article, rendered cross-origin attachment and read failures.");
+                Console.WriteLine("Public browser passed: guest tab, real controls, POST site search, live SPA image, navigation and read failures.");
                 return 0;
             } catch (Exception e) {
                 for (; e != null; e = e.InnerException) Console.Error.WriteLine(e.GetType().Name + " " + e.Message + Environment.NewLine + e.StackTrace);

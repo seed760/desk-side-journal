@@ -19,11 +19,11 @@ namespace ZhihuPet
             var web = UsageGroup(form, "联网与图片");
             GradeRow(web, "公开搜索", p => p.SearchGrade, (p, v) => p.SearchGrade = v,
                 new[] { "关闭", "快速查询", "她自己查" },
-                new[] { "不发起关键词搜索。公开网页开启时，仍能读你给的网址。", "你明确请她搜索时，本机直接列出结果和出处。",
+                new[] { "停用搜索服务。允许浏览时，她仍可在网页里使用站内搜索。", "你明确请她搜索时，本机直接列出结果和出处。",
                     "聊天时她选搜索词和来源，读到结果后决定要不要继续。" });
             BinaryRow(web, "公开网页", p => p.AllowPublicBrowsing, (p, v) => p.AllowPublicBrowsing = v,
                 "关闭", "允许浏览", "暂停聊天里的公开网页浏览。知乎账号仍按原有授权访问。",
-                "她可打开公开网址、顺着链接读下一页。使用独立的访客会话。");
+                "她可找回以前的网址，在公开网站点标签、填搜索框、翻页。");
             GradeRow(web, "搜图与发图", p => p.ImageGrade, (p, v) => p.ImageGrade = v,
                 new[] { "关闭", "明确索图", "她自己挑" },
                 new[] { "关闭联网找图和发送外部图片。", "你明确索图时由程序快速查找。",

@@ -9,19 +9,32 @@ namespace ZhihuPet
     internal sealed partial class PublicWebsiteSession
     {
         private const string PageScript = @"(() => {
-            const part = PART_NUMBER - 1, body = document.body;
+            const part = PART_NUMBER - 1, viewport = VIEWPORT_ONLY, body = document.body;
             if (!body) return null;
             if (part > 0) window.scrollTo(0, Math.min(body.scrollHeight, part * Math.max(600, innerHeight)));
             const articles = document.querySelectorAll('article');
             const article = document.querySelector('main, [role=main]') || (articles.length === 1 ? articles[0] : null);
             const root = article && article.getClientRects().length ? article : body;
-            const text = (root.innerText || '').trim();
+            const intersects = r => r.width > 0 && r.height > 0 && r.top < innerHeight && r.bottom > 0 &&
+                r.left < innerWidth && r.right > 0;
+            const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
+                (!viewport || intersects(el.getBoundingClientRect()));
+            let text = '';
+            if (viewport) {
+                const walker = document.createTreeWalker(body,NodeFilter.SHOW_TEXT), range = document.createRange();
+                while (walker.nextNode() && text.length < 3500) {
+                    const node = walker.currentNode, parent = node.parentElement;
+                    if (!parent || !node.textContent.trim() || !visible(parent)) continue;
+                    range.selectNodeContents(node);
+                    if (intersects(range.getBoundingClientRect())) text += node.textContent.trim() + '\n';
+                }
+            } else text = (root.innerText || '').trim();
             const publicUrl = value => { try {
                 const u = new URL(value, location.href);
                 return /^https?:$/.test(u.protocol) && !u.username && !u.password && u.href.length <= 2048 ? u.href : '';
             } catch (_) { return ''; } };
-            const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
             const label = value => (value || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+            CONTROLS_SCRIPT
             const links = [], linked = new Set(), images = [], pictured = new Set();
             const anchors = Array.from(body.querySelectorAll('a[href]'));
             const pagination = anchors.filter(a => a.relList?.contains('next') || a.relList?.contains('prev') ||
@@ -47,8 +60,8 @@ namespace ZhihuPet
             }
             return {Url: location.href, Title: label(document.title) || location.hostname,
                 Text: text.slice(part * 3000, (part + 1) * 3000),
-                More: text.length > (part + 1) * 3000 || links.length > (part + 1) * 20 || images.length > (part + 1) * 8,
-                Links: links.slice(part * 20, (part + 1) * 20), Images: images.slice(part * 8, (part + 1) * 8)};
+                More: text.length > (part + 1) * 3000 || links.length > (part + 1) * 20 || images.length > (part + 1) * 8 || moreControls,
+                Controls: controls, Links: links.slice(part * 20, (part + 1) * 20), Images: images.slice(part * 8, (part + 1) * 8)};
         })()";
 
         // Isolate the observed image in the top layer before capturing it. This works for cross-origin

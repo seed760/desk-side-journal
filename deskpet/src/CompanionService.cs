@@ -50,6 +50,7 @@ namespace ZhihuPet
         public string Artwork { get; set; }
         public DateTime? SentAtUtc { get; set; }
         public List<ChatSource> Sources { get; set; }
+        public List<ChatSource> BrowserVisits { get; set; }
         public bool ExcludeFromContext { get; set; }
         public List<string> MemoryIds { get; set; }
         public string DiscussionExcerpt { get; set; }
@@ -458,7 +459,8 @@ namespace ZhihuPet
                 // Model mode offers the same tools to every ordinary text conversation, including mixed or colloquial requests.
                 bool modelSearch=canUseTools && usage.SearchGrade==UsageGrade.Autonomous, modelProfile=canUseTools && usage.ModelProfile;
                 bool toolChat = plainChat && (modelSearch || modelProfile || modelImages || modelBrowser);
-                ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText,modelBrowser) ?? (modelImages ? null : AssistantMedia.LocalPhoto(userText)) ?? SharePreviousLinks(userText,persona,scope) : null;
+                ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText,modelBrowser) ?? (modelImages ? null : AssistantMedia.LocalPhoto(userText)) ??
+                    (modelSearch || modelBrowser ? null : SharePreviousLinks(userText,persona,scope)) : null;
                 // An explicit page can be opened with browsing alone, including "查一下 <URL>".
                 bool useQuickParser = plainChat && !(modelBrowser && IncomingLinkReceipt.HasAddress(userText));
                 var search = useQuickParser && !modelSearch ? ParseSearchConversation(userText,persona,scope) : null;
@@ -479,7 +481,7 @@ namespace ZhihuPet
                 FeelingReceipt moodReceipt = null;
                 BondChange bondReceipt = null;
                 int joyAtSend = 0;
-                using (var tools=toolChat ? new ChatToolConversation(this,atStart,persona,userText,accountRevision,usage) : null) {
+                using (var tools=toolChat ? new ChatToolConversation(this,atStart,persona,accountRevision,usage) : null) {
                 ChatEntry answer;
                 if (search!=null)
                     answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation,quick || !usage.ModelSearch).ConfigureAwait(false);
@@ -771,14 +773,18 @@ namespace ZhihuPet
                 bool unrelatedReading = (history[i+1].ReadingScope != null || history[i+1].ProfilePermissions != null) &&
                     !ContinuesProfileDiscussion(input, inputTerms, history[i+1], i >= history.Count - 4);
                 if (unrelatedReading) {
-                    if (!forwarded || i != history.Count - 2) continue;
-                    reply = ""; // The user's heading identifies the speaker all by itself.
+                    // The previous answer may include a private feed beside a public topic the user named.
+                    // Their own words still tell the model what a follow-up such as “发张她的图” refers to.
+                    bool ordinaryQuestion = !history[i].ForwardedQuote && history[i].DiscussionExcerpt == null && history[i].PictureId == null;
+                    if (!ordinaryQuestion && !(forwarded && i == history.Count-2)) continue;
+                    reply = "";
                 }
                 string question = history[i].Content;
                 if (history[i].ForwardedQuote) question = "【用户转述的原话】\n" + question;
                 if (!String.IsNullOrEmpty(history[i].DiscussionExcerpt))
                     question += "\n【一起读过的帖子 · 作者原文摘录】" + Clip(history[i].DiscussionExcerpt, 1800);
                 if (reply == null) reply = ReplyExposure.BeforeNextInput(history, i, previousVisibleLengths);
+                if (ContainsMisplacedToolMarkup(reply)) reply = "【这条旧回复里出现了工具格式错误，已省去正文。】";
                 if (i == history.Count - 2 && !history[i].ForwardedQuote && reply.Length > 0 && String.IsNullOrEmpty(history[i].DiscussionExcerpt) &&
                     history[i].PictureId == null && history[i+1].ReadingScope == null && history[i+1].ProfilePermissions == null &&
                     (history[i+1].Sources == null || history[i+1].Sources.Count == 0))
@@ -806,6 +812,7 @@ namespace ZhihuPet
                     if (reply.Length > 0) reply = timeline.Label("知乎娘回复",history[i+1].SentAtUtc,reply);
                 }
                 pairs.Push(new KeyValuePair<string,string>(question, reply));
+                if (unrelatedReading && !(forwarded && i == history.Count-2)) continue;
                 if (requestedProfilePermissions != null && history[i+1].ProfilePermissions != null)
                     requestedProfilePermissions.UnionWith(history[i+1].ProfilePermissions);
                 if (requestedProfilePermissions != null && history[i+1].MemoryIds != null)
@@ -989,6 +996,7 @@ namespace ZhihuPet
                 throw new InvalidDataException("服务没有返回有效的聊天文本，请确认接口兼容 Chat Completions。");
             }
             if (answer.Length > 64000) throw new InvalidDataException("回复过长，请把问题拆小后重试。");
+            if (ContainsMisplacedToolMarkup(answer)) throw new MisplacedToolMarkupException();
             return answer.Trim();
         }
 

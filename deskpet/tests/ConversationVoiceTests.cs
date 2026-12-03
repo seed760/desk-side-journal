@@ -172,7 +172,9 @@ namespace ZhihuPet
             Pair(owner,"前页乙",second,scope:"my-shelf");
             var messages = Request(service,owner,input,notes);
             string system = messages[0]["content"];
-            Check(system.Contains("反复用了先立一层") && system.Contains("回复都比较长") && messages.Count == 2 &&
+            Check(system.Contains("反复用了先立一层") && system.Contains("回复都比较长") &&
+                messages.Skip(1).All(m=>m["role"]=="user") &&
+                messages.Any(m=>m["content"]=="前页甲") && messages.Any(m=>m["content"]=="前页乙") &&
                 !messages.Any(m => m["content"].Contains("海鸟") || m["content"].Contains("云就散了")),
                 "A topic switch can vary visible cadence without replaying account data in any message.");
             Check(!Request(service,owner,"我送了你一枝花，多聊一点吧。",notes)[0]["content"].Contains("回复都比较长") &&

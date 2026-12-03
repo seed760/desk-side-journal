@@ -60,8 +60,6 @@ namespace ZhihuPet
         private static readonly Regex Private = new Regex(@"(?:我|我们|我家|咱家|同事|室友)(?:的)?(?:电话号码|手机|电话|邮箱|住址|地址|姓名|家庭|工作单位|聊天|私信|账号|密码|学校|公司|孩子|女友|男友|个人资料)|[\r\n]");
         private const SearchDestination Both = SearchDestination.Site | SearchDestination.Web;
 
-        internal static bool QuotedOrDeclined(string text) { return Refuses.IsMatch(text); }
-
         private static SearchDestination DestinationsIn(string text)
         {
             var result = SearchDestination.None;

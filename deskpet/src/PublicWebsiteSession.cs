@@ -22,10 +22,11 @@ namespace ZhihuPet
         public bool More { get; set; }
         public List<ChatSource> Links { get; set; }
         public List<ChatSource> Images { get; set; }
+        public List<PublicWebsiteControl> Controls { get; set; }
     }
 
     // One tool conversation owns one guest tab. Continuing a long page keeps its DOM and scroll position.
-    internal sealed partial class PublicWebsiteSession : IPublicWebsiteSession
+    internal sealed partial class PublicWebsiteSession : IPublicWebsiteSession, IPublicWebsiteControls
     {
         private readonly string directory;
         private readonly Func<string,Task<bool>> resolve;
@@ -58,29 +59,46 @@ namespace ZhihuPet
                 throw new InvalidOperationException("请提供公开 HTTP 或 HTTPS 网页及有效段号。");
             return Run(async cancel => {
                 await OpenDocument(url, cancel);
-                string script = PageScript.Replace("PART_NUMBER", part.ToString(CultureInfo.InvariantCulture));
-                PublicWebsitePage page = null;
-                for (int attempt = 0; attempt < 5; attempt++) {
-                    string raw = await UntilCanceled(browser.ExecuteScriptAsync(script), cancel);
-                    page = json.Deserialize<PublicWebsitePage>(raw);
-                    if (page != null && (!String.IsNullOrWhiteSpace(page.Text) ||
-                        (page.Links != null && page.Links.Count > 0) || (page.Images != null && page.Images.Count > 0))) break;
-                    if (part > 1 || attempt == 4) break;
-                    await Task.Delay(250, cancel);
-                }
-                if (page == null || !AllowedAddress(page.Url) || page.Url != browser.Source)
-                    throw new InvalidOperationException("网页正在跳转或还没有可读内容，可以重新打开。");
-                page.Links = (page.Links ?? new List<ChatSource>()).Where(link => link != null && AllowedAddress(link.Url)).ToList();
-                page.Images = (page.Images ?? new List<ChatSource>()).Where(img => img != null && AllowedAddress(img.ThumbnailUrl)).ToList();
-                foreach (var image in page.Images) {
-                    image.Url = page.Url;
-                    image.Kind = "web";
-                    observedImages.Add(ImageKey(image));
-                }
-                if (String.IsNullOrWhiteSpace(page.Text) && page.Links.Count == 0 && page.Images.Count == 0)
-                    throw new InvalidOperationException(part == 1 ? "网页已经打开，但暂未显示可读正文、链接或图片。" : "这一段已经没有更多可读内容。");
-                return page;
+                viewportObservation = false;
+                return await ObservePage(part, cancel);
             }, token);
+        }
+
+        private long observation;
+        private bool viewportObservation;
+        private readonly string controlsKey = "deskpet" + Guid.NewGuid().ToString("N");
+        private async Task<PublicWebsitePage> ObservePage(int part, CancellationToken token)
+        {
+            string script = PageScript.Replace("PART_NUMBER", part.ToString(CultureInfo.InvariantCulture))
+                .Replace("VIEWPORT_ONLY", viewportObservation ? "true" : "false")
+                .Replace("CONTROLS_SCRIPT", DescribeControls)
+                .Replace("CONTROL_MAP", json.Serialize(controlsKey))
+                .Replace("OBSERVATION_ID", json.Serialize("c" + (++observation).ToString(CultureInfo.InvariantCulture) + "-"));
+            PublicWebsitePage page = null;
+            for (int attempt = 0; attempt < 5; attempt++) {
+                await WaitForNavigation(token);
+                string raw = await UntilCanceled(browser.ExecuteScriptAsync(script), token);
+                page = json.Deserialize<PublicWebsitePage>(raw);
+                if (page != null && (!String.IsNullOrWhiteSpace(page.Text) ||
+                    (page.Links != null && page.Links.Count > 0) || (page.Images != null && page.Images.Count > 0) ||
+                    (page.Controls != null && page.Controls.Count > 0))) break;
+                if (part > 1 || attempt == 4) break;
+                await Task.Delay(250, token);
+            }
+            if (page == null || !AllowedAddress(page.Url) || page.Url != browser.Source)
+                throw new InvalidOperationException("网页正在跳转或还没有可读内容，可以重新观察。");
+            page.Links = (page.Links ?? new List<ChatSource>()).Where(link => link != null && AllowedAddress(link.Url)).ToList();
+            page.Images = (page.Images ?? new List<ChatSource>()).Where(img => img != null && AllowedAddress(img.ThumbnailUrl)).ToList();
+            page.Controls = page.Controls ?? new List<PublicWebsiteControl>();
+            foreach (var image in page.Images) {
+                image.Url = page.Url;
+                image.Kind = "web";
+                observedImages.Add(ImageKey(image));
+            }
+            if (String.IsNullOrWhiteSpace(page.Text) && page.Links.Count == 0 && page.Images.Count == 0 && page.Controls.Count == 0)
+                throw new InvalidOperationException(part == 1 ? "网页已经打开，但暂未显示可读内容，可以再次观察。" : "这一段已经没有更多可读内容。");
+            if (lastDocument != page.Url) { lastDocument = page.Url; lastRequest = page.Url; }
+            return page;
         }
 
         private static string ImageKey(ChatSource source) { return source.Url + "\n" + source.ThumbnailUrl; }
@@ -160,12 +178,16 @@ namespace ZhihuPet
                 core.Settings.IsGeneralAutofillEnabled = false;
                 core.Settings.IsPasswordAutosaveEnabled = false;
                 core.PermissionRequested += (s,e) => e.State = CoreWebView2PermissionState.Deny;
-                core.NewWindowRequested += (s,e) => e.Handled = true;
+                core.NewWindowRequested += (s,e) => {
+                    e.Handled = true;
+                    if (e.IsUserInitiated && AllowedAddress(e.Uri)) core.Navigate(e.Uri);
+                };
                 core.DownloadStarting += (s,e) => e.Cancel = true;
                 core.BasicAuthenticationRequested += (s,e) => e.Cancel = true;
                 core.ClientCertificateRequested += (s,e) => { e.Cancel = true; e.Handled = true; };
                 core.LaunchingExternalUriScheme += (s,e) => e.Cancel = true;
-                core.NavigationStarting += (s,e) => { if (!AllowedAddress(e.Uri)) e.Cancel = true; };
+                core.NavigationStarting += OnNavigationStarting;
+                core.NavigationCompleted += OnNavigationCompleted;
                 core.FrameNavigationStarting += (s,e) => { if (e.Uri != "about:blank" && !AllowedAddress(e.Uri)) e.Cancel = true; };
                 if (onReady != null) onReady(core);
                 core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
@@ -191,9 +213,8 @@ namespace ZhihuPet
                 if ((address.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ||
                     address.StartsWith("blob:", StringComparison.OrdinalIgnoreCase)) &&
                     e.ResourceContext != CoreWebView2WebResourceContext.Document) return;
-                bool allow = (e.Request.Method == "GET" || e.Request.Method == "HEAD") &&
-                    await UntilCanceled(HostAllowed(address), lifetime.Token);
-                if (!allow) e.Response = env.CreateWebResourceResponse(null, 403, "Public guest read only", "");
+                if (!await UntilCanceled(HostAllowed(address), lifetime.Token))
+                    e.Response = env.CreateWebResourceResponse(null, 403, "Public address required", "");
             } catch (OperationCanceledException) {
                 BlockResource(env, e);
             } catch (COMException) { BlockResource(env, e); }
@@ -203,7 +224,7 @@ namespace ZhihuPet
 
         private static void BlockResource(CoreWebView2Environment env, CoreWebView2WebResourceRequestedEventArgs e)
         {
-            try { e.Response = env.CreateWebResourceResponse(null, 403, "Public guest read only", ""); }
+            try { e.Response = env.CreateWebResourceResponse(null, 403, "Public address required", ""); }
             catch (COMException) {} catch (InvalidOperationException) {}
         }
 

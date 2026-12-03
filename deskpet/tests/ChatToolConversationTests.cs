@@ -46,6 +46,7 @@ internal static class ChatToolConversationTests
     private sealed class PublicIndex : HttpMessageHandler
     {
         internal readonly List<string> Queries=new List<string>();
+        internal string LastImageQuery;
         internal int ImageRequests;
         internal bool HasPhotos;
         internal Action AfterQuery;
@@ -57,9 +58,10 @@ internal static class ChatToolConversationTests
             }
             if (request.RequestUri.Host=="api.openverse.org" && HasPhotos) {
                 ImageRequests++;
+                LastImageQuery=Uri.UnescapeDataString(request.RequestUri.Query.Split('&').Single(p=>p.StartsWith("q=")).Substring(2));
                 return Task.FromResult(Body(HttpStatusCode.OK,Json.Serialize(new {results=new[]{
-                    new{id="11000000-0000-0000-0000-000000000001",title="星星",foreign_landing_url="https://example.org/first",license="cc0",creator="A"},
-                    new{id="11000000-0000-0000-0000-000000000002",title="星云",foreign_landing_url="https://example.org/second",license="by",creator="B"}
+                    new{id="11000000-0000-0000-0000-000000000001",title="小鸟游六花",foreign_landing_url="https://example.org/first",license="cc0",creator="A"},
+                    new{id="11000000-0000-0000-0000-000000000002",title="古河渚 · CLANNAD",foreign_landing_url="https://example.org/second",license="by",creator="B"}
                 }})));
             }
             Check(request.RequestUri.Host=="wiby.me" && request.Headers.Authorization==null,"Public transport receives only a public search");
@@ -70,12 +72,16 @@ internal static class ChatToolConversationTests
         }
     }
 
-    private sealed class Pages : IPublicWebsiteSession
+    private sealed class Pages : IPublicWebsiteSession, IPublicWebsiteControls
     {
         internal const string Start="https://example.org/visit";
         internal const string Next="http://public.example.org/notebook";
+        internal const string Gallery="https://xn--pssy23gqgbz2d718b.com/";
+        internal const string Trail="https://reader.example.org/stop/";
         internal readonly ChatSource Photo=new ChatSource{Title="小桥",Url=Next,ThumbnailUrl="https://example.org/bridge.png"};
+        internal readonly ChatSource Drawing=new ChatSource{Title="Claude娘铅笔画",Url=Gallery,ThumbnailUrl="https://pictures.example.net/sketch.png"};
         internal readonly List<string> Reads=new List<string>();
+        internal readonly List<string> Gestures=new List<string>();
         internal Action AfterRead;
         internal bool Closed;
         public Task<PublicWebsitePage> ReadAsync(string url,int part,CancellationToken token)
@@ -83,14 +89,35 @@ internal static class ChatToolConversationTests
             Check(!Closed && part==1,"Same active browser takes every step");
             Reads.Add(url);
             if (AfterRead!=null) AfterRead();
+            if (url.StartsWith(Trail,StringComparison.Ordinal)) return Task.FromResult(new PublicWebsitePage{
+                Url=url,Title="沿途站点"+url.Substring(Trail.Length),Text="下一站"});
+            if (url==Gallery) return Task.FromResult(GalleryPage("挑一个分类"));
             if (url==Start) return Task.FromResult(new PublicWebsitePage{Url=url,Title="散步",Text="沿河走。",Links=new List<ChatSource>{
                 new ChatSource{Title="第二站",Url=Next}}});
             Check(url==Next,"Second navigation follows the observed link");
             return Task.FromResult(new PublicWebsitePage{Url=url,Title="河谷",Text="桥上的铭文是云雀。",Images=new List<ChatSource>{Photo}});
         }
+        private PublicWebsitePage GalleryPage(string text)
+        {
+            return new PublicWebsitePage{Url=Gallery,Title="同人画集",Text=text,
+                Controls=new List<PublicWebsiteControl>{new PublicWebsiteControl{Role="tab",Name="人物",Id="chars"}},
+                Images=text=="画好了" ? new List<ChatSource>{Drawing} : null};
+        }
+        public Task<PublicWebsitePage> InteractAsync(string action,string target,string text,CancellationToken token)
+        {
+            Check(!Closed && Reads.Last()==Gallery,"The current gallery tab received the model's gesture");
+            Gestures.Add(action);
+            if (action=="click") {
+                Check(target=="chars","Model clicked the actual observed category");
+                if (Gestures.Count(a=>a=="click")==2) throw new InvalidOperationException("旧控件已经替换");
+                return Task.FromResult(GalleryPage("人物已选"));
+            }
+            Check(action=="observe","Model can observe a changing gallery twice");
+            return Task.FromResult(GalleryPage(Gestures.Count(a=>a=="observe")==1 ? "正在画" : "画好了"));
+        }
         public Task<ChatImageAttachment> FetchImageAsync(ChatSource candidate,CancellationToken token)
         {
-            Check(!Closed && candidate==Photo,"Only the original page image is decoded by the visitor browser");
+            Check(!Closed && (candidate==Photo || candidate==Drawing),"Only the original page image is decoded by the visitor browser");
             using(var png=Art.Open("pet.portrait")) return Task.FromResult(ChatImageAttachment.Load(png,"bridge.png",8000000));
         }
         public void Dispose() { Closed=true; }
@@ -164,6 +191,109 @@ internal static class ChatToolConversationTests
         });
         var closed=await send("读读这个网址 "+Pages.Next);
         Check(closed.Sources==null && pages.Reads.Count==1 && api.Expected.Count==0,"Disabled browser did not navigate");
+        await Revisit(Path.Combine(dir,"revisit"),api);
+    }
+
+    private static string Result(Dictionary<string,object> payload)
+    { return (string)Messages(payload).Last()["content"]; }
+
+    private static async Task Revisit(string dir,ChatApi api)
+    {
+        var pet=new CompanionService("小画室",dir);
+        pet.StopMemoryLearning();
+        var profile=pet.ActiveProfile;
+        pet.SaveProfile(profile.Id,profile.Name,profile.BaseUrl,profile.Model,"BROWSER-FIXTURE",true);
+        new DesktopPreferences{SearchGrade=UsageGrade.Off,ImageGrade=UsageGrade.Autonomous,ModelProfile=false}.Save(dir);
+        Func<string,Task<ChatEntry>> send=text=>pet.SendTurnAsync(text,None,DateTime.UtcNow,null);
+        var pages=new Pages();
+        pet.OpenPublicBrowser=d=>pages;
+        // This matches an older transcript. The user pasted a URL, but it has no browser receipt or source card.
+        api.Next(Speech("我记下了。"));
+        var old=await send("这是我逛的那个画站 "+Pages.Gallery+" 今天先聊别的吧");
+        Check(old.BrowserVisits==null && old.Sources==null && pages.Reads.Count==0,"Pasting an address alone did not create a visit");
+        const int trailLength=13;
+        for(int n=1;n<=trailLength;n++) api.Next(Calls(Call("step"+n,"browse_public_web",new{url=Pages.Trail+n})));
+        api.Next(Speech("我把这段路走完了。"));
+        var tour=await send("我们顺着这条路走到尽头吧。");
+        Check(tour.BrowserVisits.Select(s=>s.Url).SequenceEqual(pages.Reads) && tour.BrowserVisits.Count==trailLength &&
+            tour.Sources.Count==3 && tour.Sources.All(s=>s.Url!=Pages.Trail+"1"),"All successful pages survive independently of the three displayed source cards");
+
+        // Include two legacy turns, one ordinary browser source and one turn derived from a private account.
+        string path=Path.Combine(dir,"companion.json");
+        var saved=CompanionService.ReadState(path);
+        var turns=saved.Character(saved.PersonaId).Turns;
+        turns.Add(new ChatEntry{Role="user",Content="我们先前走过另一条路"});
+        turns.Add(new ChatEntry{Role="assistant",Content="到过。",Sources=new List<ChatSource>{
+            new ChatSource{Kind="browser",Title="从前的公园",Url="https://park.example.org/old"}}});
+        turns.Add(new ChatEntry{Role="user",Content="看看收藏里的地址"});
+        turns.Add(new ChatEntry{Role="assistant",Content="看过了。",ReadingScope="old-private-binding",BrowserVisits=new List<ChatSource>{
+            new ChatSource{Kind="browser",Title="私有阅读",Url="https://private-evidence.example.org/private"}}});
+        File.WriteAllText(path,Json.Serialize(saved));
+
+        pet=new CompanionService("小画室",dir);
+        pet.StopMemoryLearning(); pages=new Pages(); pet.OpenPublicBrowser=d=>pages;
+        api.Next(Calls(Call("old-sites","browse_public_web",new{action="history"})));
+        api.Expected.Enqueue(p=>{
+            string receipt=Result(p);
+            Check(receipt.Contains(Pages.Trail+trailLength) && receipt.Contains("park.example.org/old") &&
+                !receipt.Contains("private-evidence.example.org"),"A restart preserves undisplayed visits and old browser cards but excludes private reading turns");
+            return Calls(Call("older-sites","browse_public_web",new{action="history",part=2}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(Result(p).Contains(Pages.Trail+"1\""),"An early unshown visit remains accessible on the second page");
+            return Calls(Call("name","browse_public_web",new{action="history",text="蓝色大肥鱼"}));
+        });
+        api.Expected.Enqueue(p=>{
+            string receipt=Result(p);
+            Check(receipt.Contains(Pages.Gallery) && receipt.Contains("用户贴过") && receipt.Contains("蓝色大肥鱼") &&
+                !receipt.Contains(Pages.Trail),"Unicode site name recalls an old user-pasted Punycode URL");
+            return Calls(Call("reopen","browse_public_web",new{action="open",url=Pages.Gallery}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(Result(p).Contains("chars") && Result(p).Contains("人物"),"Real control names and handles reach the next model call");
+            return Calls(Call("c1","browse_public_web",new{action="click",target="chars"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(Result(p).Contains("人物已选"),"First click changed the page");
+            return Calls(Call("c2","browse_public_web",new{action="click",target="chars"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(Result(p).Contains("旧控件已经替换"),"The second identical click was executed instead of replaying cached success");
+            return Calls(Call("o1","browse_public_web",new{action="observe"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(Result(p).Contains("正在画") && !Result(p).Contains("pageimg1"),"An early observation saw the unfinished result");
+            return Calls(Call("o2","browse_public_web",new{action="observe"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(Result(p).Contains("画好了") && Result(p).Contains("pageimg1"),"A second observation of the same page saw the new image");
+            return Calls(Call("get-drawing","fetch_image",new{id="pageimg1"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(Json.Serialize(Messages(p).Last()["content"]).Contains("data:image/png;base64,"),"The selected attachment pixels reach the model");
+            return Calls(Call("share-drawing","send_image",new{id="pageimg1"}));
+        });
+        api.Next(Speech("挑了这张。"));
+        var reply=await send("去之前我给过的那个画站，挑张喜欢的给我。");
+        Check(reply.Sources.First().Url==Pages.Gallery && File.Exists(pet.ChatPicturePath(reply.PictureId)) &&
+            pages.Reads.SequenceEqual(new[]{Pages.Gallery}) && pages.Gestures.SequenceEqual(new[]{"click","click","observe","observe"}) &&
+            pages.Closed,"The reopened page supplied the persisted and source-linked attachment");
+
+        string original=pet.ActivePersona.Id;
+        string other=pet.SavePersona(null,"另一位","喜欢河边");
+        pet.SelectPersona(other);
+        for(int scenario=0;scenario<2;scenario++) {
+            if(scenario==1) { pet.SelectPersona(original); pet.ClearHistory(); }
+            api.Next(Calls(Call("recall","browse_public_web",new{action="history"})));
+            api.Expected.Enqueue(p=>{
+                string receipt=Result(p);
+                Check(receipt.Contains("没有找到") && !receipt.Contains(Pages.Gallery) && !receipt.Contains(Pages.Trail),
+                    "Other personas and cleared chats cannot recover the original persona's browsing history");
+                return Speech("还没找到。");
+            });
+            await send("以前给过你哪些网址？");
+        }
+        Check(api.Expected.Count==0,"All normal chat requests were exercised");
     }
 
     private static async Task Run(string dir,ChatApi api,PublicIndex index,HttpClient webClient)
@@ -226,15 +356,20 @@ internal static class ChatToolConversationTests
         api.Expected.Enqueue(p=>{
             var data=(string)Messages(p).Last()["content"];
             Check(data.Contains("未公开的收藏标题") && !data.Contains("ACCOUNT-FIXTURE"),"Only permitted account evidence reaches the follow-up");
-            return Calls(Call("private-leak","search_public",new {source="web",query="未公开的收藏标题"}));
+            return Calls(Call("credential","search_public",new {source="web",query="Api-Key: example-test-token"}));
         });
         api.Expected.Enqueue(p=>{
-            Check(((string)Messages(p).Last()["content"]).Contains("未发出搜索"),"Private profile result is refused as a public query");
+            Check(((string)Messages(p).Last()["content"]).Contains("未发出搜索"),"A credential is refused before it reaches the index");
+            return Calls(Call("look-after-profile","search_images",new {query="纸雕灯 paper-cut lamp"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains("这个图库") && index.ImageRequests==1,
+                "A public image theme can be searched immediately after reading related profile material");
             return Speech("看到了，你收藏的这篇写了纸雕灯。");
         });
         var privateReply=await send("怎么样，现在我们的主页那一栏能看到点什么了？");
         Check(privateReply.ProfilePermissions.SequenceEqual(new[]{"favorites"}) && privateReply.ProfileRequestKey=="favorites" &&
-            privateReply.Sources.Single().Url.EndsWith("/345") && privateReply.SearchAttempts.Single().Outcome=="unsent" &&
+            privateReply.Sources.Single().Url.EndsWith("/345") && privateReply.SearchAttempts.Select(a=>a.Outcome).SequenceEqual(new[]{"unsent","empty"}) &&
             index.Queries.Count==2,"Scoped profile and refused outbound operation are saved accurately");
         account.SetProfileAccess("favorites",false);
         Check(!pet.Transcript.Any(t=>t.Content.Contains("纸雕灯")),"Revoking access removes model-written private answers from the visible conversation");
@@ -268,7 +403,7 @@ internal static class ChatToolConversationTests
         });
         api.Next(Speech("这次图库里没有图片。"));
         var visual=await send("大熊猫长什么样？");
-        Check(index.ImageRequests==1 && visual.WasImageSearch && visual.SearchAttempts.Single().Outcome=="empty","Model-selected Commons search retains the truthful outcome");
+        Check(index.ImageRequests==2 && visual.WasImageSearch && visual.SearchAttempts.Single().Outcome=="empty","Model-selected Commons search retains the truthful outcome");
         int beforeLoop=api.Requests;
         for (int i=0;i<4;i++) api.Next(Calls(Call("again"+i,"search_history",new {})));
         api.Expected.Enqueue(p=>{
@@ -283,14 +418,21 @@ internal static class ChatToolConversationTests
         Check(api.Requests==before && fast.Sources.Count==1 && index.Queries.Count==6 && api.Expected.Count==0,
             "User-selected fast mode does the explicit search from the same send path with zero model calls");
         index.HasPhotos=true;
+        api.Next(Speech("嗯，古河渚。"));
+        await send("上次那张是小鸟游六花，我想看的是古河渚。");
+        const string imageQuery="古河渚 (Nagisa Furukawa) CLANNAD";
         string[] imageNames={"fetch_image","search_images","send_image"};
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
             Check(names.OrderBy(n=>n).SequenceEqual(imageNames),"Independent switches can offer only pictures");
-            return Calls(Call("pics","search_images",new{query="Orion Nebula",library="openverse"}));
+            Check(Messages(p).Any(m=>m["role"].Equals("user") && (m["content"] as string??"").Contains("我想看的是古河渚")),
+                "The user's correction survives in the following turn");
+            return Calls(Call("pics","search_images",new{query=imageQuery,library="openverse"}));
         });
         api.Expected.Enqueue(p=>{
-            Check(((string)Messages(p).Last()["content"]).Contains("img2"),"The model is offered multiple candidates");
+            var candidates=(string)Messages(p).Last()["content"];
+            Check(index.LastImageQuery==imageQuery && candidates.Contains("img2") && candidates.Contains("古河渚") && candidates.Contains("小鸟游六花"),
+                "The model's translation reaches the image provider unchanged and both alternatives return to the model");
             return Calls(Call("get","fetch_image",new{id="img2"}));
         });
         int downloads=0;
@@ -305,7 +447,7 @@ internal static class ChatToolConversationTests
             return Calls(Call("show","send_image",new{id="img2"}));
         });
         api.Next(Speech(""));
-        var photo=await send("没事 你现在能发图片吗 随便到网上找一张你感兴趣的图片发我");
+        var photo=await send("那给我发一张她的图吧。");
         Check(photo.Content=="给你。" && downloads==1 && File.Exists(pet.ChatPicturePath(photo.PictureId)) && photo.Sources.Single().ImageCredit.Contains("B") &&
             photo.Sources.Single().Url.EndsWith("/second") && photo.WasImageSearch &&
             new CompanionService("测试",dir).History.Last().PictureId==photo.PictureId,"An empty caption after send_image retains the selected photo and credit with no internal receipts");

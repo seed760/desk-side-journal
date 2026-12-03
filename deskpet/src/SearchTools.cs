@@ -13,9 +13,9 @@ namespace ZhihuPet
         {
             return new object[] {
                 new { type="function", function=new { name="search_public",
-                    description="实际发起一次公开检索。对方请你搜、查、试用搜索时就调用，闲聊前缀不影响。按问题选择知乎站内、全网或两者。只查公开主题，不把手记、私人主页、密钥或整段对话当作查词。重试须重新调用。",
+                    description="按你的判断检索知乎、全网或两个来源。搜索站只收到 query；结合上下文提炼公开主题，勿外发密钥或私人记录。重试须重新调用。",
                     parameters=new { type="object", properties=new {
-                        query=new {type="string",description="用对方说过的公开关键词，可用空格组合重点。对方指向刚才的话题时可以沿用上一轮亲口提到的名字；也可重查以前真正查过的词。"},
+                        query=new {type="string",description="你拟定的查词。可组合角色与作品、使用译名或别名、加引号或站点限定，并按返回结果换词。"},
                         source=new {type="string",@enum=new[]{"zhihu","web","both"},description="zhihu 为站内，web 为全网，both 为分别查询两个来源。"}
                     },required=new[]{"query","source"},additionalProperties=false }}},
                 new { type="function", function=new { name="search_history",
@@ -56,48 +56,20 @@ namespace ZhihuPet
             return result;
         }
 
-        private static string SearchTopicText(string text)
-        {
-            return Regex.Replace((text??"").Normalize(),"[\\s《》「」『』“”]+","").ToLowerInvariant();
-        }
+        private static readonly Regex SearchCredential = new Regex(
+            @"\b(?:sk-|ghp_)[a-z0-9_-]{16,}|\bBearer\s+[a-z0-9._~+/=-]{16,}|(?:api[ _-]?key|access[ _-]?secret|password|密码|密钥)\s*[:=：]\s*\S+",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        private static string PreviousPublicWords(StoredPersona owner,string current)
+        private static string SearchArgumentError(string query,int maxLength)
         {
-            if (owner.Turns.Count<2 || !Regex.IsMatch(current??"", @"刚才|刚刚|方才|刚(?:说|聊|提)|上(?:一)?(?:句|条|轮)|前面|先前|那个|哪一(?:个|部)|那部|那本|这个|这部|这本"))
-                return null;
-            var user=owner.Turns[owner.Turns.Count-2];
-            var reply=owner.Turns[owner.Turns.Count-1];
-            if (user.Role!="user" || reply.Role!="assistant" || user.ExcludeFromContext || reply.ExcludeFromContext ||
-                user.ForwardedQuote || user.PictureId!=null || user.DiscussionExcerpt!=null ||
-                reply.ReadingScope!=null || reply.ProfilePermissions!=null || reply.Sources!=null) return null;
-            string words=user.Content??"";
-            // Only the last direct user message may supply a new name. A private/quoted turn is excluded as a whole,
-            // including clauses after a comma. Neither answers nor names found in memory enter this list.
-            if (words.Length>180 || PrivateDetails.IsMatch(words) || SearchConversationRequest.QuotedOrDeclined(words) ||
-                Regex.IsMatch(words, @"[「」“”""【】]|我(?:叫|姓|住在)|同事|同学|室友|邻居|朋友叫|内部|私密|秘密|保密|待办|手记|收藏夹|私信|病历|通讯录")) return null;
-            return SearchConversationRequest.CleanPublicTopic(words).Length>0 ? SearchTopicText(words) : null;
-        }
-
-        private bool IsPublicSearchTopic(string query,string userText,StoredPersona owner)
-        {
-            // The model can split/reorder the user's words. Account pages, agenda and memories in the
-            // chat context are not outbound queries. Later turns may reuse already-public search terms.
-            var allowed=Regex.Split(userText??"", "[，,。！？?!；;\\r\\n]+")
-                .Where(s=>!String.IsNullOrEmpty(SearchConversationRequest.CleanPublicTopic(s)))
-                .Select(SearchTopicText).ToList();
-            string previous=PreviousPublicWords(owner,userText);
-            if (previous!=null) allowed.Add(previous);
-            foreach (var reply in VisibleSearchReplies(owner)) {
-                allowed.AddRange(reply.SearchAttempts.Where(a=>a!=null && a.Outcome!="unsent").Select(a=>SearchTopicText(a.Query)));
-                if (reply.ProfilePermissions==null && reply.ProfileRequestKey==null)
-                    allowed.AddRange(ChatSource.Displayed(reply.Sources).Select(s=>SearchTopicText(s.Title)));
-            }
-            return query.Split((char[])null,StringSplitOptions.RemoveEmptyEntries)
-                .Select(SearchTopicText).All(term=>term.Length>0 && allowed.Any(s=>s.Contains(term)));
+            if (String.IsNullOrWhiteSpace(query) || query.Length>maxLength || query.Any(Char.IsControl))
+                return "query 须为 1 至 "+maxLength+" 字的单行搜索词。";
+            if (SearchCredential.IsMatch(query)) return "搜索词含有凭据，请去掉凭据后重试。";
+            return null;
         }
 
         internal async Task<ChatEntry> RunSearchToolAsync(string name,Dictionary<string,object> args,StoredPersona owner,
-            string userText,int revision,CancellationToken token)
+            int revision,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             CheckZhihuAccount(revision,token);
@@ -107,10 +79,10 @@ namespace ZhihuPet
             string source=args!=null && args.TryGetValue("source",out value) ? value as string : null;
             if (name!="search_public" || (source!="zhihu" && source!="web" && source!="both"))
                 return new ChatEntry {Role="assistant",Content="未发出搜索。source 必须选择 zhihu、web 或 both。"};
-            string query=SearchConversationRequest.CleanPublicTopic(input??"");
+            string query=(input??"").Trim();
             bool site=source!="web", web=source!="zhihu";
-            if (query.Length==0 || !IsPublicSearchTopic(query,userText,owner)) {
-                const string reason="请沿用对方亲口提到的公开名字或已有公开查词重试，不要擅自扩写；资料不明确时先问对方。";
+            string reason=SearchArgumentError(query,web ? 180 : 500);
+            if (reason!=null) {
                 var rejected=new ChatEntry {Role="assistant",Content="未发出搜索。"+reason};
                 if (site) SearchAttempt.Save(rejected,SearchAttempt.Site,"（未发送）","unsent",0,reason);
                 if (web) SearchAttempt.Save(rejected,WebSearch.ProviderName(false),"（未发送）","unsent",0,reason);

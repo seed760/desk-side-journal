@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -30,7 +29,7 @@ namespace ZhihuPet
             {
                 return new object[] {
                     new {type="function",function=new{name="search_images",description="搜索真实的公开图片，返回候选编号、作品名称和作者。对方让你自由挑图时按自己的兴趣选题，可用简短英文主题查国际图库；也可换关键词或图库。",
-                        parameters=new {type="object",properties=new {query=new{type="string",description="公开图片主题，例如 soap bubble macro，切勿使用私人账号、地址、姓名或整句对话。"},
+                        parameters=new {type="object",properties=new {query=new{type="string",description="你拟定的图片查词，可组合人名、作品与画面细节，或尝试原名、译名及别名。"},
                             library=new{type="string",@enum=new[]{"commons","openverse"},description="commons 为 Wikimedia Commons，openverse 为多来源的开放授权图库。"}},
                             required=new[]{"query"},additionalProperties=false}}},
                     new {type="function",function=new{name="fetch_image",description="取图库或公开网页实际返回的图片编号（img1 或 pageimg1 等），查看后决定是否分享。可换另一张。",
@@ -50,11 +49,8 @@ namespace ZhihuPet
                     string query=args.TryGetValue("query",out arg) ? (arg as string??"").Trim() : "";
                     string library=args.TryGetValue("library",out arg) ? arg as string : "commons";
                     if (library!="commons" && library!="openverse") return Note("没有搜索。图库名称须为 commons 或 openverse。");
-                    if (query.Length==0 || query.Length>90 || !Regex.IsMatch(query,@"\A[\p{L}\p{M}\p{N} ·&'’\-]+\z") ||
-                        SearchConversationRequest.CleanPublicTopic(query).Length==0 || PrivateDetails.IsMatch(query))
-                        return Note("没有搜索。请另选一个简短的公开图片主题。");
-                    if (!service.IsPublicSearchTopic(query,userText,owner) && FromPersonalMaterial(query))
-                        return Note("请另选一个公开的图片主题。手记、待办和主页里的私人资料不能直接当图库的搜索词。");
+                    string error=SearchArgumentError(query,180);
+                    if (error!=null) return Note("没有搜索。"+error);
                     var provider=library=="openverse" ? "Openverse 图库" : service.WebSearch.ProviderName(true);
                     var reply=Note(""); reply.WebQuery=query;
                     try {
@@ -106,31 +102,6 @@ namespace ZhihuPet
                 sentSource=choice.StartsWith("pageimg",StringComparison.Ordinal) ?
                     new ChatSource{Kind="browser",Title=selected.Title,Url=selected.Url,ImageCredit=selected.ImageCredit} : selected;
                 return Note("已将 "+choice+" 作为可点开的图片附到本次回复，并附来源。");
-            }
-
-            private bool FromPersonalMaterial(string query)
-            {
-                if (receipts.Any(r=>r.ProfileRequestKey!=null || r.ProfilePermissions!=null)) return true;
-                var privateText=PersonalMaterials();
-                return query.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries).Where(s=>s.Length>1)
-                    .Any(part=>privateText.Any(t=>t!=null && t.IndexOf(part,StringComparison.OrdinalIgnoreCase)>=0));
-            }
-
-            private List<string> PersonalMaterials()
-            {
-                var privateText=new List<string>{attachedAgenda};
-                privateText.AddRange(owner.Memories.Where(n=>n!=null).Select(n=>n.Text));
-                foreach (var entry in owner.Turns) {
-                    if (entry.ReadingScope==null && entry.ProfilePermissions==null && !entry.ForwardedQuote && entry.DiscussionExcerpt==null) continue;
-                    privateText.Add(entry.Content);
-                    privateText.Add(entry.DiscussionExcerpt);
-                    privateText.AddRange(ChatSource.Displayed(entry.Sources).Select(s=>s.Title+" "+s.Excerpt));
-                }
-                foreach (var receipt in receipts.Where(r=>r.ProfileRequestKey!=null || r.ProfilePermissions!=null)) {
-                    privateText.Add(receipt.Content);
-                    privateText.AddRange(ChatSource.Displayed(receipt.Sources).Select(s=>s.Title+" "+s.Excerpt));
-                }
-                return privateText;
             }
 
             private void QueueToolImage(ChatImageAttachment image,string caption)
