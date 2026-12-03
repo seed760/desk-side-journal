@@ -73,6 +73,8 @@ DeepSeek 官方和兼容接口可接收工具。知乎直答官方按它支持�
 
 [自主选帖](../src/ZhihuReadingChoice.cs) · [读帖与排程](../src/ZhihuReadingService.cs) · [读后感](../src/ZhihuReadingReflection.cs) · [近期聊天与来信](../src/RecentLetterConversation.cs) · [看山是否开口](../src/KanshanDecision.cs)
 
+**v0.27.0 正式包实测。** 用独立存档触发四次来信机会，官方 DeepSeek 判断给录音中的用户留空间用了 1 次，续接收音机暗号并写四个气泡用了 1 次，回应另一段近聊用了 1 次。没有近聊时，选「随想」和写正文合计 2 次。另用固定的两张知乎推荐卡测选帖，选第二篇用 1 次，写心得并判断记住、分享用 1 次。共 7 次、4,874 token。选帖用的是测试材料，未向用户的知乎账号取数。手记重开后有对应的气泡和阅读星。
+
 ## 心情、亲密度、口吻与记忆
 
 | 功能 | 模型次数 | 当前有多少决定交给她 |
