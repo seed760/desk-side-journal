@@ -332,6 +332,10 @@ namespace ZhihuPet
             Check(model.GetAwaiter().GetResult().Contains("[[pet:thanks]]") && expressive.Expression == PetAction.Thanks &&
                 expressive.Content == "这张是我选的。" && !pet.Transcript.Last().Content.Contains("[[pet:"),
                 "One normal request returns optional motion without exposing animation markup");
+            model = Answer(server,"过来，握一下手。\n[[pet:comfort]]");
+            var comfort = pet.SendTurnAsync("面试的事没成，有点泄气。",none,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            Check(model.GetAwaiter().GetResult().Contains("[[pet:comfort]]") && comfort.Expression == PetAction.Comfort &&
+                !comfort.Content.Contains("[[pet:"),"The model can choose a new gesture in ordinary conversation without a praise keyword");
             model = Answer(server,"按下绿色按钮。");
             pet.SendAsync("帮我写出步骤",none).GetAwaiter().GetResult();
             Check(!model.GetAwaiter().GetResult().Contains("[[pet:"),"Work tasks carry neither action instructions nor earlier tags");

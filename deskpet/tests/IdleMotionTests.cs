@@ -32,8 +32,12 @@ namespace ZhihuPet
         static void CheckAllSources()
         {
             int[] counts = { 158,226,226,226,223,192,226,226,192,226,158,107,107,
-                192,226,192,294,192,184,236,294 };
-            var twentyFps = new[] { PetAction.Spin, PetAction.Flowers, PetAction.Tease, PetAction.Sad, PetAction.Chess };
+                192,226,192,294,192,184,236,294,192,226,192,226,192,226,277,277,192,192,226,192,192,192 };
+            var twentyFps = new[] { PetAction.Spin, PetAction.Flowers, PetAction.Tease, PetAction.Sad, PetAction.Chess,
+                PetAction.Comfort, PetAction.Pillow, PetAction.Cat, PetAction.Wave, PetAction.Dejected, PetAction.Shoot,
+                PetAction.Moon, PetAction.Violin, PetAction.Foxtail, PetAction.Music, PetAction.PlayKanshan, PetAction.Twig,
+                PetAction.Stomp, PetAction.Diary };
+            Check(counts.Length == Enum.GetValues(typeof(PetAction)).Length, "Every finished animation has a checked source frame count.");
             foreach (PetAction action in Enum.GetValues(typeof(PetAction)))
             using (var clip = IdleMotion.Open(action))
             {
@@ -122,7 +126,12 @@ namespace ZhihuPet
             var additions = new Dictionary<string,PetAction> {
                 { "吹泡泡", PetAction.Bubbles }, { "戴花花", PetAction.Flowers }, { "调戏", PetAction.Tease },
                 { "魔法", PetAction.Magic }, { "起风了", PetAction.Wind }, { "伤心", PetAction.Sad },
-                { "跳舞", PetAction.Dance }, { "下棋", PetAction.Chess }
+                { "跳舞", PetAction.Dance }, { "下棋", PetAction.Chess },
+                { "安慰的握手", PetAction.Comfort }, { "抱枕", PetAction.Pillow }, { "变猫猫", PetAction.Cat },
+                { "打招呼", PetAction.Wave }, { "沮丧", PetAction.Dejected }, { "开枪", PetAction.Shoot },
+                { "看月亮", PetAction.Moon }, { "拉小提琴", PetAction.Violin }, { "猫尾草", PetAction.Foxtail },
+                { "听音乐", PetAction.Music }, { "玩看山", PetAction.PlayKanshan }, { "玩树枝", PetAction.Twig },
+                { "无聊跺脚脚", PetAction.Stomp }, { "写心事", PetAction.Diary }
             };
             foreach (var added in additions) {
                 entries[added.Key].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -174,7 +183,8 @@ namespace ZhihuPet
                 Check(pet.CurrentAction == PetAction.Idle2, "The shared pose starts the pet.");
                 var variants = new[] { PetAction.Idle1, PetAction.Cookie, PetAction.Book, PetAction.Spin,
                     PetAction.Thanks, PetAction.Phone, PetAction.Bubbles, PetAction.Flowers, PetAction.Tease,
-                    PetAction.Magic, PetAction.Wind, PetAction.Dance };
+                    PetAction.Magic, PetAction.Wind, PetAction.Dance, PetAction.Pillow, PetAction.Cat, PetAction.Moon,
+                    PetAction.Violin, PetAction.Foxtail, PetAction.Music, PetAction.PlayKanshan, PetAction.Twig, PetAction.Diary };
                 RunUntil(() => variants.Contains(pet.CurrentAction),15,"Idle two leads into an ambient variation.");
                 var recent = pet.CurrentAction;
                 var bag = new System.Collections.Generic.HashSet<PetAction> { recent };
@@ -223,6 +233,10 @@ namespace ZhihuPet
                 panel.SetReadingAllowed(true);
                 Check(pet.CurrentAction == PetAction.Idle2,"Reading permission does not start an animation.");
                 panel.SetReadingAllowed(false);
+                Invoke(pet,"PlayReplyExpression",PetAction.Comfort);
+                WaitFor(pet,PetAction.Comfort,"An accepted comforting gesture plays its finished animation.");
+                Invoke(pet,"PlayReplyExpression",PetAction.Stomp);
+                Check(pet.CurrentAction == PetAction.Comfort, "Response gestures respect the shared cooldown.");
                 CheckChessReactions(pet,panel,directory);
                 CheckPreviewMenu(pet);
                 WaitFor(pet,PetAction.Phone,"Phone starts from its own command while reading is disabled.");
@@ -269,7 +283,7 @@ namespace ZhihuPet
                 RunUntil(() => pet.CurrentAction == PetAction.Hug && pet.DisplayedFrame > 0,4,"Kanshan uses the supplied hug.");
                 pet.Cleanup(); Check(figure.Source == Art.Figure, "Exit stops the producer and timer.");
                 using (var process = Process.GetCurrentProcess())
-                    Console.WriteLine("Motion tests passed: 21 exports, grouped previews, chess reactions, both bridges and interruptions, ambient round, replies, double click, independent phone and paced sleep. First WPF frame {0} ms; peak {1} MiB.",firstMs,process.PeakWorkingSet64/(1024*1024));
+                    Console.WriteLine("Motion tests passed: 35 exports, grouped previews, chess reactions, both bridges and interruptions, ambient round, reply gestures, double click, independent phone and paced sleep. First WPF frame {0} ms; peak {1} MiB.",firstMs,process.PeakWorkingSet64/(1024*1024));
             }
             finally { pet.Hide(); pet.Cleanup(); panel.ShutdownPanel(); app.Shutdown(); if (Directory.Exists(directory)) Directory.Delete(directory,true); }
         }

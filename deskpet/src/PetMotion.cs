@@ -81,7 +81,7 @@ namespace ZhihuPet
                 panel.FocusSessionRunning || panel.WaitingForReply || currentAction == PetAction.Pat || currentAction == PetAction.Hug ||
                 currentAction == PetAction.Phone || destination == PetAction.Pat || destination == PetAction.Hug || unavailable.Contains(action) ||
                 (expressionCooldown.IsRunning && expressionCooldown.Elapsed < TimeSpan.FromMinutes(2))) return;
-            if (action != PetAction.Think && action != PetAction.Thanks) return;
+            if (!ReplyExpression.Supports(action)) return;
             expressionCooldown.Restart(); RequestAction(action);
         }
 
@@ -96,7 +96,9 @@ namespace ZhihuPet
             if (ambientBag.Count == 0) {
                 ambientBag.AddRange(new[] { PetAction.Idle1, PetAction.Cookie, PetAction.Book, PetAction.Spin,
                     PetAction.Thanks, PetAction.Phone, PetAction.Bubbles, PetAction.Flowers, PetAction.Tease,
-                    PetAction.Magic, PetAction.Wind, PetAction.Dance });
+                    PetAction.Magic, PetAction.Wind, PetAction.Dance, PetAction.Pillow, PetAction.Cat,
+                    PetAction.Moon, PetAction.Violin, PetAction.Foxtail, PetAction.Music, PetAction.PlayKanshan,
+                    PetAction.Twig, PetAction.Diary });
                 // Put the previous draw last, then exclude it from this round's first draw.
                 if (lastAmbient.HasValue) {
                     ambientBag.Remove(lastAmbient.Value); ambientBag.Add(lastAmbient.Value);
@@ -276,6 +278,15 @@ namespace ZhihuPet
             AddPreview(daily, "下棋", PetAction.Chess);
             AddPreview(daily, "思考", PetAction.Think);
             AddPreview(daily, "睡觉", PetAction.Sleep);
+            AddPreview(daily, "抱枕", PetAction.Pillow);
+            AddPreview(daily, "写心事", PetAction.Diary);
+            var leisure = PreviewGroup(menu, "音乐与闲趣");
+            AddPreview(leisure, "听音乐", PetAction.Music);
+            AddPreview(leisure, "拉小提琴", PetAction.Violin);
+            AddPreview(leisure, "看月亮", PetAction.Moon);
+            AddPreview(leisure, "猫尾草", PetAction.Foxtail);
+            AddPreview(leisure, "玩树枝", PetAction.Twig);
+            AddPreview(leisure, "玩看山", PetAction.PlayKanshan);
             var playful = PreviewGroup(menu, "玩耍");
             AddPreview(playful, "吹泡泡", PetAction.Bubbles);
             AddPreview(playful, "戴花花", PetAction.Flowers);
@@ -283,12 +294,18 @@ namespace ZhihuPet
             AddPreview(playful, "跳舞", PetAction.Dance);
             AddPreview(playful, "魔法", PetAction.Magic);
             AddPreview(playful, "起风了", PetAction.Wind);
+            AddPreview(playful, "变猫猫", PetAction.Cat);
+            AddPreview(playful, "开枪", PetAction.Shoot);
             var moods = PreviewGroup(menu, "互动与心情");
             AddPreview(moods, "拥抱看山", PetAction.Hug);
             AddPreview(moods, "摸摸头", PetAction.Pat);
             AddPreview(moods, "调戏", PetAction.Tease);
             AddPreview(moods, "感谢", PetAction.Thanks);
             AddPreview(moods, "伤心", PetAction.Sad);
+            AddPreview(moods, "打招呼", PetAction.Wave);
+            AddPreview(moods, "安慰的握手", PetAction.Comfort);
+            AddPreview(moods, "沮丧", PetAction.Dejected);
+            AddPreview(moods, "无聊跺脚脚", PetAction.Stomp);
             var poses = PreviewGroup(menu, "待机与切换");
             AddPreview(poses, "待机一", PetAction.Idle1);
             AddPreview(poses, "待机二", PetAction.Idle2);

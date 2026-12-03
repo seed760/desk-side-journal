@@ -10,7 +10,8 @@ namespace ZhihuPet
     internal enum PetAction
     {
         Idle2, Idle1, Spin, Cookie, Book, Hug, Pat, Phone, Sleep, Think, Thanks, Idle1To2, Idle2To1,
-        Bubbles, Flowers, Tease, Magic, Wind, Sad, Dance, Chess
+        Bubbles, Flowers, Tease, Magic, Wind, Sad, Dance, Chess,
+        Comfort, Pillow, Cat, Wave, Dejected, Shoot, Moon, Violin, Foxtail, Music, PlayKanshan, Twig, Stomp, Diary
     }
 
     internal sealed class IdleMotion : IDisposable
