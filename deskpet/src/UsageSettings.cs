@@ -18,7 +18,7 @@ namespace ZhihuPet
             UsageChoice(chat, "公开搜索", () => DesktopPrefs.ModelSearch, v => DesktopPrefs.ModelSearch = v,
                 "她选查词和来源，读完结果再回你。", "明确说「在知乎搜柯南」时直接列出搜索结果。");
             UsageChoice(chat, "知乎主页与网页", () => DesktopPrefs.ModelProfile, v => DesktopPrefs.ModelProfile = v,
-                "她按「知乎」页的授权查资料、读页面。", "明确查询主页栏目时直接列条目。");
+                "她按「知乎」页的授权查资料、读页面。看本人头像还需开启整站浏览。", "明确查询主页栏目时直接列条目。聊天里查看本人头像需要开启此项。");
             UsageChoice(chat, "搜图、取图和发图", () => DesktopPrefs.ModelImages, v => DesktopPrefs.ModelImages = v,
                 "她可以自己想主题、取图并选择发哪张。", "明确索要图片时使用快速找图；也可以直接转发已有图片。");
 

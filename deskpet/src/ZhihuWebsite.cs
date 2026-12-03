@@ -17,17 +17,33 @@ namespace ZhihuPet
         public string Url { get; set; }
         public string Title { get; set; }
         public string Text { get; set; }
+        public string ProfileName { get; set; }
         public bool More { get; set; }
         public List<ChatSource> Links { get; set; }
         internal bool WantedAvatar;
         internal ChatImageAttachment Avatar;
-        internal string Describe(int part)
+        internal bool IsOwnerProfile
         {
-            string note=WantedAvatar ? Avatar==null ? "网页未显示可读取的本人头像，无法根据图片判断。" :
-                "已读取本人头像的实际画面。根据所附图像回答；认不出具体角色时说明你能辨认的特征。" : "";
+            get {
+                Uri actual;
+                return ZhihuProfileWeb.IsPerson(Owner) && Uri.TryCreate(Url,UriKind.Absolute,out actual) &&
+                    actual.GetLeftPart(UriPartial.Path).TrimEnd('/')==Owner.TrimEnd('/');
+            }
+        }
+        internal string Describe(int part,bool identityOnly=false)
+        {
+            string identity="";
+            if (IsOwnerProfile) {
+                var address=new Uri(Owner.TrimEnd('/'));
+                identity="\n已核实本人主页："+Owner+"\n本人主页公开 ID（主页网址最后一段）："+
+                    Uri.UnescapeDataString(address.Segments.Last())+"\n本人页面显示昵称："+(String.IsNullOrWhiteSpace(ProfileName) ? "本次未读到" : ProfileName);
+            }
+            if (WantedAvatar) return identity.TrimStart() + "\n" + (Avatar==null ? "网页未显示可读取的本人头像，无法根据图片判断。" :
+                "桌宠已从本人主页取到头像图像。");
+            if (identityOnly) return identity.TrimStart();
             string links=Links==null || Links.Count==0 ? "" :
                 "\n本页可继续打开的站内链接：\n"+String.Join("\n",Links.Select(s=>s.Title+" "+s.Url));
-            return Title+" "+Url+"\n"+note+"\n页面第"+part+"段：\n"+Text+
+            return Title+" "+Url+identity+"\n页面第"+part+"段：\n"+Text+
                 (More ? "\n本页还有内容，可读取第"+(part+1)+"段。" : "")+links;
         }
     }
@@ -75,18 +91,23 @@ namespace ZhihuPet
                     cancel.ThrowIfCancellationRequested();
                     string raw=await core.ExecuteScriptAsync(PageScript.Replace("PART_NUMBER",part.ToString(System.Globalization.CultureInfo.InvariantCulture)));
                     page=json.Deserialize<WebsitePage>(raw);
-                    if (page!=null && !String.IsNullOrWhiteSpace(page.Text)) break;
+                    if (page!=null) {
+                        page.Owner=owner;
+                        if (!String.IsNullOrWhiteSpace(page.Text) && (!page.IsOwnerProfile || !String.IsNullOrEmpty(page.ProfileName))) break;
+                    }
+                    if (i==7) break;
                     await Task.Delay(280,cancel);
                 }
                 if (page==null || !AllowedPage(page.Url) || String.IsNullOrWhiteSpace(page.Text))
                     throw new InvalidOperationException("本段未显示可读正文。可以在「一起看知乎」查看该页是否加载完成。");
-                page.Owner=owner;
+                if (!page.IsOwnerProfile) page.ProfileName=null;
                 page.Links=(page.Links??new List<ChatSource>()).Where(s=>s!=null && AllowedPage(s.Url) && !String.IsNullOrWhiteSpace(s.Title)).ToList();
                 page.WantedAvatar=avatar;
-                if (avatar && page.Url.TrimEnd('/')==owner) {
+                if (avatar) {
+                    if (!page.IsOwnerProfile) throw new InvalidOperationException("未能打开已授权账号本人的主页，未读取头像。");
                     for (int n=0;n<6 && page.Avatar==null;n++) {
                         cancel.ThrowIfCancellationRequested();
-                        page.Avatar=await CaptureAvatar(core,json,cancel);
+                        page.Avatar=await CaptureAvatar(core,json,owner,cancel);
                         if (page.Avatar==null && n<5) await Task.Delay(200,cancel);
                     }
                 }
@@ -96,9 +117,10 @@ namespace ZhihuPet
         }
 
         // Use the rendered avatar itself. A foreign author's thumbnail, image URL, or alt text is not its pixels.
-        private static async Task<ChatImageAttachment> CaptureAvatar(CoreWebView2 core,JavaScriptSerializer json,CancellationToken token)
+        private static async Task<ChatImageAttachment> CaptureAvatar(CoreWebView2 core,JavaScriptSerializer json,string owner,CancellationToken token)
         {
-            string rect=await core.ExecuteScriptAsync(@"(()=>{const el=document.querySelector('.ProfileHeader-avatar img.UserAvatar-inner,.ProfileHeader .UserAvatar img,.ProfileHeader img.UserAvatar-inner,.ProfileHeader-avatar img,img.ProfileHeader-avatar')||document.querySelector('.ProfileHeader img.Avatar');
+            string rect=await core.ExecuteScriptAsync(@"(()=>{if((location.origin+location.pathname).replace(/\/$/,'')!=="+json.Serialize(owner.TrimEnd('/'))+@")return null;
+                const el=document.querySelector('.ProfileHeader-avatar img.UserAvatar-inner,.ProfileHeader .UserAvatar img,.ProfileHeader img.UserAvatar-inner,.ProfileHeader-avatar img,img.ProfileHeader-avatar')||document.querySelector('.ProfileHeader img.Avatar');
                 if(!(el instanceof HTMLImageElement)||!el.complete||el.naturalWidth<8)return null;
                 el.scrollIntoView({block:'center',behavior:'instant'});
                 const b=el.getBoundingClientRect(), top=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2);
@@ -123,6 +145,8 @@ namespace ZhihuPet
             const root=document.querySelector('main')||document.querySelector('[role=main]')||document.body;
             if(!root||document.querySelector('.SignFlow,.Captcha,.Unhuman'))return null;
             const profile=document.querySelector('.ProfileHeader');
+            const name=profile && profile.querySelector('.ProfileHeader-name');
+            const visibleName=name && name.getClientRects().length && getComputedStyle(name).visibility==='visible' ? (name.innerText||'').trim().slice(0,128) : '';
             const head=profile && !root.contains(profile)?profile.innerText+'\n':'';
             const text=(head+(root.innerText||'')).trim();
             if(!text)return null;
@@ -133,7 +157,7 @@ namespace ZhihuPet
                 links.push({Title:title.slice(0,80),Url:u});seen.add(u);
             }
             const start=(part-1)*chunk, linkStart=(part-1)*16;
-            return {Url:location.href,Title:(document.title||location.pathname).slice(0,130),Text:text.slice(start,start+chunk)||
+            return {Url:location.href,Title:(document.title||location.pathname).slice(0,130),ProfileName:visibleName,Text:text.slice(start,start+chunk)||
                 (linkStart<links.length?'可继续阅读本页链接。':''),More:text.length>start+chunk||links.length>linkStart+16,Links:links.slice(linkStart,linkStart+16)};})()";
     }
 }

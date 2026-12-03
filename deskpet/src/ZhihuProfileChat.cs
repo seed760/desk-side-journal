@@ -46,7 +46,7 @@ namespace ZhihuPet
                     reply.ReadingScope != null && reply.ReadingScope != scope ||
                     reply.ProfileWebOwner != null && reply.ProfileWebOwner != webOwner) break;
                 var key = reply.ProfileRequestKey ?? ProfileSubject(question.Content, false);
-                if (key != null) return section ?? key;
+                if (key != null) return section ?? (key=="website" ? ChooseProfileSection : key);
                 if (ProfileRetry(question.Content)) continue;
                 var fragment = ProfileSubject(question.Content, true);
                 if (fragment == null) break;

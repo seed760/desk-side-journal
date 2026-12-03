@@ -215,9 +215,34 @@ namespace ZhihuPet
             }
             if (!mine) {
                 AddReceivedPicture(stack, turn, false);
+                AddZhihuReadReceipt(stack, turn);
                 AddSourceLinks(stack, turn.Sources);
             }
             row.Children.Add(stack); list.Children.Add(row);
+        }
+
+        private void AddZhihuReadReceipt(Panel host, ChatEntry turn)
+        {
+            string note;
+            switch (turn.ZhihuRead) {
+                case ZhihuReadOutcome.Columns: note="查了栏目概览 · 未读取本人头像"; break;
+                case ZhihuReadOutcome.Identity: note="已读取本人主页资料"; break;
+                case ZhihuReadOutcome.WebsiteOff:
+                    if (service.Zhihu.WebsiteBrowsingEnabled) { note="查询时尚未授权读取本人网页"; break; }
+                    var settings=Paper.Button("本人网页未授权 · 打开知乎设置", delegate { OpenSettingsPart("zhihu"); });
+                    settings.HorizontalAlignment=HorizontalAlignment.Left;
+                    settings.Padding=new Thickness(6,2,6,2); settings.MinHeight=24;
+                    settings.Margin=new Thickness(0,3,0,0);
+                    host.Children.Add(settings); return;
+                case ZhihuReadOutcome.SelfUnavailable: note="此次未读到本人主页资料"; break;
+                case ZhihuReadOutcome.AvatarMissing: note="已读取本人主页 · 未取到头像图像"; break;
+                case ZhihuReadOutcome.AvatarCaptured: note="已取到本人头像 · 尚未确认接口接收"; break;
+                case ZhihuReadOutcome.AvatarRefused: note="已取到本人头像 · 接口拒绝了带图请求"; break;
+                case ZhihuReadOutcome.AvatarAccepted: note="本人头像 · 模型接口已接收图片"; break;
+                default: return;
+            }
+            var label=Paper.Text(note,11,Paper.Soft);
+            label.Margin=new Thickness(3,3,0,0); host.Children.Add(label);
         }
 
         private void ChooseMissingPicture(string persona, ChatEntry turn)

@@ -108,6 +108,10 @@ namespace ZhihuPet
         {
             bool alreadyOpen = currentPage == "settings" && !miniMode;
             settingsPart = part; settingsMessage = "";
+            if (miniMode) {
+                ShowJournalFromMini("settings",miniArea,new Point(miniWindow.Left,miniWindow.Top));
+                return;
+            }
             Navigate("settings");
             if (alreadyOpen) RefreshStage();
         }

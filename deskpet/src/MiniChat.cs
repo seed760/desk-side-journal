@@ -265,6 +265,7 @@ namespace ZhihuPet
             }
             else if (last.Role == "assistant" && sending == null && String.IsNullOrEmpty(chatError)) {
                 AddReceivedPicture(miniSources, last, true);
+                AddZhihuReadReceipt(miniSources, last);
                 AddSourceLinks(miniSources, last.Sources);
             }
         }

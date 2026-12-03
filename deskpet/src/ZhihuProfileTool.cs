@@ -67,10 +67,10 @@ namespace ZhihuPet
         {
             return new object[] { new { type="function", function=new {
                 name="read_zhihu_profile",
-                description="读取当前主人授权的知乎主页栏目、收藏和赞同。用户问主页能否看到、查具体内容或接着询问时，可凭实际结果回答。overview列权限并抽查真实条目；permissions只查授权。用户指定栏目就读该栏目，可翻页。网页栏目还需要本人登录。",
+                description="读取授权的本人知乎主页。问主人的头像、能否看到、或同时问头像和ID，选 avatar；只问主人的昵称或公开主页 ID，选 identity。overview 列栏目权限并抽查回答、关注等条目；permissions 仅列授权。关注列表中的用户属于关注对象。用户点名其他栏目就读该栏目，可翻页。",
                 parameters=new { type="object", properties=new {
-                    section=new { type="string", @enum=new[]{"overview","permissions"}.Concat(ZhihuAccountService.ProfileSources.Select(s=>s.Key)).ToArray(),
-                        description=String.Join("、",ZhihuAccountService.ProfileSources.Select(s=>s.Key+"="+s.Label)) },
+                    section=new { type="string", @enum=new[]{"avatar","identity","overview","permissions"}.Concat(ZhihuAccountService.ProfileSources.Select(s=>s.Key)).ToArray(),
+                        description="avatar=本人头像、昵称及公开主页ID，identity=本人昵称及公开主页ID。两者都需单独的网站授权。其余栏目："+String.Join("、",ZhihuAccountService.ProfileSources.Select(s=>s.Key+"="+s.Label)) },
                     page=new { type="integer",minimum=1,maximum=50,description="具体栏目的页码，从1起；根据工具返回的下一页提示继续。" },
                     keyword=new { type="string",description="可选，仅用于收藏；在可同步范围内匹配标题、摘要和作者。" }
                 }, required=new[]{"section"}, additionalProperties=false }
@@ -121,6 +121,10 @@ namespace ZhihuPet
                 }
             }
             CheckZhihuAccount(revision,token);
+            if (overview || key=="permissions")
+                answer.Content+="\n栏目概览没有读取主人本人的头像、昵称或主页 ID。"+
+                    (Zhihu.WebsiteBrowsingEnabled ? "本人网页已获授权。查看本人头像请继续调用本工具的 avatar，或 browse_zhihu_site 的 avatar。只查本人昵称或公开主页 ID 用 identity。" :
+                    "要让她看到本人网页和头像，请"+WebsitePermissionHelp);
             answer.ReadingScope=scope;
             answer.ProfileRequestKey=section!=null ? section.Key : overview ? ZhihuChatRequest.Overview : ZhihuChatRequest.ChooseProfileSection;
             if (ZhihuAccountService.UsesWebProfile(answer.ProfilePermissions)) answer.ProfileWebOwner=Zhihu.ProfileWebOwner;

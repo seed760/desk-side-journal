@@ -100,13 +100,14 @@ namespace ZhihuPet
 
     public partial class CompanionService
     {
+        internal const string WebsitePermissionHelp="在「设置 → 知乎 → 聊天时的知乎网页权限」选择「完整浏览已登录的知乎网站」。";
         internal static object[] WebsiteToolDefinitions()
         {
             return new object[]{new {type="function",function=new {name="browse_zhihu_site",
-                description="用主人授权的、已登录的知乎网页浏览。查本人头像是谁时选 avatar；会给实际头像像素。read 读网页或帖子，可打开返回的链接或读下一段。赞同、收藏、关注和发帖需要主人在界面确认。",
+                description="浏览主人授权的已登录知乎网页。问本人头像（包括能不能看到、长什么样、头像连同ID或昵称）时，选 avatar，一次获取当前头像图片、昵称和公开主页 ID。只问昵称或公开主页 ID，选 identity。read 可读帖子、打开返回的站内链接或读下一段。赞同、收藏、关注和发帖需要主人在界面确认。",
                 parameters=new {type="object",properties=new {
-                    action=new {type="string",@enum=new[]{"read","avatar","upvote","collect","follow","publish"}},
-                    url=new {type="string",description="read 可填 self（本人主页）、home（首页）、hot（热榜）或完整知乎站内网页地址。avatar 固定本人主页。写操作给出对应页面。"},
+                    action=new {type="string",@enum=new[]{"read","avatar","identity","upvote","collect","follow","publish"}},
+                    url=new {type="string",description="read 可填 self（本人主页）、home（首页）、hot（热榜）或完整知乎站内网页地址。avatar 和 identity 固定本人主页。写操作给出对应页面。"},
                     part=new {type="integer",minimum=1,maximum=30,description="同一页面中请求的正文段，从 1 起。"},
                     title=new {type="string",description="写操作的准确对象或要发表的标题。"},
                     body=new {type="string",description="发表前给用户核对的完整正文。"}
@@ -131,19 +132,22 @@ namespace ZhihuPet
             var result=new WebsiteToolResult();
             try {
                 CheckZhihuAccount(revision,token);
-                if (!Zhihu.WebsiteBrowsingEnabled) throw new InvalidOperationException("整站浏览权限已关闭。");
+                if (!Zhihu.WebsiteBrowsingEnabled) throw new InvalidOperationException("整站浏览权限已关闭。"+WebsitePermissionHelp);
                 if (action=="upvote" || action=="collect" || action=="follow" || action=="publish") {
                     await Zhihu.VerifyWebsiteOwnerAsync(revision,token).ConfigureAwait(false);
                     result.Receipt=await ConfirmZhihuActionAsync(action,url,get("title"),get("body"),revision,token).ConfigureAwait(false);
                 } else {
-                    if (action!="read" && action!="avatar") throw new InvalidOperationException("未知的网页操作。");
+                    bool selfDetails=action=="avatar" || action=="identity";
+                    if (action!="read" && !selfDetails) throw new InvalidOperationException("未知的网页操作。");
                     if (args.TryGetValue("part",out raw) && (!Int32.TryParse(Convert.ToString(raw,CultureInfo.InvariantCulture),
                         NumberStyles.None,CultureInfo.InvariantCulture,out part) || part<1 || part>30)) throw new InvalidOperationException("正文段应为 1 至 30。");
-                    string target=action=="avatar" || url=="" ? "self" : url;
+                    if (selfDetails) part=1;
+                    string target=selfDetails || url=="" ? "self" : url;
                     if (target!="self" && target!="hot" && target!="home" && !ZhihuWebsite.AllowedPage(target))
                         throw new InvalidOperationException("请使用知乎站内可浏览的页面或工具返回的链接。");
                     var page=await Zhihu.ReadWebsiteAsync(target,part,action=="avatar",revision,token).ConfigureAwait(false);
-                    result.Receipt=ZhihuAnswer(page.Describe(part));
+                    if (selfDetails && !page.IsOwnerProfile) throw new InvalidOperationException("未能打开已授权账号本人的主页，未读取个人资料。");
+                    result.Receipt=ZhihuAnswer(page.Describe(part,action=="identity"));
                     result.Receipt.Sources=new List<ChatSource>{new ChatSource{Kind="web",Title=page.Title,Url=page.Url}};
                     result.Image=page.Avatar;
                 }

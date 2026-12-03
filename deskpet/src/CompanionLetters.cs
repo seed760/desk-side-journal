@@ -159,6 +159,7 @@ namespace ZhihuPet
                                 messages.Add(new ChatEntry { Role = answer.Role, Content = parts[n], SentAtUtc = answer.SentAtUtc,
                                     ReadingScope = answer.ReadingScope, Sources = n == parts.Length - 1 ? answer.Sources : null,
                                     PictureId = n == parts.Length - 1 ? answer.PictureId : null,
+                                    ZhihuRead = n == parts.Length - 1 ? answer.ZhihuRead : null,
                                     Artwork = n == parts.Length - 1 ? answer.Artwork : null });
                         }
                     }

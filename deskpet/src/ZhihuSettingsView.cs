@@ -150,7 +150,9 @@ namespace ZhihuPet
             picker.SelectedIndex=account.WebsiteBrowsingEnabled ? 1 : 0;
             Paper.Labelled(row,"聊天时的知乎网页权限",picker);
             AutomationProperties.SetName(picker,"聊天时的知乎网页权限");
-            row.Children.Add(Paper.Text("整站模式使用「一起看知乎」里的本人账号。网页内容、原帖和所查头像可交给当前聊天模型；赞同、收藏、关注和发布前由你确认。",12,Paper.Soft));
+            row.Children.Add(Paper.Text("按栏目可以读收藏、关注等条目。要让她在聊天里看你的知乎头像、昵称和主页 ID，请选「完整浏览已登录的知乎网站」。她会使用「一起看知乎」的登录账号。赞同、收藏、关注和发布前会问你。",12,Paper.Soft));
+            if (!DesktopPrefs.ModelProfile)
+                row.Children.Add(Paper.Button("聊天里的主页工具已关闭 · 打开用量设置",delegate { OpenSettingsPart("usage"); }));
             row.Children.Add(Paper.Button("打开一起看知乎",delegate { OpenReadingTogether(); }));
             var pending=new CancellationTokenSource();
             bool setting=false;

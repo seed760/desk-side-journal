@@ -133,9 +133,10 @@ namespace ZhihuPet
             private void StripVisualMessages()
             {
                 visionUnavailable=true;
+                if (profileOutcome==ZhihuReadOutcome.AvatarCaptured) NoteProfileOutcome(ZhihuReadOutcome.AvatarRefused);
                 transcript.RemoveAll(visualMessages.Contains);
                 visualMessages.Clear();
-                transcript.Add(new {role="user",content="（应用提示）当前接口未接受图片像素。可按标题与署名决定是否发送已取到的图；不要假装看见细节。"});
+                transcript.Add(new {role="user",content="（应用提示）当前接口未接受这次带图请求。本人头像已取到时，可以回答已核实的昵称和公开主页 ID，明确告诉对方本次无法看图。图库照片可按标题和署名决定是否发送。不要猜画面。"});
             }
         }
     }

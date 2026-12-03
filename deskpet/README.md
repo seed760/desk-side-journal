@@ -1,4 +1,4 @@
-# 知乎娘桌宠 v0.26.1
+# 知乎娘桌宠 v0.26.2
 
 每项功能由谁决定、一次通常会问模型几次、目前可选哪些快速模式，见[功能与模型调用清单](docs/model-usage.md)。
 
@@ -8,11 +8,13 @@ Windows 桌面上的学习伙伴。Q 版知乎娘和刘看山并肩站在桌边�
 
 ## 启动与切换版本
 
-从 Git 新检出项目时，在仓库根目录运行 `.\deskpet\build.ps1`，打开脚本打印的 `deskpet\dist\v0.26.1\ZhihuDeskPet.exe`。正式打包后，启动文件为 `releases\v0.26.1\ZhihuDeskPet-v0.26.1.exe`。搬动时复制整个目录，角色动作在 EXE 旁的 `motions\`，内置网页使用同目录的 WebView2 DLL 和 `runtimes\`。如果旧版仍在运行，右击人物点「退出桌宠」，再打开新版。
+从 Git 新检出项目时，在仓库根目录运行 `.\deskpet\build.ps1`，打开脚本打印的 `deskpet\dist\v0.26.2\ZhihuDeskPet.exe`。正式打包后，启动文件为 `releases\v0.26.2\ZhihuDeskPet-v0.26.2.exe`。搬动时复制整个目录，角色动作在 EXE 旁的 `motions\`，内置网页使用同目录的 WebView2 DLL 和 `runtimes\`。如果旧版仍在运行，右击人物点「退出桌宠」，再打开新版。
 
-上一版保存在 `releases\v0.26.0\ZhihuDeskPet-v0.26.0.exe`。回退前先退出桌宠并备份项目的 `data\`。各正式发布目录附源码压缩包和 SHA-256 校验清单。
+上一版保存在 `releases\v0.26.1\ZhihuDeskPet-v0.26.1.exe`。回退前先退出桌宠并备份项目的 `data\`。各正式发布目录附源码压缩包和 SHA-256 校验清单。
 
-需要直接打开桌边聊天时，可以在仓库根目录运行 `.\releases\v0.26.1\ZhihuDeskPet-v0.26.1.exe --chat`。新版已运行时，这条命令会唤出同一份聊天记录。
+需要直接打开桌边聊天时，可以在仓库根目录运行 `.\releases\v0.26.2\ZhihuDeskPet-v0.26.2.exe --chat`。新版已运行时，这条命令会唤出同一份聊天记录。
+
+查看本人知乎头像需要在「设置 → 知乎 → 聊天时的知乎网页权限」选「完整浏览已登录的知乎网站」。[头像怎么读，以及怎样确认模型收到了图片](docs/zhihu-avatar.md)
 
 ## 桌面操作
 

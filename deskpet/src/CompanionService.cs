@@ -32,6 +32,13 @@ namespace ZhihuPet
         public string Prompt { get; set; }
     }
 
+    // Serialized in local history. Keep these values stable for earlier journals.
+    public enum ZhihuReadOutcome
+    {
+        Columns = 1, Identity = 2, WebsiteOff = 3, SelfUnavailable = 4, AvatarMissing = 5,
+        AvatarCaptured = 6, AvatarRefused = 7, AvatarAccepted = 8
+    }
+
     public sealed class ChatEntry
     {
         public string Role { get; set; }
@@ -49,6 +56,7 @@ namespace ZhihuPet
         public int[] BubbleBreaks { get; set; }
         public string ReadingScope { get; set; }
         public string ProfileRequestKey { get; set; }
+        public ZhihuReadOutcome? ZhihuRead { get; set; }
         public string ZhihuSearchQuery { get; set; }
         public string[] ProfilePermissions { get; set; }
         public long? ConversationTimeRound { get; set; }
@@ -471,6 +479,11 @@ namespace ZhihuPet
                 else if (lookup != null)
                 {
                     answer = await LookupZhihuAsync(lookup, api, accountRevision, cancellation,quick || !(lookup.Action==ZhihuChatAction.Search ? usage.ModelSearch : usage.ModelProfile)).ConfigureAwait(false);
+                    if (!modelProfile && lookup.Action==ZhihuChatAction.Profile &&
+                        (lookup.Query==ZhihuChatRequest.Overview || lookup.Query==ZhihuChatRequest.ChooseProfileSection)) {
+                        answer.ZhihuRead=ZhihuReadOutcome.Columns;
+                        answer.Content+="\n快速查询只读栏目。要在聊天里看本人头像，请在「设置 → 用量」开启「知乎主页与网页」，选用支持工具和看图的接口，并"+WebsitePermissionHelp;
+                    }
                     if (answer.Sources != null || lookup.Action == ZhihuChatAction.Profile || lookup.Action == ZhihuChatAction.Favorites)
                         answer.ReadingScope = scope;
                     if (lookup.Action == ZhihuChatAction.Favorites) {
@@ -505,6 +518,9 @@ namespace ZhihuPet
                         tools=new ChatToolConversation(this,atStart,persona,userText,accountRevision,usage);
                         context[0]["content"] += tools.Guide;
                     }
+                    if (plainChat && !modelProfile)
+                        context[0]["content"] += canUseTools ? "\n本轮「设置 → 用量 → 知乎主页与网页」已关闭。需要你查本人知乎头像、昵称或主页 ID 时，可说明如何在用量页启用。" :
+                            "\n当前快速查询模式不能向聊天模型提供本人知乎头像。查看头像需要支持工具调用和图片输入的聊天接口。";
                     usesScopedHistory |= readingScoped;
                     if (discussion != null)
                     {
@@ -881,10 +897,6 @@ namespace ZhihuPet
                     using (HttpResponseMessage response = await Client.SendAsync(request, cancellation).ConfigureAwait(false))
                     {
                         int status = (int)response.StatusCode;
-                        if (image && (status == 400 || status == 415 || status == 422))
-                            throw new UnsupportedChatImageException(model + " 的接口未接受这张图片（HTTP " + status + "）。请重选图片，或在「设置 → 接口」选择支持图片输入的模型，如 DeepSeek 官方 deepseek-flash。");
-                        if (image && status == 413)
-                            throw new InvalidOperationException("接口认为图片太大，请裁剪或缩小后再发。");
                         if (payload.ContainsKey("tools") && (status==400 || status==422 || status==501)) {
                             string reason=await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                             if (payload.ContainsKey("response_format") && UnsupportedChatToolsException.Matches(reason) &&
@@ -892,6 +904,9 @@ namespace ZhihuPet
                                 reason.IndexOf("json_object",StringComparison.OrdinalIgnoreCase)>=0)) throw new IncompatibleToolResponseFormatException();
                             if (UnsupportedChatToolsException.Matches(reason)) throw new UnsupportedChatToolsException();
                         }
+                        if (image && (status == 400 || status == 415 || status == 422 || status == 413))
+                            throw new UnsupportedChatImageException(status==413 ? "接口认为图片太大，请裁剪或缩小后再发。" :
+                                model + " 的接口未接受这次带图请求（HTTP " + status + "）。请重选图片，或在「设置 → 接口」选择支持图片输入的模型。");
                         if (!response.IsSuccessStatusCode) throw StatusError(endpoint, status);
                         return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                     }
