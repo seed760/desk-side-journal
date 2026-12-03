@@ -106,7 +106,15 @@ namespace ZhihuPet
                 panel.Navigate("settings");
                 var root = (FrameworkElement)panel.Content;
                 root.Measure(new Size(450, 480)); root.Arrange(new Rect(0, 0, 450, 480)); root.UpdateLayout();
-                Click(root, "知乎"); Click(root, "连接知乎");
+                Click(root, "知乎");
+                var mode=Find<ComboBox>(root).Single(c=>AutomationProperties.GetName(c)=="聊天时的知乎网页权限");
+                Check(mode.SelectedIndex==0,"Website browsing is a separate opt-in available before connecting an API key");
+                gateway.WebsiteRead=(d,o,u,p,a,t)=>Task.FromResult(new WebsitePage{Owner="https://www.zhihu.com/people/website-fixture"});
+                mode.SelectedIndex=1;
+                Wait(root,()=>gateway.WebsiteBrowsingEnabled,"Choose the signed-in website mode in the actual settings");
+                mode.SelectedIndex=0;
+                Wait(root,()=>!gateway.WebsiteBrowsingEnabled,"Withdraw the website mode with the same picker");
+                Click(root, "连接知乎");
                 Check(!gateway.IsConnected && requests.Count == 0 && Message(root, "请先填写"), "Empty input is local");
                 Find<PasswordBox>(root).Single().Password = secret; Click(root, "连接知乎");
                 Wait(root, () => Message(root, "知乎已连接"), "The verified account appears in the settings");
@@ -181,8 +189,8 @@ namespace ZhihuPet
                 Click(root, "全部关闭");
                 Check(ZhihuAccountService.ProfileSources.All(s => !gateway.ProfileAccess(s.Key)), "Revoke every homepage permission together");
                 Click(root, "断开知乎");
-                Check(!gateway.IsConnected && Message(root, "已断开知乎") && !Find<ComboBox>(root).Any(),
-                    "Disconnect removes the folder and displays connection action");
+                Check(!gateway.IsConnected && Message(root, "已断开知乎") && Find<ComboBox>(root).All(c=>AutomationProperties.GetName(c)=="聊天时的知乎网页权限"),
+                    "Disconnect removes the folder and preserves the independent option to use a signed-in website");
                 Console.WriteLine("Zhihu settings tests passed: individual profile grants, persisted settings, permitted sources, answers, favorites paging, account replacement and disconnect.");
             }
             finally

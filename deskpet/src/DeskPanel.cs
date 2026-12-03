@@ -399,7 +399,7 @@ namespace ZhihuPet
                     panel.Children.Add(copy);
                     continue;
                 }
-                bool outside = source.Kind == "web" && !ZhihuOfficialClient.IsChatSourceUrl(url);
+                bool outside = source.Kind == "web" && !ZhihuWebsite.AllowedPage(url);
                 string kind = ZhihuOfficialClient.IsPostUrl(url) ? "原帖" : ZhihuProfileWeb.IsPerson(url) ? "用户主页" : "页面";
                 var link = Paper.Button("", delegate {
                     if (outside) OpenPublicSource(url);

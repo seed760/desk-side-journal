@@ -20,6 +20,9 @@ namespace ZhihuPet
             public string FolderTitle { get; set; }
             public Dictionary<string, bool> ProfilePermissions { get; set; }
             public string WebOwner { get; set; }
+            public string SiteOwner { get; set; }
+            public string SiteGrant { get; set; }
+            internal Account Copy() { return (Account)MemberwiseClone(); }
         }
 
         private readonly object gate = new object();
@@ -97,9 +100,9 @@ namespace ZhihuPet
                 var selected = folder == null ? null : knownFolders.FirstOrDefault(f => f.Id == folder.Id);
                 if (folder != null && selected == null) throw new InvalidOperationException("请刷新列表后重新选择收藏夹。");
                 if (account.FolderId == (selected == null ? null : selected.Id)) return;
-                var updated = new Account { EncryptedSecret = account.EncryptedSecret,
-                    FolderId = selected == null ? null : selected.Id, FolderTitle = selected == null ? null : selected.Title,
-                    ProfilePermissions = account.ProfilePermissions, WebOwner = account.WebOwner };
+                var updated = account.Copy();
+                updated.FolderId = selected == null ? null : selected.Id;
+                updated.FolderTitle = selected == null ? null : selected.Title;
                 Save(updated);
                 ResetTo(updated);
                 ++connectionAttempt;

@@ -29,6 +29,24 @@ namespace ZhihuPet
         internal string DataUrl()
         { return "data:" + Mime + ";base64," + Convert.ToBase64String(Bytes); }
 
+        internal string ToolPreviewUrl()
+        {
+            // Several picks can share one model turn. Keep the actual attachment intact on disk.
+            if (Bytes.Length<=256*1024) return DataUrl();
+            using (var stream=new MemoryStream(Bytes,false)) {
+                var image=new BitmapImage();
+                image.BeginInit(); image.StreamSource=stream; image.CacheOption=BitmapCacheOption.OnLoad;
+                if (Thumbnail.PixelWidth>=Thumbnail.PixelHeight) image.DecodePixelWidth=640; else image.DecodePixelHeight=640;
+                image.EndInit(); image.Freeze();
+                var preview=new JpegBitmapEncoder{QualityLevel=80};
+                preview.Frames.Add(BitmapFrame.Create(image));
+                using (var output=new MemoryStream()) {
+                    preview.Save(output);
+                    return "data:image/jpeg;base64,"+Convert.ToBase64String(output.ToArray());
+                }
+            }
+        }
+
         internal static ChatImageAttachment Load(string path)
         {
             using (var input = File.OpenRead(path)) return Load(input, Path.GetFileName(path), 50000000);

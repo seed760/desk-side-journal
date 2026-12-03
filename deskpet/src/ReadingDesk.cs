@@ -63,6 +63,7 @@ namespace ZhihuPet
                     if (DesktopPrefs.AllowZhihuReading) Reader.SetPageRecommendations(cards, revision);
                 });
             zhihuBrowser.Closed += delegate { zhihuBrowser = null; };
+            zhihuBrowser.BrowserReady += core=>core.NavigationStarting+=(sender,e)=>ZhihuAccount.ObserveWebsiteNavigation(e.Uri);
             zhihuBrowser.DiscussionRequested += DiscussPostInJournal;
             zhihuBrowser.DiscussionBinding = () => service.ActivePersona.Id + "/" + ZhihuAccount.Revision;
             zhihuBrowser.Show();

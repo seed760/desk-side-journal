@@ -16,13 +16,13 @@ namespace ZhihuPet
     {
         private readonly Dictionary<string, WeakReference> pictureCache = new Dictionary<string, WeakReference>();
         private ImageSource userPortrait;
-        private static readonly ImageSource DefaultPortrait = MakeDefaultPortrait();
+        private static readonly BitmapSource DefaultPortrait = MakeDefaultPortrait();
 
         // A little paper boat on water, drawn on a 40 px stamp.
-        private static DrawingImage MakeDefaultPortrait()
+        private static BitmapSource MakeDefaultPortrait()
         {
-            var group = new DrawingGroup();
-            using (var dc = group.Open())
+            var stamp = new DrawingVisual();
+            using (var dc = stamp.RenderOpen())
             {
                 dc.DrawRectangle(Paper.ColorOf("#D6E7F2"), null, new Rect(0, 0, 40, 40));
                 dc.DrawEllipse(Paper.ColorOf("#FCE0AF"), null, new Point(29, 10), 5, 5);
@@ -33,7 +33,10 @@ namespace ZhihuPet
                 var wave = new Pen(Paper.White, .9);
                 dc.DrawGeometry(null, wave, Geometry.Parse("M1,31 Q5,29 9,31 M24,33 Q29,31 34,33 M8,36 Q12,34 17,36"));
             }
-            var image = new DrawingImage(group); image.Freeze(); return image;
+            // Rasterize the stamp once at 3x. Scrolling and page turns reuse a frozen
+            // bitmap just like the pet's portrait, including on high-DPI displays.
+            var image = new RenderTargetBitmap(120,120,288,288,PixelFormats.Pbgra32);
+            image.Render(stamp); image.Freeze(); return image;
         }
 
         internal static BitmapSource DecodePicture(Stream stream, int maxEdge)
@@ -129,9 +132,12 @@ namespace ZhihuPet
 
         private static Border Portrait(ImageSource image, double size, string name)
         {
-            var brush = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+            double edge = size-2;
+            var picture = new Image { Source = image, Stretch = Stretch.UniformToFill, Width=edge, Height=edge,
+                Clip = new RectangleGeometry(new Rect(0,0,edge,edge),size/3-1,size/3-1), IsHitTestVisible=false };
+            RenderOptions.SetBitmapScalingMode(picture,BitmapScalingMode.HighQuality);
             var frame = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(size / 3),
-                BorderThickness = new Thickness(1), BorderBrush = Paper.ColorOf("#BCD0DC"), Background = brush,
+                BorderThickness = new Thickness(1), BorderBrush = Paper.ColorOf("#BCD0DC"), Background = Paper.BlueTint, Child=picture,
                 VerticalAlignment = VerticalAlignment.Top };
             AutomationProperties.SetName(frame, name); return frame;
         }

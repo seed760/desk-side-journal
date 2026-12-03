@@ -55,6 +55,7 @@ namespace ZhihuPet
         {
             lock (gate)
             {
+                if (IsWebsitePermission(key)) return websiteVerified && WebsiteBrowsingEnabled && key==account.SiteGrant;
                 bool enabled;
                 return account.ProfilePermissions != null && account.ProfilePermissions.TryGetValue(key, out enabled) ? enabled : key == "favorites";
             }
@@ -128,8 +129,8 @@ namespace ZhihuPet
                 var permissions = account.ProfilePermissions == null ? new Dictionary<string,bool>() :
                     new Dictionary<string,bool>(account.ProfilePermissions);
                 foreach (var key in keys) permissions[key] = allowed;
-                var updated = new Account { EncryptedSecret = account.EncryptedSecret, FolderId = account.FolderId,
-                    FolderTitle = account.FolderTitle, WebOwner = account.WebOwner, ProfilePermissions = permissions };
+                var updated = account.Copy();
+                updated.ProfilePermissions = permissions;
                 // Forget the browser-account pairing when every browser-backed permission is withdrawn.
                 if (!ProfileSources.Any(s => s.Web && permissions.ContainsKey(s.Key) && permissions[s.Key])) updated.WebOwner = null;
                 Save(updated);

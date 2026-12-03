@@ -28,6 +28,10 @@ namespace ZhihuPet
                 Check(!await reader.ShouldShareKnowledgeAsync(new ZhihuKnowledgeCard { Title = "收纳工具", Text = "桌上抽屉里有几格。", Url = card.Url }, ct)
                     && calls == 0, "Without a model an unrelated item can pass in silence.");
                 string profileId = pet.SaveProfile(null, "决策测试", "http://127.0.0.1:31118/v1", "test", null, true);
+                var preference = DesktopPreferences.Load(data);
+                preference.ModelKnowledge = false; preference.Save(data);
+                Check(await reader.ShouldShareKnowledgeAsync(card,ct) && calls == 0, "The usage choice routes to local interests even with a configured model");
+                preference.ModelKnowledge = true; preference.Save(data);
                 Check(!await reader.ShouldShareKnowledgeAsync(card, ct), "A model can withhold an otherwise relevant card.");
                 reply = Task.FromResult("「分享」");
                 Check(await reader.ShouldShareKnowledgeAsync(card, ct), "A clear model invitation allows the existing excerpt through.");

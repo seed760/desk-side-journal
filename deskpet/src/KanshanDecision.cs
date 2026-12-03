@@ -21,7 +21,8 @@ namespace ZhihuPet
             var post = new ZhihuPost { Title = card.Title, Summary = card.Text };
             var matches = topics.Where(t => t.Personal && ZhihuReadingTopics.Affinity(post, new[] { t }) > 0)
                 .Take(4).Select(t => t.Query).ToArray();
-            var model = companion.GetModelTaskProfile();
+            var prefs = DesktopPreferences.Read(companion.DataDirectory);
+            var model = prefs != null && prefs.ModelKnowledge ? companion.GetModelTaskProfile() : null;
             if (model == null) return matches.Length > 0 && companion.IsReadingPersonaCurrent(persona);
             if (model.PersonaId != persona.Persona.Id || model.PersonaRevision != persona.Revision) return false;
 

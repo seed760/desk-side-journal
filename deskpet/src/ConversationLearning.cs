@@ -158,6 +158,11 @@ namespace ZhihuPet
                 await learningGate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
+                    var prefs = DesktopPreferences.Read(DataDirectory);
+                    if (prefs == null || !prefs.ModelLearning) {
+                        learningStatus = "已按用量设置暂停自动整理聊天。";
+                        return 0;
+                    }
                     var batch = Access(ReserveLearning, true, b => b != null);
                     if (batch == null) return 0;
                     var existing = batch.Prior.Select((n,i) => new { id = i + 1, topic = n.Topic, summary = Clip(n.Text, 100) });

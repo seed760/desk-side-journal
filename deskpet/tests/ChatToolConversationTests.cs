@@ -47,12 +47,20 @@ internal static class ChatToolConversationTests
     {
         internal readonly List<string> Queries=new List<string>();
         internal int ImageRequests;
+        internal bool HasPhotos;
         internal Action AfterQuery;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             if (request.RequestUri.Host=="commons.wikimedia.org") {
                 ImageRequests++;
                 return Task.FromResult(Body(HttpStatusCode.OK,"{\"batchcomplete\":true}"));
+            }
+            if (request.RequestUri.Host=="api.openverse.org" && HasPhotos) {
+                ImageRequests++;
+                return Task.FromResult(Body(HttpStatusCode.OK,Json.Serialize(new {results=new[]{
+                    new{id="11000000-0000-0000-0000-000000000001",title="星星",foreign_landing_url="https://example.org/first",license="cc0",creator="A"},
+                    new{id="11000000-0000-0000-0000-000000000002",title="星云",foreign_landing_url="https://example.org/second",license="by",creator="B"}
+                }})));
             }
             Check(request.RequestUri.Host=="wiby.me" && request.Headers.Authorization==null,"Public transport receives only a public search");
             Queries.Add(Uri.UnescapeDataString(request.RequestUri.Query.Substring(3)));
@@ -77,9 +85,9 @@ internal static class ChatToolConversationTests
 
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
-            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"read_zhihu_profile","search_history","search_public"}) &&
+            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"fetch_image","read_zhihu_profile","search_history","search_images","search_public","send_image"}) &&
                 (string)p["reasoning_effort"]=="high" && ((string)Messages(p).Last()["content"]).Contains("搜搜柯南"),
-                "Mixed colloquial message and the three real function schemas reach the default official model");
+                "Mixed colloquial message and the available tools reach the default official model");
             return Calls(Call("go","search_public",new {query="柯南",source="web"}));
         });
         api.Expected.Enqueue(p=>{
@@ -159,9 +167,10 @@ internal static class ChatToolConversationTests
             degraded.Sources.Count==1 && index.Queries.Count==5,"A failed final model call retains the factual result without re-executing");
         api.Expected.Enqueue(p=>{
             var guide=(string)Messages(p).First()["content"];
-            Check(guide.Contains("[[image_search]]") && !guide.Contains("[[web_search]]"),"An appearance question can still select the existing image lookup");
-            return Speech("[[image_search]]");
+            Check(guide.Contains("search_images") && !guide.Contains("[[web_search]]"),"An appearance question can select the public image tool");
+            return Calls(Call("look","search_images",new {query="red panda"}));
         });
+        api.Next(Speech("这次图库里没有图片。"));
         var visual=await send("大熊猫长什么样？");
         Check(index.ImageRequests==1 && visual.WasImageSearch && visual.SearchAttempts.Single().Outcome=="empty","Model-selected Commons search retains the truthful outcome");
         int beforeLoop=api.Requests;
@@ -177,6 +186,52 @@ internal static class ChatToolConversationTests
         var fast=await send("联网搜柯南");
         Check(api.Requests==before && fast.Sources.Count==1 && index.Queries.Count==6 && api.Expected.Count==0,
             "User-selected fast mode does the explicit search from the same send path with zero model calls");
+        index.HasPhotos=true;
+        string[] imageNames={"fetch_image","search_images","send_image"};
+        api.Expected.Enqueue(p=>{
+            var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
+            Check(names.OrderBy(n=>n).SequenceEqual(imageNames),"Independent switches can offer only pictures");
+            return Calls(Call("pics","search_images",new{query="Orion Nebula",library="openverse"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains("img2"),"The model is offered multiple candidates");
+            return Calls(Call("get","fetch_image",new{id="img2"}));
+        });
+        int downloads=0;
+        pet.ReadImage=(ss,ct)=>{
+            Check(ss.Single().Url=="https://example.org/second","The model's selected candidate is the one fetched");
+            downloads++; using(var png=Art.Open("pet.portrait"))
+                return Task.FromResult(ChatImageAttachment.Load(png,"sample.png",8000000));
+        };
+        api.Expected.Enqueue(p=>{
+            var observation=(object[])Messages(p).Last()["content"];
+            Check(Json.Serialize(observation).Contains("data:image/png;base64,"),"The model receives actual pixels for the selected image");
+            return Calls(Call("show","send_image",new{id="img2"}));
+        });
+        api.Next(Speech("我挑了这张。"));
+        var photo=await send("没事 你现在能发图片吗 随便到网上找一张你感兴趣的图片发我");
+        Check(downloads==1 && File.Exists(pet.ChatPicturePath(photo.PictureId)) && photo.Sources.Single().ImageCredit.Contains("B") &&
+            photo.Sources.Single().Url.EndsWith("/second") && photo.WasImageSearch &&
+            new CompanionService("测试",dir).History.Last().PictureId==photo.PictureId,"Only the selected image, credit and source persist after restart");
+        api.Next(Calls(Call("unknown","send_image",new{id="img2"})));
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains("不在本轮"),"Candidate numbers cannot be guessed or reused across turns");
+            return Speech("我重新挑。");
+        });
+        Check((await send("再来一张")).PictureId==null && downloads==1,"A failed send cannot fabricate an attachment");
+        foreach(var profileOnly in new[]{true,false}) {
+            new DesktopPreferences{ModelImages=false,ModelSearch=!profileOnly,ModelProfile=profileOnly}.Save(dir);
+            api.Expected.Enqueue(p=>{
+                var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]).ToArray();
+                Check(names.SequenceEqual(profileOnly ? new[]{"read_zhihu_profile"} : new[]{"search_public","search_history"}),"Only user-enabled schemas are advertised");
+                return Calls(Call("unavailable","send_image",new{id="portrait"}));
+            });
+            api.Expected.Enqueue(p=>{
+                Check(((string)Messages(p).Last()["content"]).Contains("未执行"),"Unadvertised image tool is blocked at execution as well");
+                return Speech("嗯。");
+            });
+            Check((await send("咱们接着聊聊。")).Artwork==null,"No stale art on a disabled image path");
+        }
         new DesktopPreferences().Save(dir);
         var zhihu=pet.Profiles.Single(p=>new Uri(p.BaseUrl).Host=="developer.zhihu.com");
         pet.SaveProfile(zhihu.Id,zhihu.Name,zhihu.BaseUrl,zhihu.Model,"ZHIHU-MODEL-FIXTURE",true);

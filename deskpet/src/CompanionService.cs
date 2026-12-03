@@ -355,8 +355,8 @@ namespace ZhihuPet
                 CompanionState atStart = Access(s => s);
                 int accountRevision=expectedAccount??Zhihu.Revision;
                 // Zhihu's official dialogue endpoint documents model/messages/stream, not function calls.
-                bool quick=DesktopPreferences.Load(DataDirectory).QuickChatLookup ||
-                    CompletionEndpoint(atStart.Api(atStart.ApiId).BaseUrl).Host.Equals("developer.zhihu.com",StringComparison.OrdinalIgnoreCase);
+                bool quick=CompletionEndpoint(atStart.Api(atStart.ApiId).BaseUrl).Host.Equals("developer.zhihu.com",StringComparison.OrdinalIgnoreCase);
+                await RecheckWebsiteHistoryAsync(atStart.Character(atStart.PersonaId),accountRevision,cancellation).ConfigureAwait(false);
                 try {
                     return await CompleteChatTurnAsync(atStart,message,userText,sentAtUtc,image,discussion,accountRevision,exposure,expectedPersona,
                         quick,false,cancellation).ConfigureAwait(false);
@@ -387,9 +387,13 @@ namespace ZhihuPet
                 if (exposure != null) question.PreviousVisibleLengths = exposure.For(persona, scope);
                 bool forwarded = image == null && discussion == null && FollowsQuoteAnnouncement(persona,userText,scope);
                 question.ForwardedQuote = forwarded;
+                var usage=DesktopPreferences.Load(DataDirectory);
+                bool canUseTools=!quick && (api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl)));
+                bool modelImages=canUseTools && usage.ModelImages;
                 if (!forwarded && discussion == null) {
                     var share = LocalMediaShare.Parse(userText,image!=null);
-                    if (share!=null) return StoreLocalMediaShare(share,atStart,question,image,accountRevision,cancellation);
+                    if (share!=null && (!modelImages || share.Link || image!=null || share.UserPicture))
+                        return StoreLocalMediaShare(share,atStart,question,image,accountRevision,cancellation);
                 }
                 if (!forwarded && image == null && discussion == null && ReplyExposure.Closing(persona, userText,
                     sentAtUtc, question.PreviousVisibleLengths, scope))
@@ -443,12 +447,14 @@ namespace ZhihuPet
                     }, true);
                 }
                 // Model mode offers the same tools to every ordinary text conversation, including mixed or colloquial requests.
-                bool toolChat = plainChat && !quick && (api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl)));
-                ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText) ?? AssistantMedia.LocalPhoto(userText) ?? SharePreviousLinks(userText,persona,scope) : null;
-                var search = plainChat && !toolChat ? ParseSearchConversation(userText,persona,scope) : null;
-                var lookup = plainChat && !toolChat && search==null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
+                bool modelSearch=canUseTools && usage.ModelSearch, modelProfile=canUseTools && usage.ModelProfile;
+                bool toolChat = plainChat && (modelSearch || modelProfile || modelImages);
+                ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText) ?? (modelImages ? null : AssistantMedia.LocalPhoto(userText)) ?? SharePreviousLinks(userText,persona,scope) : null;
+                var search = plainChat && !modelSearch ? ParseSearchConversation(userText,persona,scope) : null;
+                var lookup = plainChat && (!modelSearch || !modelProfile) && search==null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
+                if (lookup!=null && (lookup.Action==ZhihuChatAction.Search ? modelSearch : modelProfile)) lookup=null;
                 var web = plainChat && search==null && lookup == null && mediaReply == null ? ParseWebRequest(userText,persona,scope) : null;
-                if (toolChat && web!=null && !web.Images) web=null;
+                if (web!=null && (web.Images ? modelImages : modelSearch)) web=null;
                 bool boundWeb = web != null && !web.Images && Zhihu.IsConnected;
                 ChatImageAttachment receivedImage = null;
                 var recalled = new List<MemoryNode>();
@@ -457,14 +463,14 @@ namespace ZhihuPet
                 ChatToolConversation tools=null;
                 ChatEntry answer;
                 if (search!=null)
-                    answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation,quick).ConfigureAwait(false);
+                    answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation,quick || !usage.ModelSearch).ConfigureAwait(false);
                 else if (mediaReply != null)
                     answer = mediaReply;
                 else if (web != null)
-                    answer = await LookupWebAsync(web,api,cancellation,quick).ConfigureAwait(false);
+                    answer = await LookupWebAsync(web,api,cancellation,quick || !usage.ModelSearch).ConfigureAwait(false);
                 else if (lookup != null)
                 {
-                    answer = await LookupZhihuAsync(lookup, api, accountRevision, cancellation,quick).ConfigureAwait(false);
+                    answer = await LookupZhihuAsync(lookup, api, accountRevision, cancellation,quick || !(lookup.Action==ZhihuChatAction.Search ? usage.ModelSearch : usage.ModelProfile)).ConfigureAwait(false);
                     if (answer.Sources != null || lookup.Action == ZhihuChatAction.Profile || lookup.Action == ZhihuChatAction.Favorites)
                         answer.ReadingScope = scope;
                     if (lookup.Action == ZhihuChatAction.Favorites) {
@@ -495,11 +501,9 @@ namespace ZhihuPet
                     bool personalChat = !forwarded && image == null && discussion == null;
                     string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
                     context[0]["content"] += timeline.Describe(userText,personalChat,letterStatus);
-                    bool allowWebChoice = personalChat && WebChatRequest.CanOfferLookup(userText);
-                    if (allowWebChoice && !toolChat) context[0]["content"] += WebChatRequest.LookupInstruction(userText);
                     if (toolChat) {
-                        tools=new ChatToolConversation(this,atStart,persona,userText,accountRevision);
-                        context[0]["content"] += ChatToolConversation.Guide+WebChatRequest.ImageLookupInstruction(userText);
+                        tools=new ChatToolConversation(this,atStart,persona,userText,accountRevision,usage);
+                        context[0]["content"] += tools.Guide;
                     }
                     usesScopedHistory |= readingScoped;
                     if (discussion != null)
@@ -551,44 +555,37 @@ namespace ZhihuPet
                             finally { auxiliary.Cancel(); }
                         }
                     }
-                    if (allowWebChoice && (tools==null || (!tools.Used && reply.Trim()=="[[image_search]]")))
-                        web=WebChatRequest.RequestedByModel(reply,userText);
-                    if (web != null) {
-                        boundWeb = !web.Images && Zhihu.IsConnected;
-                        answer = await LookupWebAsync(web,api,cancellation).ConfigureAwait(false);
-                        moodReceipt = null;
-                    } else {
-                        if ((tools==null || !tools.Used) && timeline.Contradicts(reply)) {
+                    if ((tools==null || !tools.Used) && timeline.Contradicts(reply)) {
+                        cancellation.ThrowIfCancellationRequested();
+                        if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
+                        context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
+                        try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation,thinkingMode:api.ThinkingMode).ConfigureAwait(false); }
+                        catch (Exception ex) {
+                            if (!(ex is IOException || ex is InvalidDataException || ex is TimeoutException || ex is InvalidOperationException)) throw;
                             cancellation.ThrowIfCancellationRequested();
-                            if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
-                            context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
-                            try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation,thinkingMode:api.ThinkingMode).ConfigureAwait(false); }
-                            catch (Exception ex) {
-                                if (!(ex is IOException || ex is InvalidDataException || ex is TimeoutException || ex is InvalidOperationException)) throw;
-                                cancellation.ThrowIfCancellationRequested();
-                                reply = null;
-                            }
-                            if (reply == null || timeline.Contradicts(reply))
-                                reply = timeline.IfStillContradictory(letterStatus.Length == 0 ? "" : LastLetterSummary(persona.Id));
-                            moodReceipt = null;
+                            reply = null;
                         }
-                        answer = new ChatEntry { Role = "assistant", RelationshipKey=relationshipSource==null ? null : relationshipSource.Key,
-                            ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
-                            ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
-                            MemoryIds = usedIds.Count == 0 ? null : usedIds };
-                        if (casualExpression)
-                        {
-                            var expression = ReplyExpression.Extract(ref reply);
-                            if (allowExpression && !MuteChatExpressions) answer.Expression = expression;
-                        }
-                        ChatReplyBubbles.Store(answer, ChatReplyBubbles.Parse(reply, userText));
-                        if (discussion != null) answer.Sources = new List<ChatSource> {
-                            new ChatSource { Title = Clip(discussion.Title,160), Url = discussion.Url } };
-                        if (tools!=null && tools.Used) {
-                            tools.Attach(answer);
-                            // A statement based on private pages is not an independent assessment of the user's words.
-                            moodReceipt=null;
-                        }
+                        if (reply == null || timeline.Contradicts(reply))
+                            reply = timeline.IfStillContradictory(letterStatus.Length == 0 ? "" : LastLetterSummary(persona.Id));
+                        moodReceipt = null;
+                    }
+                    answer = new ChatEntry { Role = "assistant", RelationshipKey=relationshipSource==null ? null : relationshipSource.Key,
+                        ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
+                        ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
+                        MemoryIds = usedIds.Count == 0 ? null : usedIds };
+                    if (casualExpression)
+                    {
+                        var expression = ReplyExpression.Extract(ref reply);
+                        if (allowExpression && !MuteChatExpressions) answer.Expression = expression;
+                    }
+                    ChatReplyBubbles.Store(answer, ChatReplyBubbles.Parse(reply, userText));
+                    if (discussion != null) answer.Sources = new List<ChatSource> {
+                        new ChatSource { Title = Clip(discussion.Title,160), Url = discussion.Url } };
+                    if (tools!=null && tools.Used) {
+                        tools.Attach(answer);
+                        receivedImage=tools.SentImage;
+                        // A statement based on private pages is not an independent assessment of the user's words.
+                        moodReceipt=null;
                     }
                 }
                 if (unsupported) {
@@ -885,7 +882,7 @@ namespace ZhihuPet
                     {
                         int status = (int)response.StatusCode;
                         if (image && (status == 400 || status == 415 || status == 422))
-                            throw new InvalidOperationException(model + " 的接口未接受这张图片（HTTP " + status + "）。请重选图片，或在「设置 → 接口」选择支持图片输入的模型，如 DeepSeek 官方 deepseek-flash。");
+                            throw new UnsupportedChatImageException(model + " 的接口未接受这张图片（HTTP " + status + "）。请重选图片，或在「设置 → 接口」选择支持图片输入的模型，如 DeepSeek 官方 deepseek-flash。");
                         if (image && status == 413)
                             throw new InvalidOperationException("接口认为图片太大，请裁剪或缩小后再发。");
                         if (payload.ContainsKey("tools") && (status==400 || status==422 || status==501)) {

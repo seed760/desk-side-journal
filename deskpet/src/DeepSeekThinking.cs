@@ -3,6 +3,20 @@ using System.Collections.Generic;
 
 namespace ZhihuPet
 {
+    public sealed partial class CompanionService
+    {
+        internal void SetThinkingMode(string profileId, string mode)
+        {
+            string value = DeepSeekThinking.Mode(mode);
+            Access(s => {
+                var api = s.Api(profileId);
+                if (DeepSeekThinking.Mode(api.ThinkingMode) == value) return false;
+                api.ThinkingMode = value;
+                return true;
+            }, true, changed => changed);
+        }
+    }
+
     internal static class DeepSeekThinking
     {
         internal const string Default = "high";

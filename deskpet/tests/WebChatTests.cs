@@ -141,14 +141,14 @@ internal static class WebChatTests
         }
     }
 
-    private static async Task ModelChooses(string directory)
+    private static async Task LocalOnlySearch(string directory)
     {
         const string persona="不能随搜索词发送的虚构人设";
         var server=new TcpListener(IPAddress.Loopback,0); server.Start();
         try {
             var pet=new CompanionService(persona,directory);
             pet.SaveProfile(null,"local","http://127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port,"local","",true);
-            new DesktopPreferences {QuickChatLookup=true}.Save(directory); // legacy quick-mode lookup marker
+            new DesktopPreferences {ModelSearch=false,ModelProfile=false,ModelImages=false}.Save(directory);
             string path=Path.Combine(directory,"companion.json");
             var state=CompanionService.ReadState(path);
             state.Character(state.PersonaId).PauseEmotionalContinuity=true;
@@ -157,18 +157,14 @@ internal static class WebChatTests
             var index=new PublicIndex();
             using(var http=new HttpClient(index)) {
                 pet.WebSearch=new WebSearchClient(null,http);
-                string first=null,second=null;
-                var model=Task.Run(delegate {
-                    first=Completion(server,"[[web_search]]");
-                    second=Completion(server,Json.Serialize(new {answer="资料里有对跃迁线的观测。",source=1,quote="独特的跃迁线"}));
-                });
+                var model=Task.Run(()=>Completion(server,"不同元素的谱线不同。"));
                 using (var timer=new CancellationTokenSource(TimeSpan.FromSeconds(12))) {
                     var result=await pet.SendTurnAsync("光谱如何形成？",timer.Token,DateTime.UtcNow,null);
-                    Check(result.Sources!=null && result.Content.Contains("资料里有对跃迁线的观测。") && result.Content.Contains("独特的跃迁线"),"The model lookup produces a second, grounded answer");
+                    Check(result.Sources==null && result.Content.Contains("谱线"),"Normal conversation still works when all query tools are off");
                 }
-                await model;
-                Check(first.Contains("[[web_search]]") && index.Queries.Single()=="光谱如何形成？" &&
-                    second.Contains(Snippet) && !second.Contains(persona),"Search and summary receive only the public material they need");
+                string first=await model;
+                Check(!first.Contains("[[web_search]]") && !first.Contains("\"tools\"") && index.Queries.Count==0,
+                    "Disabling model search cannot silently enable the retired text protocol");
             }
         } finally { server.Stop(); }
     }
@@ -180,8 +176,8 @@ internal static class WebChatTests
         try {
             Requests(); Evidence();
             FromChat(Path.Combine(root,"chat")).GetAwaiter().GetResult();
-            ModelChooses(Path.Combine(root,"model")).GetAwaiter().GetResult();
-            Console.WriteLine("Web chat request routing, evidence, retry, source sharing, privacy, cancellation and model-selected lookup passed.");
+            LocalOnlySearch(Path.Combine(root,"model")).GetAwaiter().GetResult();
+            Console.WriteLine("Web chat request routing, evidence, retry, source sharing, privacy, cancellation and local-only lookup passed.");
         } finally { if (Directory.Exists(root)) Directory.Delete(root,true); }
     }
 }

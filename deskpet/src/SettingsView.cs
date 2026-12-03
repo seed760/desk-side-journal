@@ -36,12 +36,12 @@ namespace ZhihuPet
             var tabs = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             DockPanel.SetDock(tabs, Dock.Right); head.Children.Add(tabs);
             head.SizeChanged += delegate {
-                DockPanel.SetDock(tabs, head.ActualWidth < 405 ? Dock.Bottom : Dock.Right);
+                DockPanel.SetDock(tabs, head.ActualWidth < 455 ? Dock.Bottom : Dock.Right);
             };
-            foreach (var id in new[] { "api", "zhihu", "persona", "memory", "sound" })
+            foreach (var id in new[] { "api", "usage", "zhihu", "persona", "memory", "sound" })
             {
                 var tab = id;
-                var b = Paper.Button(tab == "api" ? "接口" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : tab == "memory" ? "记忆" : "声音",
+                var b = Paper.Button(tab == "api" ? "接口" : tab == "usage" ? "用量" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : tab == "memory" ? "记忆" : "声音",
                     delegate { settingsPart = tab; settingsMessage = ""; RefreshStage(); });
                 bool active = id == settingsPart || (id == "zhihu" && settingsPart == "reading");
                 b.Template = Paper.ButtonSkin(3);
@@ -58,6 +58,7 @@ namespace ZhihuPet
             Paper.Put(page, settingsFeedback, 1);
             var form = new StackPanel();
             if (settingsPart == "api") BuildApiSettings(form);
+            else if (settingsPart == "usage") BuildUsageSettings(form);
             else if (settingsPart == "zhihu") BuildZhihuSettings(form);
             else if (settingsPart == "reading") BuildReadingDesk(form);
             else if (settingsPart == "persona") BuildPersonaSettings(form);
@@ -179,6 +180,24 @@ namespace ZhihuPet
             thinking.SelectedIndex=Array.IndexOf(modes,DeepSeekThinking.Mode(pick==null ? null : pick.ThinkingMode));
             Paper.Labelled(thinkingRow,"聊天、搜索总结与来信的思考强度",thinking);
             System.Windows.Automation.AutomationProperties.SetName(thinking,"DeepSeek 思考强度");
+            var savedMode = thinking.SelectedIndex;
+            var thinkingNote = Paper.Text(pick == null ? "首次保存接口时生效。" : "选中后自动保存，下次请求生效。", 11, Paper.Soft);
+            thinkingRow.Children.Add(thinkingNote);
+            thinking.SelectionChanged += delegate {
+                int index = thinking.SelectedIndex;
+                if (pick == null || index < 0 || index == savedMode) return;
+                try {
+                    service.SetThinkingMode(pick.Id, modes[index]);
+                    savedMode = index;
+                    thinkingNote.Text = "已保存到「" + pick.Name + "」。";
+                    thinkingNote.Foreground = Paper.Soft;
+                } catch (Exception ex) {
+                    if (!(ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is InvalidOperationException)) throw;
+                    thinking.SelectedIndex = savedMode;
+                    thinkingNote.Text = "思考强度未保存：" + ex.Message;
+                    thinkingNote.Foreground = Paper.Coral;
+                }
+            };
             form.Children.Add(thinkingRow);
             Action showThinking=delegate { thinkingRow.Visibility=DeepSeekThinking.Supported(FormEndpoint(endpoint.Text),model.Text)
                 ? Visibility.Visible : Visibility.Collapsed; };
@@ -270,33 +289,6 @@ namespace ZhihuPet
                 }));
             row.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(row);
             probeStatus.Margin = new Thickness(0, 7, 0, 0); form.Children.Add(probeStatus);
-            var lookupMode = Paper.Choice();
-            lookupMode.Items.Add("让知乎娘自己查（默认）");
-            lookupMode.Items.Add("快速查询 · 明确指令直接取结果");
-            lookupMode.SelectedIndex = DesktopPrefs.QuickChatLookup ? 1 : 0;
-            Paper.Labelled(form, "聊天里的搜索与知乎主页", lookupMode);
-            System.Windows.Automation.AutomationProperties.SetName(lookupMode, "聊天里的搜索与知乎主页");
-            var lookupNote = Paper.Text("", 12, Paper.Soft);
-            Action describeLookup = delegate {
-                lookupNote.Text = DesktopPrefs.QuickChatLookup
-                    ? "可以说「在知乎搜柯南」或「查看我的收藏」。复杂说法可能转入普通聊天。"
-                    : "模型可根据整段对话选择工具，读到实际结果后再答。一次查询可能往返模型多次。";
-            };
-            lookupMode.SelectionChanged += delegate {
-                bool prior = DesktopPrefs.QuickChatLookup;
-                bool quick = lookupMode.SelectedIndex == 1;
-                if (prior == quick) return;
-                DesktopPrefs.QuickChatLookup = quick;
-                try { DesktopPrefs.Save(service.DataDirectory); describeLookup(); }
-                catch (Exception error) {
-                    if (!(error is IOException || error is UnauthorizedAccessException)) throw;
-                    DesktopPrefs.QuickChatLookup = prior;
-                    lookupMode.SelectedIndex = prior ? 1 : 0;
-                    lookupNote.Text = "查询方式保存失败，请再试一次。";
-                }
-            };
-            describeLookup();
-            form.Children.Add(lookupNote);
             var location = Paper.Text("接口与聊天记录保存目录：" + service.ChatDataDirectory, 11, Paper.Soft);
             location.Margin = new Thickness(0, 9, 0, 0); form.Children.Add(location);
             var devices = new StackPanel();

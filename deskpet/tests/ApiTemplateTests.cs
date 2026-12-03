@@ -54,6 +54,17 @@ internal static class ApiTemplateTests
         {
             var service = new CompanionService("初始人设测试", dir);
             string original = service.ActiveProfile.Id;
+            var migratedDir = Path.Combine(dir,"legacy");
+            Directory.CreateDirectory(migratedDir);
+            File.WriteAllText(Path.Combine(migratedDir,"desktop.json"),"{\"QuickChatLookup\":true,\"MuteKnowledge\":true}");
+            var migrated = DesktopPreferences.Load(migratedDir);
+            Check(!migrated.ModelProfile && !migrated.ModelSearch && migrated.ModelImages && migrated.MuteKnowledge,
+                "A v0.25 quick preference migrates the two original choices only");
+            migrated.ModelSearch = true; migrated.Save(migratedDir);
+            migrated = DesktopPreferences.Load(migratedDir);
+            Check(!File.ReadAllText(Path.Combine(migratedDir,"desktop.json")).Contains("QuickChatLookup") &&
+                migrated.ModelSearch && !migrated.ModelProfile && migrated.ModelImages && migrated.MuteKnowledge,
+                "A split preference survives migration and a save/restart");
             var zhihu = service.Profiles.Single(p => p.BaseUrl == "https://developer.zhihu.com/v1");
             service.SaveProfile(zhihu.Id, "我的直答", zhihu.BaseUrl, zhihu.Model, "dummy-zhihu-key");
             panel = new DeskPanel(service);
@@ -63,12 +74,18 @@ internal static class ApiTemplateTests
             Check(Controls<TextBox>(root).Any(t => t.Text == CompanionService.DeepSeekBaseUrl) &&
                 VisibleMessage(root, "DeepSeek", "API Key", "api.deepseek.com") &&
                 VisibleMessage(root, service.ChatDataDirectory), "first open is the active DeepSeek profile and shows the real data path");
-            var lookupMode = Controls<ComboBox>(root).Single(c => AutomationProperties.GetName(c) == "聊天里的搜索与知乎主页");
-            Check(lookupMode.SelectedIndex == 0 && !DesktopPreferences.Load(dir).QuickChatLookup, "Default to model-selected tools");
-            lookupMode.SelectedIndex = 1;
-            Check(DesktopPreferences.Load(dir).QuickChatLookup && VisibleMessage(root, "在知乎搜柯南"), "Changing the lookup mode persists immediately");
-            lookupMode.SelectedIndex = 0;
-            Check(!DesktopPreferences.Load(dir).QuickChatLookup && VisibleMessage(root, "选择工具"), "Can return to autonomous lookup");
+            Press(root, "用量");
+            var usage = Controls<CheckBox>(root).ToDictionary(c => AutomationProperties.GetName(c));
+            Check(usage.Count == 6 && usage.Values.All(c => c.IsChecked == true), "Six independently enabled model features");
+            usage["公开搜索"].IsChecked = false;
+            usage["聊天记忆整理"].IsChecked = false;
+            var saved = DesktopPreferences.Load(dir);
+            Check(!saved.ModelSearch && saved.ModelProfile && saved.ModelImages && !saved.ModelLearning &&
+                saved.ModelKnowledge && saved.ModelAgenda && VisibleMessage(root, "在知乎搜柯南"), "Separate preferences persist immediately");
+            Press(root, "接口"); Press(root, "用量");
+            Check(Controls<CheckBox>(root).Single(c => AutomationProperties.GetName(c) == "公开搜索").IsChecked == false,
+                "Usage view restores the search setting when reopened");
+            Press(root, "接口");
             Press(root, "试聊一句");
             Check(VisibleMessage(root, "请填写", "API Key") && service.History.Count == 0 && !service.ActiveProfile.HasKey,
                 "probe does not reuse a saved key from Zhihu");
@@ -92,6 +109,21 @@ internal static class ApiTemplateTests
             SelectProfile(root, original);
             var thinking=Controls<ComboBox>(root).Single(c=>AutomationProperties.GetName(c)=="DeepSeek 思考强度");
             Check((string)thinking.SelectedItem=="高（默认）","Existing and new official profiles default to high reasoning");
+            var nameDraft = Controls<TextBox>(root).Single(t => t.Text == service.ActiveProfile.Name);
+            nameDraft.Text = "尚未保存的接口名字";
+            Controls<PasswordBox>(root).Single().Password = "key-still-in-form";
+            thinking.SelectedItem="低";
+            var freshService = new CompanionService("测试", dir);
+            Check(freshService.ActiveProfile.ThinkingMode == "low" && !freshService.ActiveProfile.HasKey &&
+                freshService.ActiveProfile.Name == CompanionService.DeepSeekName && nameDraft.Text.Contains("尚未") &&
+                Controls<PasswordBox>(root).Single().Password=="key-still-in-form", "Reasoning saves only that preference, without submitting or clearing other form drafts");
+            panel.ShutdownPanel();
+            panel = new DeskPanel(freshService);
+            panel.Navigate("settings");
+            root = (FrameworkElement)panel.Content;
+            root.Measure(new Size(700,680)); root.Arrange(new Rect(0,0,700,680)); root.UpdateLayout();
+            thinking=Controls<ComboBox>(root).Single(c=>AutomationProperties.GetName(c)=="DeepSeek 思考强度");
+            Check((string)thinking.SelectedItem=="低","Closing and recreating the notebook restores the auto-saved selection");
             thinking.SelectedItem="最高";
             Controls<PasswordBox>(root).Single().Password = "dummy-local-test";
             Press(root, "保存并使用");

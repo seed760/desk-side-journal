@@ -35,6 +35,35 @@ namespace ZhihuPet
         internal string ProviderName(bool images)
         { return images ? "Wikimedia Commons 图库" : account != null && account.IsConnected ? "知乎全网搜索" : "Wiby 网页搜索"; }
 
+        internal async Task<List<WebSearchHit>> SearchOpenverseAsync(string query,CancellationToken token)
+        {
+            var endpoint = "https://api.openverse.org/v1/images/?page_size=6&mature=false&q=" + Uri.EscapeDataString(QueryText(query));
+            var response = Decode<OpenverseResults>(await GetPublicJson(endpoint,token).ConfigureAwait(false));
+            if (response.results==null) throw new InvalidDataException("Openverse 没有返回图片列表。");
+            var found=new List<WebSearchHit>();
+            foreach (var row in response.results.Where(r=>r!=null && !r.mature)) {
+                Guid id;
+                if (!Guid.TryParseExact(row.id,"D",out id) || !ChatSource.IsPublicWebUrl(row.foreign_landing_url) ||
+                    String.IsNullOrWhiteSpace(row.license) || String.IsNullOrWhiteSpace(row.title)) continue;
+                if (found.Any(h=>h.Url==row.foreign_landing_url)) continue;
+                var title=Plain(row.title,160);
+                string attribution=Plain(row.attribution,480);
+                if (attribution.Length==0) attribution=Plain((row.creator??"")+" · "+row.license+" "+row.license_version,280);
+                found.Add(new WebSearchHit{Title=title,Snippet=title,Url=row.foreign_landing_url,
+                    ImageUrl="https://api.openverse.org/v1/images/"+id.ToString("D")+"/thumb/",ImageCredit=attribution});
+                if (found.Count==3) break;
+            }
+            return found;
+        }
+
+        private sealed class OpenverseResults { public List<OpenverseImage> results {get;set;} }
+        private sealed class OpenverseImage
+        {
+            public string id {get;set;} public string title {get;set;} public string foreign_landing_url {get;set;}
+            public string creator {get;set;} public string license {get;set;} public string license_version {get;set;}
+            public string attribution {get;set;} public bool mature {get;set;}
+        }
+
         internal static string QueryText(string text)
         {
             text = (text ?? "").Trim();

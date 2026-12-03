@@ -134,7 +134,8 @@ namespace ZhihuPet
             return (entry.ReadingScope == null || entry.ReadingScope == scope) &&
                 (!ZhihuAccountService.UsesWebProfile(entry.ProfilePermissions) ||
                     entry.ProfileWebOwner != null && entry.ProfileWebOwner == Zhihu.ProfileWebOwner) &&
-                (entry.ProfilePermissions == null || (scope != null && entry.ReadingScope == scope && entry.ProfilePermissions.All(Zhihu.ProfileAccess)));
+                (entry.ProfilePermissions == null || entry.ProfilePermissions.All(key=>Zhihu.ProfileAccess(key) &&
+                    (ZhihuAccountService.IsWebsitePermission(key) || scope != null && entry.ReadingScope==scope)));
         }
 
         // Limit private source material to questions that continue the discussion. Otherwise each

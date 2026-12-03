@@ -56,6 +56,9 @@ namespace ZhihuPet
         {
             if (!IsPublicWebUrl(value)) return false;
             var uri = new Uri(value);
+            if (uri.Host == "api.openverse.org")
+                return uri.Query.Length == 0 && uri.Fragment.Length == 0 &&
+                    Regex.IsMatch(uri.AbsolutePath, @"\A/v1/images/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/thumb/\z");
             return (uri.Host == "upload.wikimedia.org" || uri.Host == "thumb.wikimedia.org") &&
                 uri.AbsolutePath.StartsWith("/wikipedia/commons/",StringComparison.Ordinal);
         }

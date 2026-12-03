@@ -50,7 +50,45 @@ namespace ZhihuPet
             token.ThrowIfCancellationRequested();
             string section;
             if (!Paths.TryGetValue(key,out section)) throw new ArgumentException("未知的网页栏目。");
-            var parameters = new HwndSourceParameters("知乎主页读取") { WindowStyle = unchecked((int)0x80000000), Width = 980, Height = 740 };
+            return await WithSession(directory,token,browserReady,async (core,cancel) => {
+                await Navigate(core,"https://www.zhihu.com/people/me",cancel);
+                string self = await ResolveSelf(core,cancel);
+                if (owner!=null && owner!=self) throw new InvalidOperationException("网页登录账号已变化。请切回原账号，或关闭全部网页栏目后重新授权。");
+                var serializer = new JavaScriptSerializer();
+                string tab = serializer.Deserialize<string>(await core.ExecuteScriptAsync(TabScript(key,self)));
+                string listUrl = OwnTab(tab,self) ? tab.TrimEnd('/') : self + "/" + section;
+                string destination = SameList(cursor,listUrl) ? cursor : listUrl;
+                for (int page=0;page<2;page++) {
+                    if (core.Source.TrimEnd('/') != destination) await Navigate(core,destination,cancel);
+                    Snapshot snap = null;
+                    for (int i=0;i<8;i++) {
+                        cancel.ThrowIfCancellationRequested();
+                        if (!SameList(core.Source,listUrl)) throw new InvalidOperationException("知乎未开放该主页栏目，或当前会话需要验证。");
+                        bool voteTab = key == "votes" && listUrl != self && listUrl != self + "/activities";
+                        string raw = await core.ExecuteScriptAsync(ExtractionScript(key,allowed,self,sample,voteTab));
+                        snap = serializer.Deserialize<Snapshot>(raw);
+                        if (snap != null && snap.Owner == self && snap.List &&
+                            ((snap.Items != null && snap.Items.Count > 0) || snap.HasCards || snap.Empty == "yes")) break;
+                        await Task.Delay(450,cancel);
+                    }
+                    if (snap==null || snap.Owner!=self || !snap.List) break;
+                    if (!snap.HasCards && snap.Empty!="yes" && (snap.Items==null || snap.Items.Count==0))
+                        throw new InvalidOperationException("已打开本人主页，但这个栏目没有展示可识别的条目或空列表提示。可以在「一起看知乎」确认页面是否已加载。");
+                    var items=(snap.Items ?? new List<ZhihuPost>()).Where(x=>x!=null && !String.IsNullOrWhiteSpace(x.Title) &&
+                        ZhihuOfficialClient.IsChatSourceUrl(x.Url)).GroupBy(x=>x.Url).Select(g=>g.First()).Take(40).ToList();
+                    string next=SameList(snap.Next,listUrl) ? snap.Next : null;
+                    if (key!="votes" || items.Count>0 || page==1 || next==null || next==destination)
+                        return new ProfileWebPage { Owner=self, Items=items, Next=next };
+                    destination=next;
+                }
+                throw new InvalidOperationException("当前网页没有展示可识别的该栏目列表，可在「一起看知乎」确认页面是否可见。");
+            });
+        }
+
+        internal static async Task<T> WithSession<T>(string directory,CancellationToken token,Action<CoreWebView2> browserReady,
+            Func<CoreWebView2,CancellationToken,Task<T>> use,Func<string,bool> allowed=null)
+        {
+            var parameters = new HwndSourceParameters("知乎网页读取") { WindowStyle = unchecked((int)0x80000000), Width = 980, Height = 740 };
             using (var window = new HwndSource(parameters))
             using (var limit = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
@@ -77,40 +115,10 @@ namespace ZhihuPet
                     core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; };
                     core.PermissionRequested += delegate(object s, CoreWebView2PermissionRequestedEventArgs e) { e.State = CoreWebView2PermissionState.Deny; };
                     core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) {
-                        if (!ZhihuBrowserWindow.Allowed(e.Uri)) e.Cancel = true;
+                        if (!(allowed ?? ZhihuBrowserWindow.Allowed)(e.Uri)) e.Cancel = true;
                     };
                     if (browserReady != null) browserReady(core);
-                    await Navigate(core,"https://www.zhihu.com/people/me",limit.Token);
-                    string self = await ResolveSelf(core,limit.Token);
-                    if (owner!=null && owner!=self) throw new InvalidOperationException("网页登录账号已变化。请切回原账号，或关闭全部网页栏目后重新授权。");
-                    var serializer = new JavaScriptSerializer();
-                    string tab = serializer.Deserialize<string>(await core.ExecuteScriptAsync(TabScript(key,self)));
-                    string listUrl = OwnTab(tab,self) ? tab.TrimEnd('/') : self + "/" + section;
-                    string destination = SameList(cursor,listUrl) ? cursor : listUrl;
-                    for (int page=0;page<2;page++) {
-                        if (core.Source.TrimEnd('/') != destination) await Navigate(core,destination,limit.Token);
-                        Snapshot snap = null;
-                        for (int i=0;i<8;i++) {
-                            limit.Token.ThrowIfCancellationRequested();
-                            if (!SameList(core.Source,listUrl)) throw new InvalidOperationException("知乎未开放该主页栏目，或当前会话需要验证。");
-                            bool voteTab = key == "votes" && listUrl != self && listUrl != self + "/activities";
-                            string raw = await core.ExecuteScriptAsync(ExtractionScript(key,allowed,self,sample,voteTab));
-                            snap = serializer.Deserialize<Snapshot>(raw);
-                            if (snap != null && snap.Owner == self && snap.List &&
-                                ((snap.Items != null && snap.Items.Count > 0) || snap.HasCards || snap.Empty == "yes")) break;
-                            await Task.Delay(450,limit.Token);
-                        }
-                        if (snap==null || snap.Owner!=self || !snap.List) break;
-                        if (!snap.HasCards && snap.Empty!="yes" && (snap.Items==null || snap.Items.Count==0))
-                            throw new InvalidOperationException("已打开本人主页，但这个栏目没有展示可识别的条目或空列表提示。可以在「一起看知乎」确认页面是否已加载。");
-                        var items=(snap.Items ?? new List<ZhihuPost>()).Where(x=>x!=null && !String.IsNullOrWhiteSpace(x.Title) &&
-                            ZhihuOfficialClient.IsChatSourceUrl(x.Url)).GroupBy(x=>x.Url).Select(g=>g.First()).Take(40).ToList();
-                        string next=SameList(snap.Next,listUrl) ? snap.Next : null;
-                        if (key!="votes" || items.Count>0 || page==1 || next==null || next==destination)
-                            return new ProfileWebPage { Owner=self, Items=items, Next=next };
-                        destination=next;
-                    }
-                    throw new InvalidOperationException("当前网页没有展示可识别的该栏目列表，可在「一起看知乎」确认页面是否可见。");
+                    return await use(core,limit.Token);
                 }
                 catch (OperationCanceledException) { token.ThrowIfCancellationRequested(); throw new TimeoutException("知乎主页加载超时，请稍后再试。"); }
                 catch (COMException) { throw new InvalidOperationException("内置知乎页面读取失败，请检查 WebView2 和网页登录状态。"); }
@@ -126,7 +134,7 @@ namespace ZhihuPet
                 Regex.IsMatch(url.Substring(owner.Length), @"^/[a-zA-Z0-9_/-]+$");
         }
 
-        private static async Task<string> ResolveSelf(CoreWebView2 core, CancellationToken token)
+        internal static async Task<string> ResolveSelf(CoreWebView2 core, CancellationToken token)
         {
             var json = new JavaScriptSerializer();
             if (!IsProfilePage(core.Source)) throw new InvalidOperationException("请在「一起看知乎」登录本人账号，并完成知乎页面上的验证。");
@@ -161,7 +169,7 @@ namespace ZhihuPet
                 && (uri.Query.Length == 0 || Regex.IsMatch(uri.Query,@"^\?page=[1-9]\d{0,3}$"));
         }
 
-        private static async Task Navigate(CoreWebView2 core,string url,CancellationToken token)
+        internal static async Task Navigate(CoreWebView2 core,string url,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -175,7 +183,7 @@ namespace ZhihuPet
             } finally { core.NavigationCompleted -= completed; }
         }
 
-        private const string AccountEvidence = @"
+        internal const string AccountEvidence = @"
             const norm = value => { try {const u=new URL(value,location.href);
                 return u.origin==='https://www.zhihu.com' && /^\/(people|org)\/[\w.%-]+\/?$/.test(u.pathname) &&
                     !/\/me\/?$/.test(u.pathname) ? u.origin+u.pathname.replace(/\/$/,'') : null;}catch(_){return null;} };

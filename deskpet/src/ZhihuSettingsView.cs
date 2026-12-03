@@ -80,6 +80,7 @@ namespace ZhihuPet
             var shortcuts = connected ? Paper.Buttons(Paper.Button("查看我的主页内容", delegate { BuildZhihuReader(form); }, true), reading)
                 : Paper.Buttons(reading);
             shortcuts.Margin = new Thickness(0, 8, 0, 6); form.Children.Add(shortcuts);
+            AddWebsiteAccess(form,account,report);
             if (!connected) return;
 
             bool favoritesAllowed = account.ProfileAccess("favorites");
@@ -140,6 +141,39 @@ namespace ZhihuPet
             connections.Margin = new Thickness(0, 8, 0, 0); form.Children.Add(connections);
         }
 
+        private void AddWebsiteAccess(StackPanel form,ZhihuAccountService account,Action<string,bool> report)
+        {
+            var row=new StackPanel();
+            var picker=Paper.Choice();
+            picker.Items.Add("按已允许的栏目查看");
+            picker.Items.Add("完整浏览已登录的知乎网站");
+            picker.SelectedIndex=account.WebsiteBrowsingEnabled ? 1 : 0;
+            Paper.Labelled(row,"聊天时的知乎网页权限",picker);
+            AutomationProperties.SetName(picker,"聊天时的知乎网页权限");
+            row.Children.Add(Paper.Text("整站模式使用「一起看知乎」里的本人账号。网页内容、原帖和所查头像可交给当前聊天模型；赞同、收藏、关注和发布前由你确认。",12,Paper.Soft));
+            row.Children.Add(Paper.Button("打开一起看知乎",delegate { OpenReadingTogether(); }));
+            var pending=new CancellationTokenSource();
+            bool setting=false;
+            form.Unloaded+=delegate { pending.Cancel(); };
+            picker.SelectionChanged+=async delegate {
+                if (setting) return;
+                setting=true; picker.IsEnabled=false;
+                try {
+                    bool enabled=picker.SelectedIndex==1;
+                    if (enabled) report("正在内置知乎里核对登录身份…",false);
+                    await account.SetWebsiteBrowsingAsync(enabled,pending.Token);
+                    if (!pending.IsCancellationRequested) report(enabled ? "已为当前登录账号开启整站浏览。" : "整站浏览已关闭。",false);
+                } catch (OperationCanceledException) { }
+                catch (Exception ex) { if (!pending.IsCancellationRequested) report(ex.Message,true); }
+                finally {
+                    picker.SelectedIndex=account.WebsiteBrowsingEnabled ? 1 : 0;
+                    picker.IsEnabled=true; setting=false;
+                }
+            };
+            var card=Paper.Card(row,new Thickness(12,9,10,9),Paper.White,Paper.Line,6);
+            card.Margin=new Thickness(0,3,0,9); form.Children.Add(card);
+        }
+
         private static void AddFavoritesSyncControls(StackPanel form, ZhihuAccountService account)
         {
             var label = Paper.Text("", 12, Paper.Soft);
@@ -185,7 +219,7 @@ namespace ZhihuPet
         {
             var body = new StackPanel();
             body.Children.Add(Paper.Text("允许她查看", 16, Paper.Ink, true));
-            var note = Paper.Text("勾选她可以查看的栏目。开启自主阅读后，她会轮流翻看这些内容。赞同每次最多抽看两条。", 12, Paper.Soft);
+            var note = Paper.Text("这些开关用于栏目查询和后台自主阅读。聊天的整站浏览单独授权，开启后可以直接打开这些网页。赞同栏目每次最多抽看两条。", 12, Paper.Soft);
             note.Margin = new Thickness(0, 3, 0, 6); body.Children.Add(note);
             var choices = new WrapPanel();
             foreach (var source in ZhihuAccountService.ProfileSources)

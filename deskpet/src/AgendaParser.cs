@@ -45,7 +45,9 @@ namespace ZhihuPet
 
         internal static Task<AgendaParseResult> ParseAsync(CompanionService service, string text, DateTimeOffset reference, CancellationToken token)
         {
-            var profile = service == null ? null : service.GetModelTaskProfile();
+            var prefs = service != null ? DesktopPreferences.Read(service.DataDirectory) : null;
+            var profile = prefs != null && prefs.ModelAgenda
+                ? service.GetModelTaskProfile() : null;
             return ExtractAsync(text, reference, token, profile == null ? null :
                 (Func<string, string, CancellationToken, Task<string>>)((system, input, ct) =>
                     service.RunModelTaskAsync(profile, system, input, 1024, ct)));

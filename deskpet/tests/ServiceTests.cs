@@ -938,6 +938,11 @@ internal static class ServiceTests
             api.Body = "{\"choices\":[{\"message\":{\"content\":\"听上去不错。\"}}]}";
             Send(api, last, "正好是给家人做陶杯。");
             string priorId = last.GetMemoryNodes(owner).Single(n => n.Topic == "陶艺体验").Id;
+            var learningPrefs = DesktopPreferences.Load(dir);
+            learningPrefs.ModelLearning = false; learningPrefs.Save(dir);
+            Check(last.LearnPendingMemoriesAsync(ct).Result == 0 && last.MemoryLearningStatus.Contains("暂停") &&
+                !last.History[last.History.Count - 2].LearningReviewed, "Pausing model extraction retains pending material for later");
+            learningPrefs.ModelLearning = true; learningPrefs.Save(dir);
             api.Body = WrapModel(new { notes = new[] { new {kind="shared", prior=1, topic="陶艺体验",summary="计划周末参加陶艺体验，想亲手给家人做一个陶杯。",
                 evidence=new[] {new {turn=1,quote="参加第一次陶艺体验课"},new {turn=2,quote="给家人做陶杯"} } } } });
             server = api.AcceptOne();

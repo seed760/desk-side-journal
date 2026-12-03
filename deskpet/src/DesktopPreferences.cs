@@ -19,7 +19,15 @@ namespace ZhihuPet
         public string LastJournalPage { get; set; }
         public bool MuteInterfaceSounds { get; set; }
         public bool MuteChatExpressions { get; set; }
-        public bool QuickChatLookup { get; set; }
+        // v0.25.0 wrote this single flag. JavaScriptSerializer can read a write-only property
+        // during migration and omits it on the next save.
+        public bool QuickChatLookup { set { ModelSearch = ModelProfile = !value; } }
+        public bool ModelSearch { get; set; }
+        public bool ModelProfile { get; set; }
+        public bool ModelImages { get; set; }
+        public bool ModelAgenda { get; set; }
+        public bool ModelKnowledge { get; set; }
+        public bool ModelLearning { get; set; }
         private int interfaceVolume = 100;
         public int InterfaceVolume
         {
@@ -31,7 +39,11 @@ namespace ZhihuPet
         public long? SpeechRemainingTicks { get; set; }
         public long? KnowledgeRemainingTicks { get; set; }
         public bool Topmost { get; set; }
-        public DesktopPreferences() { Size = 1; Topmost = true; ReadingPace = 1; }
+        public DesktopPreferences()
+        {
+            Size = 1; Topmost = true; ReadingPace = 1;
+            ModelSearch = ModelProfile = ModelImages = ModelAgenda = ModelKnowledge = ModelLearning = true;
+        }
 
         public static DesktopPreferences Load(string dir)
         {

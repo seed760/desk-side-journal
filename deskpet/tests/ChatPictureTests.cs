@@ -66,9 +66,30 @@ namespace ZhihuPet
             image.Render(scene); Save(image,path);
         }
 
-        private static Border Avatar(Window window)
+        private static void CheckPortraits(Window window,bool custom)
         {
-            return Find<Border>(window).First(b => AutomationProperties.GetName(b) == "我的头像");
+            var frames = Find<Border>(window).Where(b => AutomationProperties.GetName(b) == "我的头像").ToArray();
+            Check(frames.Length>=2,"Check both the header avatar and the user's message avatar");
+            foreach (var frame in frames) {
+                frame.BringIntoView(); Layout(window);
+                var capture=new RenderTargetBitmap(32,32,96,96,PixelFormats.Pbgra32);
+                var crop=new DrawingVisual();
+                using(var dc=crop.RenderOpen()) dc.DrawRectangle(new VisualBrush(frame){Stretch=Stretch.Fill},null,new Rect(0,0,32,32));
+                capture.Render(crop);
+                var pixels = new byte[32*32*4];
+                capture.CopyPixels(pixels,32*4,0);
+                // The fixture sky is navy; the default boat has distinct cream sun and white sail pixels.
+                int navy=0, sun=0, white=0;
+                for(int y=4;y<28;y++) for(int x=4;x<28;x++) {
+                    int i=(y*32+x)*4;
+                    if (pixels[i+3]<240) continue;
+                    int b=pixels[i],g=pixels[i+1],r=pixels[i+2];
+                    if (r<90 && g<120 && b>r) navy++;
+                    if (r>235 && g>198 && g<240 && b<204) sun++;
+                    if (r>244 && g>244 && b>244) white++;
+                }
+                Check(custom ? navy>60 : sun>9 && white>4, "Visible artwork in avatar: custom="+custom+" navy="+navy+" sun="+sun+" white="+white+" parent="+frame.Parent.GetType().Name+" size="+frame.RenderSize);
+            }
         }
 
         [STAThread]
@@ -98,8 +119,7 @@ namespace ZhihuPet
                 panel = new DeskPanel(service) { ShowActivated = false, ShowInTaskbar = false, Width=806, Height=596 };
                 panel.Show(); Layout(panel);
                 var photo = Find<Button>(panel).Single(b => AutomationProperties.GetName(b) == "查看聊天图片");
-                var avatar = Avatar(panel);
-                Check(((ImageBrush)avatar.Background).ImageSource is DrawingImage, "Default user portrait");
+                CheckPortraits(panel,false);
                 var thumb = (Image)photo.Content;
                 Check(thumb.ActualWidth > 130 && thumb.ActualHeight > 60 &&
                     Find<TextBox>(panel).Any(b => b.Text == "我画的星图，星星是不是有点歪？") &&
@@ -121,13 +141,14 @@ namespace ZhihuPet
                     capture.Render(ui); Save(capture,screenshot);
                 }
                 panel.SetUserPortrait(filename); Layout(panel);
-                Check(((ImageBrush)Avatar(panel).Background).ImageSource is BitmapSource, "Selected avatar applied to existing conversation");
+                CheckPortraits(panel,true);
                 panel.ShutdownPanel(); panel = new DeskPanel(new CompanionService("知乎娘",dir));
                 panel.ShowActivated = false; panel.ShowInTaskbar = false; panel.Show(); Layout(panel);
-                Check(((ImageBrush)Avatar(panel).Background).ImageSource is BitmapSource &&
-                    Find<Button>(panel).Any(b => AutomationProperties.GetName(b) == "查看聊天图片"), "Picture and avatar both survive restart");
+                CheckPortraits(panel,true);
+                Check(Find<Button>(panel).Any(b => AutomationProperties.GetName(b) == "查看聊天图片"), "Picture survives restart");
                 panel.SetUserPortrait(null); Layout(panel);
-                Check(((ImageBrush)Avatar(panel).Background).ImageSource is DrawingImage,"Restoring default avatar");
+                panel.Navigate("agenda"); panel.Navigate("chat"); Layout(panel);
+                CheckPortraits(panel,false);
                 File.Delete(Path.Combine(media,id+".pic")); panel.Navigate("agenda"); panel.Navigate("chat"); Layout(panel);
                 Check(Find<TextBox>(panel).Any(b => b.Text.StartsWith("我画的星图")) &&
                     Find<Button>(panel).Any(b => Equals(b.Content,"补上原图")), "Missing media keeps its caption and can be replaced");
