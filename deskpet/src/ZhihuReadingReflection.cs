@@ -25,6 +25,7 @@ namespace ZhihuPet
         {
             get
             {
+                if(OnlyTitle && String.IsNullOrWhiteSpace(Reflection)) return "只读到了标题";
                 if (ReflectionVersion == 0) return "早期手帐 · 只保存了原帖摘要";
                 if (Reflection != null)
                     return LetterShown ? "已寄到聊天" : WantsToShare && CompanionService.BriefLetter(LetterText) ?
@@ -70,7 +71,7 @@ namespace ZhihuPet
                 .Where(n => n.Matches > 0).OrderByDescending(n => n.Matches).ThenByDescending(n => n.Node.Strength)
                 .Take(CompanionService.MaxRecall - (preference == null ? 0 : 1)).Select(n => new { kind = n.Node.Kind.ToString(), text = Clip(n.Node.Text, 120) }).ToArray();
             return new JavaScriptSerializer().Serialize(new { title = entry.Title, author = entry.Author,
-                source_excerpt = Clip(entry.Summary, 1200), reason = entry.Reason, memories = notes,
+                source_excerpt = entry.OnlyTitle ? null : Clip(entry.Summary,1200),coverage=entry.OnlyTitle ? "只取得标题，还没有正文" : "摘录",reason = entry.Reason, memories = notes,
                 interaction_preference = preference == null ? null : preference.Text,
                 letter_voice = companion.VoiceRuleForLetter(visit.Persona.Persona.Id),
                 character_feeling = companion.FeelingForReading(visit.Persona.Persona.Id, entry.Title,clock()) });

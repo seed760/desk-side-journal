@@ -14,10 +14,9 @@ namespace ZhihuPet
         internal static ReadingAccess From(ReadingEntry entry)
         {
             if (entry == null) return null;
-            if (entry.ProfileSource == null && entry.ActivitySource == null)
-                return new ReadingAccess { Sources = new string[0], PublicReading = true };
-            return new ReadingAccess { Sources = new[] { entry.ProfileSource, entry.ActivitySource }.Where(s => s != null).Distinct().ToArray(),
-                WebOwner = entry.ProfileWebOwner };
+            var sources=new[]{entry.ProfileSource,entry.ActivitySource}.Concat(entry.ArchivePermissions??new string[0])
+                .Where(s=>s!=null).Distinct().ToArray();
+            return new ReadingAccess {Sources=sources,PublicReading=sources.Length==0,WebOwner=entry.ProfileWebOwner};
         }
         internal static bool Allowed(ReadingAccess access, ZhihuAccountService account, bool legacyReading = false)
         {
@@ -34,7 +33,7 @@ namespace ZhihuPet
         {
             if (origin == null || origin.PublicReading) return true;
             return origin.Sources != null && origin.Sources.Length != 0 &&
-                origin.Sources.All(s => s == target.ProfileSource || s == target.ActivitySource) &&
+                origin.Sources.All(From(target).Sources.Contains) &&
                 (origin.WebOwner == null || origin.WebOwner == target.ProfileWebOwner);
         }
     }

@@ -226,6 +226,12 @@ namespace ZhihuPet
         internal static bool Record(StoredPersona owner, CharacterFeeling f, DateTime now)
         { return AddEvent(owner,FromFeeling(f),now); }
 
+        internal static bool RecordOwn(StoredPersona owner,string id,OwnSpeechFeeling feeling,DateTime now)
+        {
+            return feeling!=null && AddEvent(owner,new AffectEvent {Id=id,First=feeling.first,
+                Strength=feeling.strength,AtUtc=now.ToUniversalTime()},now);
+        }
+
         // The wallet applies the mood change and debits the purchase in the same transaction.
         internal static bool ApplyGift(StoredPersona owner, Guid receipt, GiftAffect effect, DateTime givenUtc, DateTime now)
         {

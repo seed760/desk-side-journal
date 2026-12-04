@@ -319,6 +319,7 @@ namespace ZhihuPet
                 owner.BondChanges.RemoveAll(c => retired.Contains(c.TurnId) || c.Quote == node.Text ||
                     (node.Evidence != null && node.Evidence.Any(q => q != null && q.Contains(c.Quote))));
             }
+            RetireWaitingEvidence(owner,node.Id);
         }
 
         private static MemoryNode SaveUserNote(StoredPersona owner, MemoryKind kind, string text, bool pinned)

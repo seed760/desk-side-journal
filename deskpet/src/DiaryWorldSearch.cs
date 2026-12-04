@@ -127,7 +127,8 @@ namespace ZhihuPet
         internal bool ConfirmDiaryExposure(string personaId,string answerId,int[] lengths)
         {
             if (String.IsNullOrWhiteSpace(answerId) || lengths!=null && lengths.Any(n=>n < -1)) return false;
-            return Access(s=>{
+            bool newFeeling=false;
+            bool changed=Access(s=>{
                 if (!s.Characters.Any(p=>p.Id==personaId)) return false;
                 var owner=s.Character(personaId);
                 var answer=owner.Turns.LastOrDefault();
@@ -140,8 +141,17 @@ namespace ZhihuPet
                     if (answer.DiaryShown.SequenceEqual(next)) return false;
                 }
                 answer.DiaryShown=next;
+                if (answer.OwnFeeling!=null && answer.SentAtUtc>owner.FeelingClearedUtc.GetValueOrDefault() &&
+                    answer.OwnFeeling.Applies(ReplyExposure.Visible(answer,next)) && !owner.PauseEmotionalContinuity &&
+                    OwnSpeechAccess(owner,answer)!=null) {
+                    RememberOwnSpeech(owner,answer.DiaryMessageId,answer.OwnFeeling,answer.Content,DateTime.UtcNow);
+                    answer.OwnFeeling=null;
+                    newFeeling=true;
+                }
                 return true;
             },true,ok=>ok);
+            if (newFeeling) NotifyRelationship(personaId);
+            return changed;
         }
     }
 }

@@ -8,6 +8,7 @@ namespace ZhihuPet
     internal sealed class ChatLetter
     {
         public string DiaryMessageId { get; set; }
+        public string[] WaitEvidenceIds { get; set; }
         public bool DiaryConsidered { get; set; }
         public bool DiaryForgotten { get; set; }
         public string Binding { get; set; }
@@ -31,11 +32,12 @@ namespace ZhihuPet
         internal RecentLetterConversation Recent;
         internal string NodeId, Text, InteractionPreference, TopicId, Feeling, WitnessId, Evidence, VoiceTexture, RecentNotes;
         internal bool OwnThought;
+        internal WaitingAssessment WaitingDecision;
         internal long ConversationRevision, AttemptUtcTicks;
 
         internal string Receipt
         {
-            get { return OwnThought ? "thought:"+AttemptUtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture) : Recent != null ? Recent.Receipt : Occasion != null ? Occasion.Key : TopicId != null ? "topic:" + TopicId : NodeId != null ? "quiet:" + NodeId : "moment:" + WitnessId; }
+            get { return WaitingDecision!=null ? "wait:"+WaitingDecision.Id : OwnThought ? "thought:"+AttemptUtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture) : Recent != null ? Recent.Receipt : Occasion != null ? Occasion.Key : TopicId != null ? "topic:" + TopicId : NodeId != null ? "quiet:" + NodeId : "moment:" + WitnessId; }
         }
     }
 
@@ -110,6 +112,8 @@ namespace ZhihuPet
         private static bool ValidLetter(ChatLetter letter)
         {
             if (letter == null || letter.AfterRound < 0 || String.IsNullOrEmpty(letter.Receipt)) return false;
+            if (Regex.IsMatch(letter.Receipt,@"\Await:[0-9a-f]{32}\z"))
+                return letter.Url==null && letter.Title==null && (letter.Body==null || BriefLetter(letter.Body));
             if (letter.Binding == null) {
                 bool local = DesktopOccasion.Receipt.IsMatch(letter.Receipt) && !letter.Receipt.StartsWith("occasion:profile:");
                 return (local || RecentLetterConversation.ValidReceipt(letter.Receipt) || Regex.IsMatch(letter.Receipt,@"\A(?:(?:quiet|topic|moment):[0-9a-f]{32}|aside:[0-9a-f]{64}|thought:[0-9]{1,19})\z")) &&
@@ -231,6 +235,7 @@ namespace ZhihuPet
                 var visible=owner.Memories.Where(n=>VisibleMemory(n,null,now)).ToList();
                 var preference=visible.Where(n=>IsInteractionPreference(n) && !PrivateDetails.IsMatch(n.Text)).OrderByDescending(n=>n.UpdatedUtc).FirstOrDefault();
                 var letters=owner.Letters ?? new List<ChatLetter>();
+                // Clearing the journal preserves delivery IDs even when the body is gone.
                 var sent=new HashSet<string>(letters.Where(l=>l.Binding==null).Select(l=>l.Receipt));
                 var topic=owner.OpenTopic;
                 bool follow=!newTopic && TopicReady(owner,now);
@@ -260,7 +265,7 @@ namespace ZhihuPet
                 if (pool.Count==0) { why=LetterOutcome.NoMaterial; return null; }
                 var mood=CharacterAffect.At(owner,now);
                 var persona=new ReadingPersonaSnapshot{Persona=owner.Snapshot(),Revision=s.PersonaRevision};
-                var shape=String.Join("、",letters.Where(l=>l.Binding==null && l.Body!=null && l.SentAtUtc>=now.ToUniversalTime().AddDays(-2) && l.SentAtUtc<=now.ToUniversalTime())
+                var shape=String.Join("、",letters.Where(l=>l.Binding==null && l.ReadAccess==null && !l.DiaryForgotten && l.Body!=null && l.SentAtUtc>=now.ToUniversalTime().AddDays(-2) && l.SentAtUtc<=now.ToUniversalTime())
                     .Reverse().Take(2).Select(l=>ConversationVoice.EndsWithQuestion(l.Body) ? "问了问题" : l.HasSegments ? "分开说了几句" : "留了一句话"));
                 s.QuietLetterAttemptUtcTicks=now.ToUniversalTime().Ticks;
                 foreach (var seed in pool) {
@@ -304,6 +309,7 @@ namespace ZhihuPet
 
         private bool CurrentSeed(CompanionState s, QuietLetterSeed seed)
         {
+            if (seed!=null && seed.WaitingDecision!=null) return WaitingCurrent(s,seed.WaitingDecision);
             return seed != null && (seed.OwnThought || seed.Recent != null || seed.Occasion != null || seed.TopicId != null || seed.NodeId != null || seed.WitnessId != null) &&
                 SameReadingPersona(s, seed.Persona) && CurrentModel(s, seed.Model) &&
                 (seed.Recent == null ? s.QuietLetterAttemptUtcTicks == seed.AttemptUtcTicks :
@@ -322,7 +328,7 @@ namespace ZhihuPet
 
         internal LetterDelivery DeliverLetter(ReadingPersonaSnapshot snapshot, string binding, ZhihuPost post,
             string text, string deliveryId, DateTime now, QuietLetterSeed seed = null, ReadingAccess access = null, bool autonomousPost = false,
-            QuietLetterSeed selectionStamp = null)
+            QuietLetterSeed selectionStamp = null, OwnSpeechFeeling selfFeeling = null)
         {
             if (seed == null && (post == null || String.IsNullOrEmpty(binding) || !ZhihuOfficialClient.IsPostUrl(post.Url) ||
                 deliveryId != ZhihuOfficialClient.PostKey(post.Url) || String.IsNullOrWhiteSpace(post.Title))) return LetterDelivery.Unavailable;
@@ -333,6 +339,9 @@ namespace ZhihuPet
                 binding=seed.Recent.Binding; access=new ReadingAccess {PublicReading=true,Sources=new string[0]};
             }
             var delivered = Access(s => {
+                if (seed!=null && seed.WaitingDecision!=null) {
+                    binding=seed.WaitingDecision.Binding; access=seed.WaitingDecision.Access;
+                }
                 if (!SameReadingPersona(s, snapshot) || !ReadingAccess.Allowed(access,Zhihu) ||
                     selectionStamp!=null && !CurrentSeed(s,selectionStamp) || (seed != null ? !CurrentSeed(s, seed) : Zhihu.ReadingScope != binding))
                     return LetterDelivery.Unavailable;
@@ -347,7 +356,7 @@ namespace ZhihuPet
                 if ((autonomousPost || seed != null) && (sendGate.CurrentCount == 0 || LeaveConversationQuiet(owner, now)))
                     return LetterDelivery.Withheld;
                 if (seed != null && seed.Recent != null && !seed.Recent.IsFresh(now)) return LetterDelivery.Withheld;
-                if (seed != null && owner.Letters.Any(l => l.Binding == null && l.Body != null &&
+                if (seed != null && owner.Letters.Any(l => l.Binding == null && !l.DiaryForgotten && VisibleLetter(l,null) &&
                     (l.Body == text || l.SentAtUtc >= now.ToUniversalTime().AddDays(-2) && SimilarLetter(text, l.Body))))
                     return LetterDelivery.Withheld;
                 if (seed != null && seed.WitnessId != null && FeelingWitness(owner, now) == null) return LetterDelivery.Withheld;
@@ -365,13 +374,18 @@ namespace ZhihuPet
                     Url = post == null ? null : post.Url, Binding = binding, ReadAccess = access, Pinned = true, UpdatedUtc = now.ToUniversalTime() };
                 owner.Memories.Add(note);
                 s.LastLetterUtcTicks = now.ToUniversalTime().Ticks;
-                owner.Letters.Add(new ChatLetter { DiaryMessageId=NewDiaryId("l"), Binding = binding, ReadAccess = access, Receipt = deliveryId, Title = post == null ? null : post.Title,
+                if (seed!=null && seed.WaitingDecision!=null) ApplyWaiting(owner,seed.WaitingDecision,now);
+                var deliveredLetter=new ChatLetter { DiaryMessageId=NewDiaryId("l"), Binding = binding, ReadAccess = access, Receipt = deliveryId, Title = post == null ? null : post.Title,
+                    WaitEvidenceIds=seed!=null && seed.WaitingDecision!=null ? seed.WaitingDecision.Evidence.ToArray() : null,
                     Body = text.Trim(), Unread = true, HasSegments = text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
-                    AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) });
+                    AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) };
+                owner.Letters.Add(deliveredLetter);
+                RememberOwnSpeech(owner,deliveredLetter.DiaryMessageId,selfFeeling,text,now);
                 return LetterDelivery.Added;
             }, true, result => result == LetterDelivery.Added);
             if (delivered == LetterDelivery.Added)
             {
+                NotifyRelationship(snapshot.Persona.Id);
                 var callback = LetterDelivered;
                 if (callback != null) callback(snapshot.Persona.Id);
             }
@@ -380,11 +394,12 @@ namespace ZhihuPet
 
         private static void ClearChatLetters(StoredPersona owner)
         {
+            owner.Waiting=owner.ChatWait=null; owner.LastWaitReview=null;
             if (owner.Letters == null) return;
             // Keep only delivery receipts, so recovery after an interrupted write
             // cannot bring a cleared chat message back.
             foreach (var letter in owner.Letters)
-            { letter.Title = letter.Url = letter.Body = letter.MemoryId = null; letter.SentAtUtc = null; }
+            { letter.Title = letter.Url = letter.Body = letter.MemoryId = null; letter.SentAtUtc = null; letter.WaitEvidenceIds=null; }
         }
 
         private ChatLetter FollowupLetter(StoredPersona owner, string scope)

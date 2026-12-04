@@ -14,6 +14,8 @@ namespace ZhihuPet
         internal event Action KnowledgePreferenceChanged;
         private ReadingResult lastReading;
         private TextBlock letterCheckStatus;
+        private int archivePageNumber=1;
+        private string archiveOwner,archiveAccount,archiveQuery="";
         internal void NoteDesktopInput() { service.NoteDesktopInput(DateTime.UtcNow); }
         internal string LetterPersonaId { get { return service.ActivePersona.Id; } }
         internal void NoteLetterCheck(string persona, LetterOutcome outcome)
@@ -229,10 +231,16 @@ namespace ZhihuPet
             };
             paceRow.Children.Add(pace); controls.Children.Add(paceRow);
             form.Children.Add(Paper.Card(controls, new Thickness(12, 9, 12, 9), Paper.Muted));
-            System.Collections.Generic.List<ReadingEntry> history;
+            var owner=service.ActivePersona;
+            string account=ZhihuAccount.ReadingScope;
+            if (archiveOwner!=owner.Id || archiveAccount!=account) {
+                archivePageNumber=1; archiveQuery=""; archiveOwner=owner.Id; archiveAccount=account;
+            }
+            ReadingArchivePage history;
             try
             {
-                history = Reader.Recent();
+                history = Reader.ArchivePage(archiveQuery,page:archivePageNumber,size:8);
+                archivePageNumber=history.Page;
                 var budget = Paper.Text(String.Format("今天的阅读用量　知乎取帖 {0}/{1} 次 · 模型选帖 {2}/{3} 次 · 心得 {4}/{5} 次",
                     Reader.SearchesToday, Reader.SearchLimit, Reader.ChoiceCallsToday, Reader.ChoiceLimit, Reader.ModelCallsToday, Reader.ModelLimit), 12, Paper.Green);
                 budget.Margin = new Thickness(0, 7, 0, 0); controls.Children.Add(budget);
@@ -249,11 +257,21 @@ namespace ZhihuPet
             else status = "她会翻推荐，也会按兴趣找帖子。读完的心得会收在这里。";
             var state = Paper.Text(status, 12, Paper.Soft); state.Margin = new Thickness(0,8,0,8); form.Children.Add(state);
 
-            var recent = Paper.Text(service.ActivePersona.Name + "最近读过", 18, Paper.Ink, true);
+            var recent = Paper.Text(owner.Name + "的阅读档案", 18, Paper.Ink, true);
             recent.Margin = new Thickness(0, 5, 0, 4); form.Children.Add(recent);
-            if (history.Count == 0)
-                form.Children.Add(Paper.Text("她读完的第一篇帖子和心得会出现在这里。", 13, Paper.Soft));
-            foreach (var entry in history)
+            var query=new TextBox {Text=archiveQuery,FontFamily=Paper.Face,FontSize=14,MinWidth=90,
+                VerticalContentAlignment=VerticalAlignment.Center,MaxLength=160,ToolTip="按标题、作者、摘录或心得查找"};
+            AutomationProperties.SetName(query,"查找阅读档案");
+            Action find=delegate { archiveQuery=query.Text.Trim(); archivePageNumber=1; RefreshReadingDesk(); };
+            query.KeyDown+=delegate(object sender,System.Windows.Input.KeyEventArgs e) {
+                if (e.Key==System.Windows.Input.Key.Enter) { e.Handled=true; find(); }
+            };
+            var searchRow=new DockPanel();
+            var findButton=Paper.Button("查找",find); DockPanel.SetDock(findButton,Dock.Right);
+            searchRow.Children.Add(findButton); searchRow.Children.Add(query); form.Children.Add(searchRow);
+            if (history.Total==0)
+                form.Children.Add(Paper.Text(archiveQuery.Length==0 ? "她读完的第一篇帖子和心得会出现在这里。" : "还没找到相符的帖子。",13,Paper.Soft));
+            foreach (var entry in history.Entries)
             {
                 var item = new StackPanel();
                 item.Children.Add(ReadingLink(entry.Title, entry.Url));
@@ -266,7 +284,7 @@ namespace ZhihuPet
                 var why = Paper.Text(BeijingTime.FromUtc(entry.ReadUtc).ToString("MM/dd HH:mm") + "  ·  " + entry.Reason +
                     "  ·  " + entry.ReflectionStatusLabel, 12, Paper.Soft);
                 why.Margin = new Thickness(0,4,0,2); item.Children.Add(why);
-                if (!String.IsNullOrWhiteSpace(entry.Summary))
+                if (!entry.OnlyTitle)
                 {
                     var excerpt = new Expander { Header = String.IsNullOrWhiteSpace(entry.Author) ? "原帖摘要" : "原帖摘要 · " + entry.Author,
                         FontSize = 12, Foreground = Paper.Soft, IsExpanded = false };
@@ -274,6 +292,24 @@ namespace ZhihuPet
                 }
                 var row = Paper.Card(item, new Thickness(10,7,10,8), Paper.White);
                 row.Margin = new Thickness(0,3,0,3); form.Children.Add(row);
+            }
+            if (history.Total>0) {
+                int lastPage=(history.Total-1)/8+1;
+                var navigation=new WrapPanel {VerticalAlignment=VerticalAlignment.Center};
+                var previous=Paper.Button("上一页",delegate { archivePageNumber--; RefreshReadingDesk(); });
+                var next=Paper.Button("下一页",delegate { archivePageNumber++; RefreshReadingDesk(); });
+                previous.IsEnabled=archivePageNumber>1; next.IsEnabled=archivePageNumber<lastPage;
+                navigation.Children.Add(previous);
+                navigation.Children.Add(Paper.Text(archivePageNumber+" / "+lastPage+" 页 · "+history.Total+" 篇",12,Paper.Soft));
+                navigation.Children.Add(next);
+                var firstRead=Paper.Button("最早一页",delegate { archivePageNumber=lastPage; RefreshReadingDesk(); });
+                firstRead.IsEnabled=next.IsEnabled; navigation.Children.Add(firstRead); form.Children.Add(navigation);
+                var clear=Paper.Button("清理阅读档案",delegate {
+                    if (!Confirm("清理「"+owner.Name+"」在当前知乎账号下可查看的全部读帖记录和心得？")) return;
+                    try { Reader.ClearArchive(owner.Id,account); archiveQuery=""; archivePageNumber=1; RefreshReadingDesk(); }
+                    catch (Exception ex) { ReadingFeedback(ex.Message); }
+                });
+                clear.HorizontalAlignment=HorizontalAlignment.Right; form.Children.Add(clear);
             }
         }
         private Button ReadingLink(string title, string url)

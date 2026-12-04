@@ -173,7 +173,7 @@ namespace ZhihuPet
         {
             var owner = service.ActivePersona;
             if (diaryWindow != null && diaryWindow.PersonaId != owner.Id) diaryWindow.Close();
-            if (diaryWindow != null) { diaryWindow.Activate(); return; }
+            if (diaryWindow != null) { diaryWindow.ReopenFromJournal(); return; }
             var window = new DiaryWorldWindow(service,owner,id => LocateDiaryMessage(owner.Id,id),OpenZhihuBrowser) { Owner=this };
             diaryWindow=window;
             window.Closed += delegate { if (diaryWindow==window) diaryWindow=null; };

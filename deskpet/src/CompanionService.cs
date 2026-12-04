@@ -70,6 +70,7 @@ namespace ZhihuPet
         public string ProfileWebOwner { get; set; }
         public string LearningId { get; set; }
         public string MoodReview { get; set; }
+        public OwnSpeechFeeling OwnFeeling { get; set; }
         public string RelationshipKey { get; set; }
         public bool LearningReviewed { get; set; }
         public bool DiaryMarked { get; set; }
@@ -117,6 +118,9 @@ namespace ZhihuPet
         public List<ChatLetter> Letters { get; set; }
         public List<OccasionAttempt> OccasionAttempts { get; set; }
         public LetterCheck LastLetterCheck { get; set; }
+        public WaitingForReply Waiting { get; set; }
+        public WaitingForReply ChatWait { get; set; }
+        public WaitReview LastWaitReview { get; set; }
         public List<ChatEntry> Turns { get; set; }
         public ConversationContinuity Continuity { get; set; }
         public DateTime? DiaryWriteAfterUtc { get; set; }
@@ -617,6 +621,8 @@ namespace ZhihuPet
                         (batch,token) => RequestReply(endpoint,api.Model,key,batch,token,maxTokens:SummaryTokenLimit(api),thinkingMode:"off"),
                         cancellation).ConfigureAwait(false);
                     string conversationSystem = context[0]["content"];
+                    if (personalChat && !inChat && !persona.PauseEmotionalContinuity)
+                        context[0]["content"]+=OwnSpeechFeeling.TagGuide;
                     Func<bool,Task<string>> write=json=>tools!=null
                         ? tools.ReplyAsync(endpoint,api,key,context,json,requestedTool,cancellation)
                         : RequestReply(endpoint,api.Model,key,context,cancellation,image:image,jsonReply:json,thinkingMode:api.ThinkingMode,onPromptTokens:reportUsage);
@@ -641,6 +647,8 @@ namespace ZhihuPet
                             finally { auxiliary.Cancel(); }
                         }
                     }
+                    var selfWords=OwnSpeechFeeling.TakeTag(ref reply);
+                    if (selfWords==null && inChat && moodReceipt!=null) selfWords=moodReceipt.Own;
                     if ((tools==null || !tools.Used) && timeline.Contradicts(reply)) {
                         cancellation.ThrowIfCancellationRequested();
                         if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
@@ -654,6 +662,7 @@ namespace ZhihuPet
                         if (reply == null || timeline.Contradicts(reply))
                             reply = timeline.IfStillContradictory(letterStatus.Length == 0 ? "" : LastLetterSummary(persona.Id));
                         moodReceipt = null;
+                        selfWords = null;
                     }
                     answer = new ChatEntry { Role = "assistant", RelationshipKey=relationshipSource==null ? null : relationshipSource.Key,
                         ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
@@ -677,6 +686,8 @@ namespace ZhihuPet
                     }
                     if (offerBond && moodReceipt!=null && moodReceipt.Bond!=null && (inChat || moodReceipt.Bond.Change!=0))
                         bondReceipt=moodReceipt.Bond;
+                    if (personalChat && !persona.PauseEmotionalContinuity)
+                        answer.OwnFeeling=selfWords;
                     if (!offerFeeling) moodReceipt=null;
                 }
                 if (web != null && web.Images && answer.Sources != null) {

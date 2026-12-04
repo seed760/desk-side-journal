@@ -24,6 +24,7 @@ namespace ZhihuPet
         readonly CancellationTokenSource knowledgeLifetime = new CancellationTokenSource();
         TimeSpan nextIdleCard, nextRead, nextSpeech, nextKnowledge, lastSpeechTick;
         TimeSpan nextSpeechCheckpoint;
+        TimeSpan lastOnlineCheckpoint;
         static readonly TimeSpan SpeechCheckpointInterval = TimeSpan.FromSeconds(30);
         CancellationTokenSource awakeSession;
         HwndSource powerMessages;
@@ -139,6 +140,7 @@ namespace ZhihuPet
             {
                 awakeSession = new CancellationTokenSource();
                 lastSpeechTick = now;
+                lastOnlineCheckpoint = now;
                 // Preserve elapsed progress from older releases. A wait from the old
                 // knowledge range (up to 120 minutes) cannot exceed the new 45-minute maximum.
                 long? personal = prefs.SpeechRemainingTicks, fact = prefs.KnowledgeRemainingTicks ?? personal;
@@ -168,6 +170,8 @@ namespace ZhihuPet
 
         void SaveSpeechProgress(TimeSpan now)
         {
+            if (now>lastOnlineCheckpoint) prefs.SpeechOnlineTicks += (now-lastOnlineCheckpoint).Ticks;
+            lastOnlineCheckpoint=now;
             // MaxValue guards an in-flight opportunity. It is already due if the session is interrupted.
             prefs.SpeechRemainingTicks = nextSpeech == TimeSpan.MaxValue ? 0 : Math.Max(0L, (nextSpeech - now).Ticks);
             prefs.KnowledgeRemainingTicks = nextKnowledge == TimeSpan.MaxValue ? 0 : Math.Max(0L, (nextKnowledge - now).Ticks);
@@ -308,7 +312,7 @@ namespace ZhihuPet
             } catch (OperationCanceledException) { throw; }
             catch (Exception) { panel.NoteLetterCheck(persona,LetterOutcome.Unavailable); throw; }
             panel.NoteLetterCheck(persona,outcome);
-            return outcome == LetterOutcome.RecentConversation;
+            return outcome == LetterOutcome.RecentConversation || outcome == LetterOutcome.Changed;
         }
 
         internal bool PresentShare(ReadingShare share)

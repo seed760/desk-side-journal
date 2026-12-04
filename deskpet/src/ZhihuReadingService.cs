@@ -40,6 +40,7 @@ namespace ZhihuPet
         internal ReadingSource Source;
         internal ReadingPersonaSnapshot Persona;
         internal int Generation;
+        internal readonly HashSet<string> ConsultedPermissions=new HashSet<string>(StringComparer.Ordinal);
         internal string Scope { get { return Source.Scope + "." + Persona.Persona.Id; } }
     }
 
@@ -50,7 +51,9 @@ namespace ZhihuPet
         internal bool IsLetter;
         internal string Text;
         internal QuietLetterSeed Seed;
+        internal OwnSpeechFeeling SelfFeeling;
         internal QuietLetterSeed ChoiceStamp;
+        internal bool FromArchive;
         internal int InitiativeRevision;
     }
 
@@ -76,6 +79,7 @@ namespace ZhihuPet
         private readonly object gate = new object();
         private readonly CompanionService companion;
         private readonly Func<ModelTaskProfile, string, string, int, CancellationToken, Task<string>> runModel;
+        private readonly Func<ModelTaskProfile, string, string, int, CancellationToken, Task<string>> letterModel;
         private readonly string file;
         private readonly Func<DateTime> clock;
         private readonly Dictionary<string, Batch> batches = new Dictionary<string, Batch>(StringComparer.Ordinal);
@@ -94,6 +98,7 @@ namespace ZhihuPet
 
         private sealed class Ledger
         {
+            public ArchiveVisibility PendingArchiveClear { get; set; }
             public string Day { get; set; }
             public int Searches { get; set; }
             public int DiscoveryCalls { get; set; }
@@ -116,8 +121,11 @@ namespace ZhihuPet
             this.clock = clock;
             this.runModel = runModel ?? ((profile, system, user, budget, token) =>
                 companion.RunModelTaskAsync(profile, system, user, budget, token, true));
+            letterModel=runModel ?? ((profile,system,user,budget,token)=>
+                companion.RunModelTaskAsync(profile,system,user,budget,token,true,expandedContext:true));
             file = Path.Combine(companion.DataDirectory, "zhihu-reading.json");
             RecoverLegacyReadingSources();
+            companion.ReadingArchive=this;
             companion.ReadingForChat = ExperienceForChat;
             companion.Zhihu.Changed += AccountChanged;
         }
@@ -197,6 +205,7 @@ namespace ZhihuPet
             {
                 if (disposed) return;
                 disposed = true;
+                if(companion.ReadingArchive==this) companion.ReadingArchive=null;
                 if (companion.ReadingForChat == ExperienceForChat) companion.ReadingForChat = null;
                 enabled = false;
                 companion.Zhihu.Changed -= AccountChanged;
@@ -242,7 +251,7 @@ namespace ZhihuPet
         {
             lock (gate) return !disposed && share != null && (!share.IsLetter || initiativeEnabled && share.InitiativeRevision==initiativeRevision) &&
                 (share.ChoiceStamp==null || companion.IsQuietLetterCurrent(share.ChoiceStamp)) &&
-                (share.Seed == null ? Current(share.Visit) : companion.IsQuietLetterCurrent(share.Seed) &&
+                (share.FromArchive ? ArchiveOfferCurrent(share) : share.Seed == null ? Current(share.Visit) : companion.IsQuietLetterCurrent(share.Seed) &&
                     (share.Seed.Occasion == null || (share.Seed.Occasion.Kind != "profile" || enabled &&
                     share.Visit.Generation == generation) && companion.CurrentOccasion(share.Seed.Occasion,clock())));
         }
@@ -396,12 +405,13 @@ namespace ZhihuPet
             return visit.Scope + "|" + visit.Persona.Revision.ToString(CultureInfo.InvariantCulture) + "|" + t.Query;
         }
 
-        private static ZhihuPost Choose(List<ZhihuPost> posts, ReadingVisit visit, List<ReadingTopic> topics, Ledger ledger)
+        private ZhihuPost Choose(List<ZhihuPost> posts, ReadingVisit visit, List<ReadingTopic> topics, Ledger ledger)
         {
             string prefix = visit.Scope + "|";
             var excluded = new HashSet<string>(ledger.Seen.Where(key => key.StartsWith(prefix, StringComparison.Ordinal))
                 .Select(key => key.Substring(prefix.Length)), StringComparer.OrdinalIgnoreCase);
             excluded.UnionWith(visit.Source.Favorites.Select(p => ZhihuOfficialClient.PostKey(p.Url)));
+            excluded.UnionWith(AlreadyArchived(visit.Scope,posts));
             return posts.Where(p => !String.IsNullOrWhiteSpace(p.Summary) && !excluded.Contains(ZhihuOfficialClient.PostKey(p.Url)))
                 .OrderByDescending(p => ZhihuReadingTopics.Affinity(p, topics)).FirstOrDefault();
         }
@@ -412,9 +422,10 @@ namespace ZhihuPet
             bool favorite = ZhihuReadingTopics.Affinity(post, topics) >= 3 && !recent.AsEnumerable().Reverse().Take(2).Any(e => e.Remembered);
             var entry = new ReadingEntry { Scope = visit.Scope, ProfileSource = profileSource ?? topic.ProfileSource,
                 ActivitySource = post.ActivitySource ?? topic.ActivitySource, Title = post.Title, Url = post.Url, Author = post.Author,
-                Summary = Clip(post.Summary, 1200), Topic = topic.Query, Reason = topic.Reason, ReadUtc = clock(),
+                Summary = Clip(post.Summary, 1200), ParentQuestion=post.ParentQuestion, Topic = topic.Query, Reason = topic.Reason, ReadUtc = clock(),
                 ReflectionVersion = 1, MayRemember = !modelSelected && favorite, ModelSelected = modelSelected };
-            if (ZhihuAccountService.UsesWebProfile(new[] {entry.ProfileSource,entry.ActivitySource}))
+            if(visit.ConsultedPermissions.Count>0) entry.ArchivePermissions=visit.ConsultedPermissions.ToArray();
+            if (ZhihuAccountService.UsesWebProfile(ReadingAccess.From(entry).Sources))
                 entry.ProfileWebOwner = companion.Zhihu.ProfileWebOwner;
             if (!Current(visit)) throw new OperationCanceledException();
             if (recent.Count >= HistoryPerScope) ledger.Entries.Remove(recent.First());
@@ -527,9 +538,10 @@ namespace ZhihuPet
                 string context = new JavaScriptSerializer().Serialize(new { occasion=seed.Occasion.Cue, agenda=seed.Occasion.AgendaRow, tone=seed.VoiceTexture,
                     situation=companion.LetterSituation(seed.Persona.Persona.Id,clock()),
                     interaction_preference=seed.InteractionPreference, voice=companion.VoiceRuleForLetter(seed.Persona.Persona.Id) });
-                string choice = await runModel(seed.Model,instruction,context,LetterOutputTokens,token).ConfigureAwait(false);
+                string choice = await runModel(seed.Model,instruction+OwnSpeechFeeling.DraftGuide,context,LetterOutputTokens,token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                offer.Text = seed.Occasion.Render(choice);
+                var words=OwnSpeechFeeling.Draft(choice,out offer.SelfFeeling);
+                offer.Text = seed.Occasion.Render(words);
                 if (offer.Text == null && skipped != null) skipped(RejectedDraft(choice));
                 return offer.Text != null && IsCurrent(offer) ? offer : null;
             }
@@ -551,9 +563,9 @@ namespace ZhihuPet
                 character_feeling = seed.Feeling, tone = seed.VoiceTexture, recent_shapes = seed.RecentNotes,
                 situation=companion.LetterSituation(seed.Persona.Persona.Id,clock()) });
             string instructionForSeed=seed.OwnThought ? "你自己刚决定想找对方说点什么。按人设选自己眼下真有兴趣的一件小事，说一句具体的想法或轻轻问个问题。没有对方新近做了什么的证据，不编造共同经历、现实见闻或对方的状态；也不需要解释为什么来。没有自己的话就回「沉默」。正文最多10个短气泡，每行一泡。" : prompt;
-            string raw = await runModel(seed.Model, instructionForSeed + BeijingTime.ForConversation(clock()), input, LetterOutputTokens, token).ConfigureAwait(false);
+            string raw = await runModel(seed.Model, instructionForSeed + OwnSpeechFeeling.DraftGuide + BeijingTime.ForConversation(clock()), input, LetterOutputTokens, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            string body = CompanionService.LetterDraft(raw);
+            string body = CompanionService.LetterDraft(OwnSpeechFeeling.Draft(raw,out offer.SelfFeeling));
             if (body == null || body == seed.Text ||
                 seed.TopicId != null && CompanionService.TakesOverInvitation(body, seed.Text)) {
                 if (skipped != null) skipped(RejectedDraft(raw));
@@ -574,8 +586,9 @@ namespace ZhihuPet
             lock (gate)
             {
                 if (!IsCurrent(share)) return false;
+                if (share.FromArchive) return DeliverArchiveLetter(share);
                 if (share.Seed != null) return companion.DeliverLetter(share.Visit.Persona, null, null,
-                    share.Text, share.Seed.Receipt, clock(), share.Seed) == LetterDelivery.Added;
+                    share.Text, share.Seed.Receipt, clock(), share.Seed,selfFeeling:share.SelfFeeling) == LetterDelivery.Added;
                 var ledger = Load();
                 var entry = ledger.Entries.Find(e => e.Scope == share.Visit.Scope && e.Url == share.Entry.Url);
                 if (entry == null || !Permitted(entry) || entry.LetterShown || (!share.IsLetter && entry.FactShown)) return false;
@@ -587,8 +600,9 @@ namespace ZhihuPet
                     Save(ledger);
                     var delivery = companion.DeliverLetter(share.Visit.Persona, share.Visit.Source.Scope, entry.Post(),
                         share.Text, ZhihuOfficialClient.PostKey(entry.Url), clock(), access: ReadingAccess.From(entry),
-                        autonomousPost: true, selectionStamp: share.ChoiceStamp);
+                        autonomousPost: true, selectionStamp: share.ChoiceStamp,selfFeeling:share.SelfFeeling);
                     entry.LetterShown = delivery == LetterDelivery.Added || delivery == LetterDelivery.Existing;
+                    if(delivery==LetterDelivery.Added) entry.SharedUtc=clock();
                     entry.LetterMemoryPending = null;
                     Save(ledger);
                     return delivery == LetterDelivery.Added;
@@ -656,10 +670,11 @@ namespace ZhihuPet
                     ledger.Searches < 0 || ledger.Searches > 24 || ledger.DiscoveryCalls < 0 || ledger.DiscoveryCalls > 24 ||
                     ledger.ModelCalls < 0 || ledger.ModelCalls > 24 || ledger.ChoiceCalls < 0 || ledger.ChoiceCalls > 72 ||
                     (ledger.Seen != null && (ledger.Seen.Count > MaxSeen || ledger.Seen.Any(String.IsNullOrWhiteSpace))) ||
-                    ledger.Entries.Any(e => e == null || !ZhihuOfficialClient.IsPostUrl(e.Url) || String.IsNullOrWhiteSpace(e.Summary) ||
+                    ledger.Entries.Any(e => e == null || !ZhihuOfficialClient.IsPostUrl(e.Url) ||
                         String.IsNullOrWhiteSpace(e.Title) || String.IsNullOrWhiteSpace(e.Reason) || String.IsNullOrWhiteSpace(e.Topic) ||
                         String.IsNullOrWhiteSpace(e.Scope)))
                     throw new InvalidDataException("本地阅读记录格式异常。");
+                foreach(var entry in ledger.Entries.Where(e=>String.IsNullOrWhiteSpace(e.Summary))) entry.Summary=entry.Title;
                 if (companion.Zhihu.UnresolvedReadingOrigins) {
                     companion.RecoverReadingAccess(ledger.Entries);
                     companion.Zhihu.UnresolvedReadingOrigins = false;
@@ -667,6 +682,9 @@ namespace ZhihuPet
             }
             if (ledger.Seen == null)
                 ledger.Seen = ledger.Entries.Select(e => e.Scope + "|" + ZhihuOfficialClient.PostKey(e.Url)).ToList();
+            CompleteArchiveClear(ledger);
+            IndexHot(ledger.Entries);
+            RestoreQueuedDeliveries(ledger);
             string today = BeijingTime.FromUtc(clock()).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             if (String.CompareOrdinal(ledger.Day, today) < 0)
             {
@@ -679,6 +697,7 @@ namespace ZhihuPet
         private void Save(Ledger ledger)
         {
             CompanionService.Persist(file, Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(ledger)));
+            IndexHot(ledger.Entries);
         }
 
         private static string Clip(string text, int limit)

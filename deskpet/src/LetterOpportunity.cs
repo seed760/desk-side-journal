@@ -110,14 +110,19 @@ namespace ZhihuPet
             return Access(s=>{
                 var p=s.Character(s.PersonaId);
                 if (p.Id!=persona) throw new OperationCanceledException("人设已切换。");
+                return DescribeLetterSituation(p,now);
+            });
+        }
+
+        private object DescribeLetterSituation(StoredPersona p,DateTime now)
+        {
                 var mood=CharacterAffect.At(p,now);
                 var relationship=new RelationshipJournal(p,new List<SharedMoment>());
                 var last=p.Turns.LastOrDefault(t=>t.Role=="user" && !t.ForwardedQuote && t.SentAtUtc.HasValue && t.SentAtUtc.Value<=now);
                 return new {relationship=relationship.Stage,rapport=relationship.Score/10m,
                     mood=mood.Enabled ? new {愉快=mood.Joy,精力=mood.Energy,好奇=mood.Curiosity,无聊=mood.Boredom,牵挂=mood.Concern} : null,
-                    unanswered_letters=UnansweredLetters(p),
+                    letters_since_latest_exchange=UnansweredLetters(p),
                     minutes_since_user=last==null ? (long?)null : (long)(now-last.SentAtUtc.Value).TotalMinutes};
-            });
         }
 
         private static bool TopicReady(StoredPersona owner, DateTime now)

@@ -34,6 +34,7 @@ namespace ZhihuPet
 
     internal sealed class ZhihuPost
     {
+        public string ParentQuestion { get; set; }
         public string ActivitySource { get; set; }
         public string Title { get; set; }
         public string Summary { get; set; }
@@ -171,7 +172,7 @@ namespace ZhihuPet
             var answers = Posts(await ReadAsync(path, secret, token).ConfigureAwait(false), false);
             answers.RemoveAll(answer => !PostKey(answer.Url).StartsWith("answer/", StringComparison.Ordinal) ||
                 String.IsNullOrWhiteSpace(answer.Summary));
-            foreach (var answer in answers) answer.Title = question.Title;
+            foreach (var answer in answers) { answer.Title=question.Title; answer.ParentQuestion=PostKey(question.Url); }
             return answers;
         }
 

@@ -604,6 +604,37 @@ internal static class ChatToolConversationTests
         await restart.SendTurnAsync("还能翻到以前的原话吗？",None,DateTime.UtcNow,null);
     }
 
+    private static async Task ReadOldPost(string dir,ChatApi api)
+    {
+        var account=new ZhihuAccountService(dir,new ZhihuOfficialClient((u,k,t)=>Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+        var pet=new CompanionService("喜欢翻手帐。",dir,account);
+        pet.StopMemoryLearning(); pet.SaveProfile(null,"本机","http://127.0.0.1:8450","archive","",true);
+        new DesktopPreferences{SearchGrade=UsageGrade.Off,ImageGrade=UsageGrade.Off,AllowPublicBrowsing=false,ModelProfile=false,ModelBond=false}.Save(dir);
+        await account.ConnectAsync("fictional-reading",None);
+        var entry=new ReadingEntry {Scope=account.ReadingScope+"."+pet.ActivePersona.Id,Title="看见纸背的纤维",Topic="手工",Reason="翻收藏",
+            ProfileSource="favorites",Summary="原纸顺着横纹会更好折。",Reflection="那一条横纹，很像布料的经纬。",Url="https://www.zhihu.com/question/49/answer/62",
+            ReadUtc=DateTime.UtcNow.AddDays(-20)};
+        File.WriteAllText(Path.Combine(dir,"zhihu-reading.json"),Json.Serialize(new {Entries=new[]{entry}}));
+        using(var reader=new ZhihuReadingService(pet)) {
+            api.Expected.Enqueue(p=>{
+                Check(Json.Serialize(p["tools"]).Contains("list_read_posts") && Json.Serialize(p["tools"]).Contains("open_read_post"),"Stored posts offered during ordinary chat while live reading is off");
+                return Calls(Call("index","list_read_posts",new {query="横纹"}));
+            });
+            api.Expected.Enqueue(p=>{
+                var row=Result(p); Check(row.Contains("question/49") && row.Contains("answer/62") && !row.Contains("布料的经纬"),"Directory gives actual matches and stable ids");
+                return Calls(Call("detail","open_read_post",new {id="answer/62"}));
+            });
+            api.Expected.Enqueue(p=>{
+                Check(Result(p).Contains(entry.Summary) && Result(p).Contains(entry.Reflection),"Actual old excerpt and thought arrived separately");
+                return Speech("我那天记的是纸的横纹像布料的经纬。");
+            });
+            var reply=await pet.SendTurnAsync("翻翻你以前写下的纸纹感想。",None,DateTime.UtcNow,null);
+            Check(reply.Sources.Any(s=>s.Url==entry.Url) && reply.ProfilePermissions.Contains("favorites"),"Old post links and source permissions are retained on the answer");
+            account.SetProfileAccess("favorites",false);
+            Check(pet.Transcript.All(t=>t.Content!=reply.Content),"Revocation also hides the archived-source reply");
+        }
+        account.StopFavoritesSync();
+    }
     private static async Task FitToolResults(string dir,ChatApi api)
     {
         var pet=new CompanionService("工具窗口",dir);
@@ -811,6 +842,7 @@ internal static class ChatToolConversationTests
             field.SetValue(null,http); Run(dir,api,index,web).GetAwaiter().GetResult();
             Browse(Path.Combine(dir,"public-browser"),api).GetAwaiter().GetResult();
             SearchOriginals(Path.Combine(dir,"originals"),api).GetAwaiter().GetResult();
+            ReadOldPost(Path.Combine(dir,"read-archive"),api).GetAwaiter().GetResult();
             FitToolResults(Path.Combine(dir,"tool-window"),api).GetAwaiter().GetResult();
             DiaryFromChat(Path.Combine(dir,"diary"),api).GetAwaiter().GetResult();
             DiaryRecoversMissingFeeling(Path.Combine(dir,"diary-feeling"),api).GetAwaiter().GetResult();

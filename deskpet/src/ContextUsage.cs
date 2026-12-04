@@ -36,7 +36,7 @@ namespace ZhihuPet
 
         private int ToolAllowance(DesktopPreferences usage)
         {
-            var definitions=ChatToolConversation.DefinitionsFor(usage,Zhihu.WebsiteBrowsingEnabled);
+            var definitions=ChatToolConversation.DefinitionsFor(usage,Zhihu.WebsiteBrowsingEnabled,HasReadingArchive);
             return ContextWindowBudget.Estimate(Serializer().Serialize(definitions));
         }
 

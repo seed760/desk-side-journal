@@ -214,6 +214,7 @@ namespace ZhihuPet
                 foreach (var n in NotebookNotes(owner).Where(n=>legacyOrigins.Contains(n.Id))) {
                     n.DiarySuperseded=true; n.SupersededByDiaryPage=title==null ? null : page.Id;
                 }
+                RetireWaitingEvidence(owner,page.Id);
                 if (title==null) {
                     owner.Diary.Pages.Remove(page);
                     owner.Diary.Links.RemoveAll(l=>l.FromId==pageId || l.ToId==pageId);

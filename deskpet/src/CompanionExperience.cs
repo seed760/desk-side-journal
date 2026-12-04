@@ -58,6 +58,7 @@ namespace ZhihuPet
                 p.PauseEmotionalContinuity = !enabled;
                 if (!enabled) {
                     p.Feeling = null; p.AffectEvents = null; p.AffectTrimmedThroughUtc = null;
+                    p.Waiting=p.ChatWait=null; p.LastWaitReview=null;
                     p.OpenTopic = null; p.FeelingClearedUtc = DateTime.UtcNow;
                 }
                 s.ConversationRevision++;
@@ -95,6 +96,7 @@ namespace ZhihuPet
                 // A reserved extraction can finish after this click. Mark its evidence reviewed for
                 // short-term feelings only, keeping normal conversation memory learning independent.
                 p.FeelingClearedUtc = DateTime.UtcNow;
+                p.Waiting=p.ChatWait=null; p.LastWaitReview=null;
                 p.Feeling = null; p.AffectEvents = null; p.AffectTrimmedThroughUtc = null; p.OpenTopic = null;
                 s.ConversationRevision++;
                 return true;
@@ -111,11 +113,10 @@ namespace ZhihuPet
             var entry = read == null || scope == null ? null : read(owner.Id,scope,input,discussion);
             if (entry != null) {
                 scoped = true;
-                if (entry.ProfileSource != null) permissions.Add(entry.ProfileSource);
-                if (entry.ActivitySource != null) permissions.Add(entry.ActivitySource);
+                permissions.UnionWith(ReadingAccess.From(entry).Sources);
                 return "\n【知乎娘自己的阅读手帐】" + Serializer().Serialize(new {
                     帖子 = Clip(entry.Title,160), 阅读北京时间 = BeijingTime.FromUtc(entry.ReadUtc).ToString("yyyy-MM-dd HH:mm"),
-                    确实读过的摘录 = Clip(entry.Summary,460),
+                    阅读范围=entry.OnlyTitle ? "仅标题" : "摘录", 确实读过的摘录 = entry.OnlyTitle ? null : Clip(entry.Summary,460),
                     当时的个人看法 = String.IsNullOrWhiteSpace(entry.Reflection) ? null : Clip(entry.Reflection,180) }) +
                     "\n这项阅读已经结束。按记录时间、摘要和自己的心得回答，不补全全文，也不要说主人看过或同意。";
             }
@@ -187,10 +188,11 @@ namespace ZhihuPet
 
         private static string ReactionInstructions(bool json,bool mood,bool bond)
         {
-            if (mood && bond) return json ? StructuredFeeling : InTurnFeeling;
-            if (mood) return json ? FeelingJsonGuide + "\n完整 JSON 的格式是 {\"reply\":\"你想说的话\",\"feeling\":null}。" : FeelingTagGuide;
+            string own=json ? OwnSpeechFeeling.Guide : OwnSpeechFeeling.TagGuide;
+            if (mood && bond) return (json ? StructuredFeeling : InTurnFeeling)+own;
+            if (mood) return (json ? FeelingJsonGuide + "\n完整 JSON 的格式是 {\"reply\":\"你想说的话\",\"feeling\":null}。" : FeelingTagGuide)+own;
             return "\n【相处判断】" + RapportRule + (json ? BondFields + "返回单个 JSON 对象 {\"reply\":\"你想说的话\",\"rapport\":null}。" :
-                "先照常回答，对方只会看到正文。" + BondTag);
+                "先照常回答，对方只会看到正文。" + BondTag)+own;
         }
 
         internal static bool SupportsStructuredFeeling(Uri endpoint, string model)
@@ -206,13 +208,17 @@ namespace ZhihuPet
             internal static readonly FeelingReceipt Settled = new FeelingReceipt(null, true);
             internal readonly CharacterFeeling Feeling;
             internal readonly BondChange Bond;
+            internal OwnSpeechFeeling Own;
             private readonly bool explicitlySettled;
 
             internal FeelingReceipt(CharacterFeeling feeling, bool settled = false, BondChange bond = null)
             { Feeling = feeling; explicitlySettled = settled; Bond = bond; }
 
             internal FeelingReceipt WithBond(BondChange bond)
-            { return bond == Bond ? this : new FeelingReceipt(Feeling,explicitlySettled,bond); }
+            { return bond == Bond ? this : new FeelingReceipt(Feeling,explicitlySettled,bond) {Own=Own}; }
+
+            internal FeelingReceipt WithOwn(OwnSpeechFeeling own)
+            { return own==null ? this : new FeelingReceipt(Feeling,explicitlySettled,Bond) { Own=own }; }
 
             internal string StatusAfterCommit(StoredPersona owner)
             {
@@ -279,7 +285,8 @@ namespace ZhihuPet
             // A model may repeat the legacy tag inside its speech. Never expose it or count both.
             var legacy = TakeReplyFeeling(ref reply,question);
             var result = envelope.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : legacy;
-            return result.WithBond(envelope.TryGetValue("rapport",out field) ? ReadBond(question,field) : legacy.Bond);
+            return result.WithBond(envelope.TryGetValue("rapport",out field) ? ReadBond(question,field) : legacy.Bond)
+                .WithOwn(envelope.TryGetValue("self",out field) ? OwnSpeechFeeling.Read(field,reply) : legacy.Own);
         }
 
         private static FeelingReceipt ReadFeelingNote(ChatEntry question, object field)
@@ -339,7 +346,8 @@ namespace ZhihuPet
         private static FeelingReceipt TakeReplyFeeling(ref string reply, ChatEntry question)
         {
             var bond = TakeBondLine(ref reply,question);
-            return TakeFeelingLine(ref reply,question).WithBond(bond);
+            var own=OwnSpeechFeeling.TakeTag(ref reply);
+            return TakeFeelingLine(ref reply,question).WithBond(bond).WithOwn(own);
         }
 
         private static FeelingReceipt TakeFeelingLine(ref string reply, ChatEntry question)
@@ -554,10 +562,13 @@ namespace ZhihuPet
         {
             if (ReadingQuestion.Offline(input) || (discussion == null && !ReadingQuestion.Latest(input))) return null;
             lock (gate) {
-                if (disposed || scope == null || scope != companion.Zhihu.ReadingScope) return null;
+                if (disposed || scope == null || scope != companion.Zhihu.ReadingScope || persona!=companion.ActivePersona.Id) return null;
                 var key = discussion == null ? null : ZhihuOfficialClient.PostKey(discussion.Url);
                 Ledger ledger;
-                try { ledger = Load(); companion.ReadingFileFailed = false; }
+                try {
+                    ledger = Load(); companion.ReadingFileFailed = false;
+                    if(key!=null) return ArchiveEntry(key);
+                }
                 catch (Exception ex) {
                     if (!UnreadableJournal(ex)) throw;
                     companion.ReadingFileFailed = true;
@@ -565,8 +576,7 @@ namespace ZhihuPet
                     return null;
                 }
                 var entries = ledger.Entries.Where(e => e.Scope == scope + "." + persona && Permitted(e) && e.ReadUtc != default(DateTime) &&
-                    !String.IsNullOrWhiteSpace(e.Summary) && (key == null ? ReadingQuestion.Within(input,e.ReadUtc,clock()) :
-                        ZhihuOfficialClient.PostKey(e.Url) == key)).OrderByDescending(e => e.ReadUtc);
+                    !String.IsNullOrWhiteSpace(e.Summary) && ReadingQuestion.Within(input,e.ReadUtc,clock())).OrderByDescending(e => e.ReadUtc);
                 return entries.FirstOrDefault();
             }
         }

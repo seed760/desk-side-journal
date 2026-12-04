@@ -34,6 +34,7 @@ namespace ZhihuPet
                 "对方问『我当时的原话呢』或想听你自己那句时，要找到对应说话人的原文，再把实际那句话逐字给他。若一句没读完整，接着翻；确实没找到，就说明只找到哪一部分。"+
                 "日记写着待续，只能确认你还没收到后来的消息。计划后来是否成行、情况有无改变，以有日期的后续消息为准。"+
                 "只在你自己愿意记下这次相处、或新线索让你想重看某页时用 mark_diary。翻过或没再提都不会改变强度。"+
+                (service.HasReadingArchive ? "你的知乎阅读手帐独立于日记，list_read_posts 查全部仍可见的已读目录及总数，open_read_post 读当时的摘录与心得。" : "")+
                 ProfileGuide()+
                 (usage.AllowPublicBrowsing ? "你的浏览器是 browse_public_web。提到以前分享的网站而你手边没有网址，可先用 history 找回来。可以点标签、在搜索框输入自己的查词、提交、滚动和后退，根据页面决定下一步。登录知乎身份用已授权的知乎工具。" : "本轮公开网页浏览已关闭。")+
                 (usage.ImageGrade==UsageGrade.Autonomous ? "你可以真的发送图片附件。可用 search_images 查图库，或选公开网页返回的图片编号，先 fetch_image 取图查看，再用 send_image 发选中的编号。只有 send_image 成功才随回复显示。" : "本轮没有自主取图、发图工具。查看本人知乎头像按知乎权限。"); } }
@@ -78,10 +79,10 @@ namespace ZhihuPet
 
             private object[] Definitions()
             {
-                return DefinitionsFor(usage,service.Zhihu.WebsiteBrowsingEnabled);
+                return DefinitionsFor(usage,service.Zhihu.WebsiteBrowsingEnabled,service.HasReadingArchive);
             }
 
-            internal static object[] DefinitionsFor(DesktopPreferences usage,bool website)
+            internal static object[] DefinitionsFor(DesktopPreferences usage,bool website,bool hasReadingArchive=false)
             {
                 var all=new List<object>();
                 if (usage.SearchGrade==UsageGrade.Autonomous) all.AddRange(SearchToolDefinitions());
@@ -92,6 +93,7 @@ namespace ZhihuPet
                 }
                 if (usage.ImageGrade==UsageGrade.Autonomous) all.AddRange(ImageDefinitions());
                 all.AddRange(ArchiveToolDefinitions());
+                if (hasReadingArchive) all.AddRange(ReadingArchiveDefinitions());
                 all.AddRange(DiaryToolDefinitions());
                 return all.ToArray();
             }
@@ -161,7 +163,7 @@ namespace ZhihuPet
                     var payload=new Dictionary<string,object> { {"model",api.Model},{"messages",context.Cast<object>().Concat(transcript).ToArray()},{"stream",false} };
                     if (json) payload["response_format"]=new {type="json_object"};
                     int extra=imageSearchStarted ? 3 : 0;
-                    if (!finalOnly && (usedPublicHistoryOrBrowser || round<MaxRounds+extra && receipts.Count<MaxCalls+extra))
+                    if (!finalOnly && (usedPublicHistoryOrBrowser || readingArchiveUsed || round<MaxRounds+extra && receipts.Count<MaxCalls+extra))
                         payload["tools"]=Definitions();
                     DeepSeekThinking.Apply(payload,endpoint,api.Model,api.ThinkingMode,null);
                     if (Used) FitToolContinuation(api,context,payload);
@@ -275,9 +277,11 @@ namespace ZhihuPet
                 ChatEntry result;
                 bool cacheable=name!="browse_public_web" && name!="fetch_image" && name!="send_image";
                 if (cacheable && results.TryGetValue(fingerprint,out result)) return result;
-                if (!usedPublicHistoryOrBrowser && receipts.Count>=MaxCalls+(imageSearchStarted ? 3 : 0))
+                if (!usedPublicHistoryOrBrowser && !readingArchiveUsed && receipts.Count>=MaxCalls+(imageSearchStarted ? 3 : 0))
                     return new ChatEntry {Content="本轮已用完工具步骤，请根据已有回执作答。"};
                 switch (name) {
+                    case "list_read_posts": case "open_read_post":
+                        result=ReadPostTool(name,args,token); break;
                     case "search_diary": case "open_diary": case "mark_diary":
                         result=RunDiaryTool(name,args,token); break;
                     case "search_chat_history": case "read_chat_context":

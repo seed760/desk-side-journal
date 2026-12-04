@@ -77,6 +77,7 @@ namespace ZhihuPet
         public bool AllowZhihuReading { get; set; }
         public int ReadingPace { get; set; }
         public long? SpeechRemainingTicks { get; set; }
+        public long SpeechOnlineTicks { get; set; }
         public long? KnowledgeRemainingTicks { get; set; }
         public bool Topmost { get; set; }
         public DesktopPreferences()

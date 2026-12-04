@@ -9,6 +9,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -33,6 +35,59 @@ namespace ZhihuPet
         }
         private static bool Has(Window w,string words)
         { return Find<TextBlock>(w).Any(x=>x.IsVisible && x.Text.Contains(words)); }
+        private static void Escape(Window w)
+        {
+            w.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(w),Environment.TickCount,Key.Escape)
+                { RoutedEvent=Keyboard.PreviewKeyDownEvent }); Pump(w);
+        }
+        private static void CheckFullWindow(Window w,Window owner)
+        {
+            var monitor=System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(owner).Handle).Bounds;
+            var origin=w.PointToScreen(new Point(0,0)); var far=w.PointToScreen(new Point(w.ActualWidth,w.ActualHeight));
+            Check(Math.Abs(origin.X-monitor.Left)<2 && Math.Abs(origin.Y-monitor.Top)<2 &&
+                Math.Abs(far.X-monitor.Right)<2 && Math.Abs(far.Y-monitor.Bottom)<2 && w.ResizeMode==ResizeMode.NoResize,
+                "The sky covers the owner's full monitor, including its taskbar area. Bounds "+origin+"–"+far+", monitor "+monitor);
+        }
+        private static void CheckFilterPanel(DiaryWorldWindow w,CompanionService service,string owner)
+        {
+            var world=service.GetDiaryLibrary(owner); var sky=Find<DiarySky>(w).Single();
+            Click(w,"筛选星图"); Click(w,"记忆度 · 高于 70%"); Click(w,"笔记类别 · 约定");
+            var choices=world.Pages.Where(p=>p.Strength>70 && p.Kind=="promise").ToList();
+            Check(choices.Count>0 && Has(w,choices.Count+" / 37 篇"),"Memory strength and category intersect.");
+            Click(w,"完成"); Click(w,"查找日记");
+            var rows=Find<Button>(w).Where(b=>b.IsVisible && AutomationProperties.GetName(b).StartsWith("翻开日记 · ")).ToList();
+            Check(rows.Count==choices.Count && choices.All(p=>rows.Any(b=>AutomationProperties.GetName(b)=="翻开日记 · "+p.Title)),
+                "The directory lists the same intersection even after the filter controls close.");
+            var displayed=world.Pages.Where(p=>{
+                try { sky.ProjectedPosition(p.Id); return true; } catch(System.Collections.Generic.KeyNotFoundException) { return false; }
+            }).ToList();
+            Check(displayed.Select(p=>p.Id).OrderBy(id=>id).SequenceEqual(choices.Select(p=>p.Id).OrderBy(id=>id)),
+                "Only matching diary pages have points in the filtered sky.");
+            var query=Find<TextBox>(w).Single(t=>AutomationProperties.GetName(t)=="查找日记"); query.Text="留学"; Pump(w);
+            Check(Has(w,"等你的第一场雪") && !Has(w,"一枚月亮邮票"),"Search still works inside the filtered world.");
+            Click(w,"筛选星图");
+            var day=Find<DatePicker>(w).Single(); Click(w,"时间 · 北京时间 · 指定日期"); day.IsDropDownOpen=false;
+            day.SelectedDate=new DateTime(2026,11,26); Pump(w); Check(Has(w,"0 / 37 篇"),"A different Beijing date excludes even the matching search.");
+            day.SelectedDate=new DateTime(2026,11,27); Pump(w); Check(!Has(w,"0 / 37 篇"),"A matching Beijing date restores the searched page.");
+            Click(w,"清除筛选"); Click(w,"完成"); Check(query.Text=="留学","Clearing filters preserves the typed search.");
+            Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"笔记类别 · 旧手记");
+            Check(Has(w,"1 / 37 篇"),"Legacy notes have a separate category.");
+            Click(w,"清除筛选"); Check(Has(w,"37 / 37 篇"),"Clearing restores the entire visible library.");
+            Save(w,"diary-star-filters"); Click(w,"完成");
+            // A revision belongs to the local Beijing day even when its UTC calendar date differs.
+            var selectors=Find<DiaryWorldFilters>(w).Single(); day.SelectedDate=new DateTime(2026,11,28);
+            var revised=new DiaryPage { UpdatedAtUtc="2026-11-20T08:00:00Z",Revisions=new List<DiaryRevision> {
+                new DiaryRevision {AtUtc="2026-11-27T16:00:00Z"} } };
+            Check(selectors.Includes(revised,new DateTime(2026,11,30)),"Remembering a revision matches its Beijing date.");
+            day.SelectedDate=null;
+            Click(w,"筛选星图"); Click(w,"时间 · 北京时间 · 近 7 天");
+            Check(selectors.Includes(revised,new DateTime(2026,12,4)) && !selectors.Includes(revised,new DateTime(2026,12,5)),
+                "The seven-day choice includes today and its six preceding Beijing dates.");
+            Click(w,"清除筛选"); Click(w,"记忆度 · 50–70%");
+            Check(new[]{49,50,70,71}.Select(s=>selectors.Includes(new DiaryPage {Strength=s},BeijingTime.Today)).SequenceEqual(new[]{false,true,true,false}),
+                "Both strength boundaries use the same tiers as the star map.");
+            Click(w,"清除筛选"); Click(w,"完成");
+        }
         private static void OpenPage(Window w,string title)
         {
             Click(w,"查找日记");
@@ -110,12 +165,18 @@ namespace ZhihuPet
                 panel.Show(); panel.Navigate("chat"); Pump(panel);
                 Check(Find<Button>(panel).Any(x=>AutomationProperties.GetName(x)=="更换我的头像"),"The user's portrait still edits the user.");
                 Click(panel,"打开她的世界"); var sky=panel.OwnedWindows.OfType<DiaryWorldWindow>().Single(); Pump(sky);
+                CheckFullWindow(sky,panel);
                 Check(sky.Title=="她的世界" && !Find<TextBox>(sky).Any(x=>x.IsVisible) && !Has(sky,"第一篇日记"),"The sky opens without a drawer.");
                 Check(Object.ReferenceEquals(Find<TextBlock>(sky).Single(x=>x.Text=="她的世界").FontFamily,Paper.TitleFace),"Rounded bundled display face.");
                 Click(sky,"查找日记"); Check(Has(sky,"第一篇日记"),"The search drawer explains an empty sky.");
+                Escape(sky); Check(sky.IsVisible && sky.ResizeMode==ResizeMode.CanResize && Has(sky,"第一篇日记"),"Esc restores a window while leaving its open drawer in place.");
+                Escape(sky); Check(sky.IsVisible && Has(sky,"第一篇日记"),"A second Esc leaves the world open.");
+                Click(sky,"进入全屏"); CheckFullWindow(sky,panel);
                 Click(sky,"收起日记");
-                Click(sky,"人设恒星"); Check(Has(sky,"我愿意等下一场雪。"),"The sun opens the actual persona."); sky.Close();
+                Click(sky,"人设恒星"); Check(Has(sky,"我愿意等下一场雪。"),"The sun opens the actual persona."); Click(sky,"关闭她的世界");
+                Check(!panel.OwnedWindows.OfType<DiaryWorldWindow>().Any(),"The top-right close button closes the fullscreen world.");
                 Seed(dir,owner); Click(panel,"打开她的世界"); sky=panel.OwnedWindows.OfType<DiaryWorldWindow>().Single(); Pump(sky);
+                CheckFullWindow(sky,panel); Escape(sky); CheckFilterPanel(sky,service,owner);
                 var field=Find<DiarySky>(sky).Single();
                 Check(!field.ShowLabels && field.ActualWidth>sky.ActualWidth*.97 && !Has(sky,"日记簿"),"Default sky fills the window with names and book closed.");
                 Save(sky,"diary-universe");
@@ -154,21 +215,29 @@ namespace ZhihuPet
                 var date=Find<DatePicker>(sky).Single(); date.SelectedDate=new DateTime(2026,11,26); Pump(sky);
                 Check(Has(sky,"没有找到这条线索"),"Calendar filters on Beijing date."); date.SelectedDate=null; Pump(sky);
                 sky.Width=420; Pump(sky); Click(sky,"收起日记");
-                Check(field.ActualWidth>sky.ActualWidth*.97,"Narrow sky keeps the full viewport."); OpenPage(sky,"等你的第一场雪");
+                Check(field.ActualWidth>sky.ActualWidth*.97,"Narrow sky keeps the full viewport.");
+                Click(sky,"筛选星图"); Click(sky,"进入全屏"); Escape(sky);
+                Check(Math.Abs(sky.ActualWidth-420)<2 && Has(sky,"筛选星图") &&
+                    Find<ScrollViewer>(sky).Where(v=>v.IsVisible).All(v=>v.ScrollableWidth==0),
+                    "Returning to the user's narrow window retains its width and fits the filter panel.");
+                Click(sky,"完成"); OpenPage(sky,"等你的第一场雪");
                 Check(Has(sky,"当时的聊天") && Find<ScrollViewer>(sky).Where(v=>v.IsVisible).All(v=>v.ScrollableWidth==0),"Narrow book is fully readable.");
                 Click(sky,"回到原话 · 那我等你的消息。"); Pump(panel);
-                Check(!panel.OwnedWindows.OfType<DiaryWorldWindow>().Any() && Find<DockPanel>(panel).Any(x=>Equals(x.Tag,"fixture-0-a") && x.IsVisible),
-                    "Returning to an old reply goes through real 80-bubble paging.");
-                Click(panel,"打开她的世界"); sky=panel.OwnedWindows.OfType<DiaryWorldWindow>().Single(); Pump(sky);
+                Check(!sky.IsVisible && Find<DockPanel>(panel).Any(x=>Equals(x.Tag,"fixture-0-a") && x.IsVisible),
+                    "Returning to an old reply shows the correct chat bubble and puts the open world aside.");
+                Click(panel,"打开她的世界"); Check(sky==panel.OwnedWindows.OfType<DiaryWorldWindow>().Single() && sky.IsVisible,
+                    "The avatar restores the same world after visiting a quote."); Pump(sky); CheckFullWindow(sky,panel);
                 OpenPage(sky,"一枚月亮邮票"); Click(sky,"忘记这一页"); Click(sky,"保留"); Check(Has(sky,"最近探访"),"Cancelling preserves a dark star.");
                 Click(sky,"更正这一页"); var editor=Find<TextBox>(sky).Single(t=>AutomationProperties.GetName(t)=="日记正文");
                 Check(editor.MaxLength==1600 && Find<TextBox>(sky).Single(t=>AutomationProperties.GetName(t)=="日记标题").MaxLength==120,"Edit limits match persistence.");
-                editor.Text="我记得邮票上印的是弯月。"; Click(sky,"保存更正");
+                editor.Text="我记得邮票上印的是弯月。"; Click(sky,"筛选星图"); Click(sky,"笔记类别 · 兴趣"); Click(sky,"清除筛选"); Click(sky,"完成");
+                Check(editor.IsVisible && editor.Text=="我记得邮票上印的是弯月。","Temporarily filtering preserves a handwritten draft.");
+                Click(sky,"保存更正");
                 Check(Has(sky,"手记更正") && !Find<Button>(sky).Any(b=>AutomationProperties.GetName(b).StartsWith("回到原话 · ")),
                     "A handwritten correction is not presented as a chat message.");
                 Click(sky,"忘记这一页"); Click(sky,"确认忘记"); Click(sky,"查找日记"); Check(Has(sky,"36 篇笔记"),"Forgotten star vanishes in the open world.");
                 sky.Close(); CheckPresentation(panel,dir,owner);
-                Console.WriteLine("Diary universe UI passed: immersed sky, search, labels, retained legacy notes, evidence, paging, narrow layout and forgetting.");
+                Console.WriteLine("Diary universe UI passed: monitor fullscreen, Esc/close, combined date-strength-category filtering, search, labels, retained notes, evidence, paging, narrow layout and forgetting.");
                 return 0;
             } catch(Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { if(panel!=null) panel.ShutdownPanel(); app.Shutdown(); if(Directory.Exists(dir)) Directory.Delete(dir,true); }

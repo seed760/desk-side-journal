@@ -16,6 +16,7 @@ namespace ZhihuPet
                 var owner = s.Character(personaId);
                 var mood = CharacterAffect.At(owner, now);
                 if (!mood.Enabled) return mood;
+                DescribeWaiting(owner,mood,now);
                 string scope = Zhihu.ReadingScope;
                 for (int i = owner.Turns.Count - 1; i >= 1; i -= 2) {
                     var answer = owner.Turns[i];
@@ -86,6 +87,7 @@ namespace ZhihuPet
             clock.Tick += delegate { Refresh(); };
             Loaded += delegate {
                 service.MemoriesLearned += OnMemoriesLearned;
+                service.RelationshipChanged += OnMemoriesLearned;
                 journal = Window.GetWindow(this) as DeskPanel;
                 if (journal != null) journal.ReplyReceived += OnReply;
                 Refresh();
@@ -93,6 +95,7 @@ namespace ZhihuPet
             Unloaded += delegate {
                 clock.Stop();
                 service.MemoriesLearned -= OnMemoriesLearned;
+                service.RelationshipChanged -= OnMemoriesLearned;
                 if (journal != null) journal.ReplyReceived -= OnReply;
                 journal = null;
             };

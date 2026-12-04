@@ -58,7 +58,18 @@ internal static class ZhihuReadingChoiceTests
                 !result.Entry.WantsToShare && reader.ChoiceCallsToday==1 && reader.ModelCallsToday==1 && reader.SearchesToday==0,
                 "Model picks the second, low-keyword-affinity post and may remember without sharing");
             calls.Enqueue(input=>{
-                Check(!input.Contains("铜版藏书票"),"Seen post is removed from the menu"); return "{\"pick\":\"skip\"}";
+                var fields=Json.Deserialize<Dictionary<string,object>>(input);
+                Check(!Json.Serialize(fields["choices"]).Contains("铜版藏书票") && Json.Serialize(fields["reading_archive"]).Contains("铜版藏书票"),
+                    "Read post stays in the reading archive and leaves the new-post menu");
+                return "{\"archive\":{\"query\":\"铜版\"}}";
+            });
+            calls.Enqueue(input=>{
+                Check(input.Contains("p/152"),"On-demand old directory includes stable article id");
+                return "{\"archive\":{\"id\":\"p/152\"}}";
+            });
+            calls.Enqueue(input=>{
+                Check(input.Contains("那把刻刀转弯的细节") && input.Contains("第二篇真实的刻刀笔记"),"Model can read its original thought and then decline new reading");
+                return "{\"pick\":\"skip\"}";
             });
             Check((await reader.ReadAsync(token)).Entry==null && reader.Recent().Count==1 && reader.ModelCallsToday==1,"Skip never reads a post");
             calls.Enqueue(input=>"{\"pick\":\"profile:votes\"}");
@@ -69,7 +80,7 @@ internal static class ZhihuReadingChoiceTests
             calls.Enqueue(input=>"{\"reflection\":\"原来风筝尾巴还跟气流有关。\",\"remember\":false,\"share\":false}");
             var answer=await reader.ReadAsync(token);
             Check(answer.Entry!=null && answer.Entry.Url.EndsWith("/702") && !answer.Entry.Remembered &&
-                reader.SearchesToday==2 && reader.ChoiceCallsToday==6,"Source, question and answer all selected by model; separate budgets charge actual attempts");
+                reader.SearchesToday==2 && reader.ChoiceCallsToday==8,"Source, question, archive requests and answer all selected by model; separate budgets charge actual attempts");
             account.SetProfileAccess("votes",true);
             calls.Enqueue(input=>{
                 Check(input.Contains("profile:votes"),"Granted section offered");

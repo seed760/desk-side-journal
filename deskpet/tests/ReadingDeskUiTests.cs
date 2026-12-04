@@ -361,6 +361,30 @@ namespace ZhihuPet
             using (var file = File.Create(output)) png.Save(file);
         }
 
+        private static void ArchivePages(string folder)
+        {
+            var account=new ZhihuAccountService(folder,new ZhihuOfficialClient(OfficialFixture.Get));
+            account.ConnectAsync("paper-fixture",CancellationToken.None).GetAwaiter().GetResult();
+            var service=new CompanionService("爱看纸张",folder,account);
+            var rows=Enumerable.Range(1,18).Select(i=>new ReadingEntry {Scope=account.ReadingScope+"."+service.ActivePersona.Id,
+                Url="https://www.zhihu.com/question/30/answer/"+(100+i),Title="第"+i+"篇读帖",Summary="纸样",Topic="纸",
+                Reason="好奇",ReadUtc=new DateTime(2026,11,i,0,0,0,DateTimeKind.Utc),Reflection="折痕"+i}).ToArray();
+            File.WriteAllText(Path.Combine(folder,"zhihu-reading.json"),new JavaScriptSerializer().Serialize(new {Entries=rows}));
+            var panel=new DeskPanel(service) {Opacity=0,ShowActivated=false,ShowInTaskbar=false};
+            try {
+                panel.Show(); panel.OpenSettingsPart("reading"); Pump(panel);
+                Func<string,bool> shown=t=>Find<TextBlock>(panel).Any(w=>w.IsVisible && w.Text==t);
+                Check(shown("1 / 3 页 · 18 篇") && shown("折痕18") && !shown("折痕1"),"Only one archive page is rendered.");
+                Click(panel,"最早一页");
+                Check(shown("3 / 3 页 · 18 篇") && shown("折痕1") && !shown("折痕18"),"Earliest page opens in the real notebook.");
+                Click(panel,"上一页");
+                Check(shown("2 / 3 页 · 18 篇"),"The previous page remains accessible.");
+                var search=Find<TextBox>(panel).Single(b=>AutomationProperties.GetName(b)=="查找阅读档案");
+                search.Text="第11篇"; Click(panel,"查找");
+                Check(shown("1 / 1 页 · 1 篇") && shown("折痕11"),"Searching across all pages while autonomous reading is off.");
+            } finally { panel.ShutdownPanel(); account.StopFavoritesSync(); }
+        }
+
         [STAThread]
         internal static int Main()
         {
@@ -369,6 +393,7 @@ namespace ZhihuPet
             PetWindow pet = null; DeskPanel panel = null;
             try
             {
+                ArchivePages(Path.Combine(temp,"archive-pages"));
                 FrozenSchedule(Path.Combine(temp,"freeze"));
                 QuietLetterAtDesk(Path.Combine(temp,"quiet-desk"));
                 AgendaLetterAtDesk(Path.Combine(temp,"desk-letter"));
