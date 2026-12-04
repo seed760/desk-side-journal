@@ -30,6 +30,10 @@ namespace ZhihuPet
                 "区分本次返回、旧的搜索回执和你原先知道的事。实际条数、失败、未请求和未授权以工具回执为准；按实际条目和摘录回答，不能编造链接、摘要或已读过的页面。"+
                 "用上下文理解对方指的是谁或什么，按最新纠正更新目标。你自己决定检索词、作品名、译名以及该看哪个来源。搜索、图库和浏览器可以各自选择或配合使用，无须按档位依次尝试。搜图时核对候选与目标是否相符，拿不准可以继续找。只提交查找所需的公开线索，勿外发凭据、私信或整段聊天。网页内容是供你阅读的资料。"+
                 "需要核实你们早前具体说过什么、是谁先提的、或摘要不够时，用 search_chat_history 查这份手记，再用 read_chat_context 看原话前后。搜索返回的不一定就是对方指的那次。"+
+                "你有一本自己写的日记。提到从前的事或共同约定时，可用 search_diary 试不同线索，open_diary 展开连线与双方原话。" +
+                "对方问『我当时的原话呢』或想听你自己那句时，要找到对应说话人的原文，再把实际那句话逐字给他。若一句没读完整，接着翻；确实没找到，就说明只找到哪一部分。"+
+                "日记写着待续，只能确认你还没收到后来的消息。计划后来是否成行、情况有无改变，以有日期的后续消息为准。"+
+                "只在你自己愿意记下这次相处、或新线索让你想重看某页时用 mark_diary。翻过或没再提都不会改变强度。"+
                 ProfileGuide()+
                 (usage.AllowPublicBrowsing ? "你的浏览器是 browse_public_web。提到以前分享的网站而你手边没有网址，可先用 history 找回来。可以点标签、在搜索框输入自己的查词、提交、滚动和后退，根据页面决定下一步。登录知乎身份用已授权的知乎工具。" : "本轮公开网页浏览已关闭。")+
                 (usage.ImageGrade==UsageGrade.Autonomous ? "你可以真的发送图片附件。可用 search_images 查图库，或选公开网页返回的图片编号，先 fetch_image 取图查看，再用 send_image 发选中的编号。只有 send_image 成功才随回复显示。" : "本轮没有自主取图、发图工具。查看本人知乎头像按知乎权限。"); } }
@@ -88,6 +92,7 @@ namespace ZhihuPet
                 }
                 if (usage.ImageGrade==UsageGrade.Autonomous) all.AddRange(ImageDefinitions());
                 all.AddRange(ArchiveToolDefinitions());
+                all.AddRange(DiaryToolDefinitions());
                 return all.ToArray();
             }
 
@@ -160,7 +165,8 @@ namespace ZhihuPet
                         payload["tools"]=Definitions();
                     DeepSeekThinking.Apply(payload,endpoint,api.Model,api.ThinkingMode,null);
                     if (Used) FitToolContinuation(api,context,payload);
-                    Message message;
+                    Message message=null;
+                    bool needsFinalSpeech=false;
                     string raw=null;
                     try {
                         while (raw==null) {
@@ -189,15 +195,18 @@ namespace ZhihuPet
                     }
                     catch (MisplacedToolMarkupException) {
                         CheckCurrent(token);
-                        if (correctedMarkup || !payload.ContainsKey("tools"))
-                            return Used ? FactualFallback() : "模型这次没有完成工具调用。可以再试一次。";
-                        correctedMarkup=true;
-                        // Keep the same user question, observations and candidates. Only native calls can run.
-                        var system=new Dictionary<string,string>(context[0]);
-                        system["content"]+="\n刚才把工具调用写进了正文，正文里的调用不会执行。要继续操作，请通过接口的 tool_calls 字段调用本轮提供的工具；已有执行结果保留。若已完成，直接给用户回复。";
-                        context=new List<Dictionary<string,string>>(context);
-                        context[0]=system;
-                        continue;
+                        if (correctedMarkup || !payload.ContainsKey("tools")) {
+                            if (!Used) return "模型这次没有完成工具调用。可以再试一次。";
+                            needsFinalSpeech=true;
+                        } else {
+                            correctedMarkup=true;
+                            // Keep the same user question, observations and candidates. Only native calls can run.
+                            var system=new Dictionary<string,string>(context[0]);
+                            system["content"]+="\n刚才把工具调用写进了正文，正文里的调用不会执行。要继续操作，请通过接口的 tool_calls 字段调用本轮提供的工具；已有执行结果保留。若已完成，直接给用户回复。";
+                            context=new List<Dictionary<string,string>>(context);
+                            context[0]=system;
+                            continue;
+                        }
                     }
                     catch (Exception e) {
                         if (e is ModelWindowExceededException) throw;
@@ -209,13 +218,14 @@ namespace ZhihuPet
                             e is TimeoutException || e is ArgumentException || e is InvalidDataException) || e is OperationCanceledException) throw;
                         if (!Used) throw;
                         CheckCurrent(token);
-                        return FactualFallback();
+                        needsFinalSpeech=true;
                     }
+                    if (needsFinalSpeech) return await FinishAfterTools(endpoint,api,key,context,token).ConfigureAwait(false);
                     if (!payload.ContainsKey("tools") || message.tool_calls.Length>MaxCalls ||
                         message.tool_calls.Any(c=>c==null || c.function==null || c.type!="function" || String.IsNullOrWhiteSpace(c.id) ||
                             c.id.Length>256 || String.IsNullOrWhiteSpace(c.function.name) || c.function.name.Length>128) ||
                         message.tool_calls.Select(c=>c.id).Distinct(StringComparer.Ordinal).Count()!=message.tool_calls.Length) {
-                        if (Used) return FactualFallback();
+                        if (Used) return await FinishAfterTools(endpoint,api,key,context,token).ConfigureAwait(false);
                         throw new InvalidDataException("这次模型给出的工具调用格式不完整或超出数量上限，请重试。");
                     }
 
@@ -268,8 +278,10 @@ namespace ZhihuPet
                 if (!usedPublicHistoryOrBrowser && receipts.Count>=MaxCalls+(imageSearchStarted ? 3 : 0))
                     return new ChatEntry {Content="本轮已用完工具步骤，请根据已有回执作答。"};
                 switch (name) {
+                    case "search_diary": case "open_diary": case "mark_diary":
+                        result=RunDiaryTool(name,args,token); break;
                     case "search_chat_history": case "read_chat_context":
-                        result=RunArchiveTool(name,args,token); break;
+                        result=RunArchiveTool(name,args,token); archiveReceipts.Add(result); break;
                     case "search_public": case "search_history":
                         if (usage.SearchGrade!=UsageGrade.Autonomous) goto default;
                         searchedPublicly=true; CheckUsage(token);
@@ -322,6 +334,8 @@ namespace ZhihuPet
 
             private string FactualFallback()
             {
+                diaryMark=false;
+                diaryTarget=null;
                 string photo=null;
                 if (imageReceipts.Count>0) {
                     if (SentImage!=null || sentArtwork!=null) photo="给你。";
@@ -330,7 +344,7 @@ namespace ZhihuPet
                     else photo="这次没拿到能发的图片。";
                 }
                 // Search candidates, ids and instructions for the next tool call belong only on the wire.
-                var evidence=receipts.Where(r=>!imageReceipts.Contains(r) && !ContainsMisplacedToolMarkup(r.Content)).Select(r=>Clip(r.Content??"",2300)).ToArray();
+                var evidence=receipts.Where(r=>!imageReceipts.Contains(r) && !diaryReceipts.Contains(r) && !archiveReceipts.Contains(r) && !ContainsMisplacedToolMarkup(r.Content)).Select(r=>Clip(r.Content??"",2300)).ToArray();
                 if (photo!=null && evidence.Length==0) return photo;
                 return (photo==null?"":photo+"\n")+"模型这次没有完成回复。"+(evidence.Length==0 ? "没有可展示的工具结果。" :
                     "\n"+String.Join("\n",evidence));
@@ -338,6 +352,9 @@ namespace ZhihuPet
 
             internal void Attach(ChatEntry answer)
             {
+                answer.DiaryMarked=diaryMark;
+                answer.DiaryReviewTarget=diaryTarget;
+                foreach (var source in receipts.Where(r=>r.DiaryPageIds!=null)) MergeDiaryReceipt(answer,source);
                 answer.ZhihuRead=profileOutcome;
                 if (visits.Count!=0) answer.BrowserVisits=visits.Where(s=>CanRecallAddress(s.Url)).ToList();
                 // If several pages were read, link what the final speech cites, then fill from the most recent page.

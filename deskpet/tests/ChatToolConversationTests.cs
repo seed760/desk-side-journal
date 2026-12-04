@@ -322,7 +322,7 @@ internal static class ChatToolConversationTests
 
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
-            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"browse_public_web","fetch_image","read_chat_context","read_zhihu_profile","search_chat_history","search_history","search_images","search_public","send_image"}) &&
+            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"browse_public_web","fetch_image","mark_diary","open_diary","read_chat_context","read_zhihu_profile","search_chat_history","search_diary","search_history","search_images","search_public","send_image"}) &&
                 (string)p["reasoning_effort"]=="high" && ((string)Messages(p).Last()["content"]).Contains("搜搜柯南"),
                 "Mixed colloquial message and the available tools reach the default official model");
             return Calls(Call("go","search_public",new {query="柯南",source="web"}));
@@ -444,7 +444,7 @@ internal static class ChatToolConversationTests
         api.Next(Speech("嗯，古河渚。"));
         await send("上次那张是小鸟游六花，我想看的是古河渚。");
         const string imageQuery="古河渚 (Nagisa Furukawa) CLANNAD";
-        string[] imageNames={"fetch_image","read_chat_context","search_chat_history","search_images","send_image"};
+        string[] imageNames={"fetch_image","mark_diary","open_diary","read_chat_context","search_chat_history","search_diary","search_images","send_image"};
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
             Check(names.OrderBy(n=>n).SequenceEqual(imageNames),"Pictures are the only external tools; local history remains available");
@@ -495,7 +495,7 @@ internal static class ChatToolConversationTests
             api.Expected.Enqueue(p=>{
                 var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]).ToArray();
                 Check(names.SequenceEqual((profileOnly ? new[]{"read_zhihu_profile"} : new[]{"search_public","search_history"})
-                    .Concat(new[]{"search_chat_history","read_chat_context"})),"Only local history and user-enabled external schemas are advertised");
+                    .Concat(new[]{"search_chat_history","read_chat_context","search_diary","open_diary","mark_diary"})),"Only local history, diary and user-enabled external schemas are advertised");
                 return Calls(Call("unavailable","send_image",new{id="portrait"}));
             });
             api.Expected.Enqueue(p=>{
@@ -563,7 +563,7 @@ internal static class ChatToolConversationTests
         restart.StopMemoryLearning();
         api.Expected.Enqueue(p=>{
             var schemas=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>((Dictionary<string,object>)d["function"])["name"]).ToArray();
-            Check(schemas.SequenceEqual(new[]{"search_chat_history","read_chat_context"}),"History works with all external capabilities off");
+            Check(schemas.SequenceEqual(new[]{"search_chat_history","read_chat_context","search_diary","open_diary","mark_diary"}),"History and diary work with all external capabilities off");
             return Calls(Call("locate","search_chat_history",new{query=clue,date="2025-07-23",role="user"}));
         });
         string id=null;
@@ -583,6 +583,14 @@ internal static class ChatToolConversationTests
         });
         var reply=await restart.SendTurnAsync("我们当时具体是怎么说的？",None,DateTime.UtcNow,null);
         Check(reply.Content.Contains("淡绿色"),"Recovered words return through the ordinary chat entry");
+        api.Next(Calls(Call("first","search_chat_history",new{oldest_first=true,role="user"})));
+        api.Expected.Enqueue(p=>{
+            var rows=ArchiveMessages(p);
+            Check(rows.Length>0 && Equals(rows[0]["text"],user) && rows.All(r=>Equals(r["role"],"user")),
+                "The oldest visible user utterance can be found without knowing its date or its words");
+            return Speech("你最早说的是那张纸条的颜色。");
+        });
+        await restart.SendTurnAsync("请翻到这本手记现存第一句我的原话。",None,DateTime.UtcNow,null);
         restart.ClearHistory();
         api.Next(Calls(Call("stale","read_chat_context",new{id=id})));
         api.Expected.Enqueue(p=>{
@@ -657,6 +665,143 @@ internal static class ChatToolConversationTests
             "A provider context overflow after a tool result does not turn evidence into a recorded reply"); }
     }
 
+    private static async Task DiaryFromChat(string dir,ChatApi api)
+    {
+        var pet=new CompanionService("我写日记喜欢用铅笔。",dir);
+        pet.SaveProfile(null,"回环","http://127.0.0.1:8133","diary-test","",true);
+        new DesktopPreferences{DiaryReviewFrequency="manual",SearchGrade=UsageGrade.Off,ImageGrade=UsageGrade.Off,
+            ModelProfile=false,AllowPublicBrowsing=false,ModelBond=false}.Save(dir);
+        string who=pet.ActivePersona.Id;
+        DateTime then=DateTime.UtcNow.AddYears(-1);
+        const string first="你看过雪吗？";
+        const string promise="没有。明年我要去日本留学，听说那里的冬天会下雪，到时候我再说给你听吧。";
+        const string habit="我不太喜欢句号，但你照自己的节奏用就好。";
+        api.Next(Speech(first)); await pet.SendTurnAsync("今天想和我聊什么？",None,then,null);
+        api.Next(Speech("我愿意听。")); await pet.SendTurnAsync(promise,None,then.AddMinutes(1),null);
+        api.Next(Speech("我收好这张通行证。")); await pet.SendTurnAsync(habit,None,then.AddMinutes(2),null);
+        pet.ConfirmDiaryExposure(who,pet.History.Last().DiaryMessageId,null);
+        api.Expected.Enqueue(p=>{
+            var data=(Dictionary<string,object>)Json.DeserializeObject((string)Messages(p).Last()["content"]);
+            var id=((object[])data["sources"]).Cast<Dictionary<string,object>>().Single(s=>Equals(s["text"],promise))["id"];
+            Check(System.Text.RegularExpressions.Regex.IsMatch((string)id,@"^s\d+$") &&
+                !pet.History.Any(r=>Json.Serialize(data).Contains(r.DiaryMessageId)),"The writer uses compact local references and never receives storage IDs");
+            return Speech(Json.Serialize(new{read=new[]{new{id=id,offset=0}}}));
+        });
+        api.Next(Speech(Json.Serialize(new{pages=new[]{new{id="p1",title="旧约",text="我记得那天。",kind="promise",strength=37,reason="想留着。",
+            evidence=new[]{"s999"}}},links=new object[0]})));
+        api.Expected.Enqueue(p=>{
+            var inputs=Messages(p);
+            Check(((string)inputs[0]["content"]).Contains("我写日记喜欢用铅笔。"),"The actual diary writer has her own persona");
+            var materials=(Dictionary<string,object>)Json.DeserializeObject((string)inputs.Last()["content"]);
+            Check(((string)materials["correction"]).Contains("出处") && ((string)materials["prior_draft"]).Contains("s999"),
+                "A nonexistent source causes one attributed correction without saving the invalid draft");
+            var opened=((object[])materials["source_sections"]).Cast<Dictionary<string,object>>().Single();
+            Check(Equals(opened["text"],promise) && Equals(opened["role"],"user"),"The writer can turn back to the actual chosen source before committing");
+            var sources=((object[])materials["sources"]).Cast<Dictionary<string,object>>().ToList();
+            Func<string,string> source=s=>(string)sources.Single(r=>Equals(r["text"],s))["id"];
+            Check(sources.All(s=>s.ContainsKey("beijing_time") && s.ContainsKey("forwarded_quote") && s.ContainsKey("proactive_letter")),
+                "The writer can distinguish a quote, role, letter, image and Beijing date");
+            var pages=new[]{
+                new {id="p1",title="雪的约定",text="我问了雪。他想等在异乡亲眼见到，再说给我听。",kind="promise",state="待续",strength=37,
+                    reason="我愿意等到真下雪的那天。",aliases=new[]{"初雪","冬日约定"},evidence=new[]{source(first),source(promise)}},
+                new {id="p2",title="句号通行证",text="我可以照自己的节奏落下句号。",kind="preference",state="仍适用",strength=84,
+                    reason="有人把表达的自由留给我。",aliases=new[]{"标点"},evidence=new[]{source(habit)}}};
+            return Speech(Json.Serialize(new{pages=pages,links=new object[0]}));
+        });
+        Check(await pet.ProcessDiaryAsync(false,None)==2,"Manual review frequency still permits normal first-person diary writing: "+pet.MemoryLearningStatus);
+        var restarted=new CompanionService("重开",dir);
+        var world=restarted.GetDiaryWorld(who);
+        var snow=world.Pages.Single(p=>p.Strength==37);
+        Check(world.Pages.Count==2 && restarted.GetDiaryEvidence(who,snow.Id).Select(e=>e.Text).Contains(promise),"Full sources and independent strengths survive restart");
+        api.Expected.Enqueue(p=>{
+            string system=(string)Messages(p)[0]["content"];
+            Check(system.Contains("我可以照自己的节奏落下句号。") && !system.Contains(snow.Text),"Only inner stars ride along normally");
+            return Calls(Call("diary-find","search_diary",new{query="冬日约定"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains(snow.Id),"Model found a faint page through its own query");
+            return Calls(Call("diary-open","open_diary",new{id=snow.Id}));
+        });
+        api.Expected.Enqueue(p=>{
+            string result=(string)Messages(p).Last()["content"];
+            Check(result.Contains(first) && result.Contains(promise),"Verified words of both speakers arrive in the actual tool result");
+            return Calls(Call("diary-mark","mark_diary",new{id=snow.Id}));
+        });
+        api.Next(Speech("记得，是我先问的。"));
+        var reply=await restarted.SendTurnAsync("还记得那个关于冬天的约定吗？",None,DateTime.UtcNow,null);
+        Check(reply.DiaryPageIds.Contains(snow.Id) && reply.DiaryMarked && reply.DiaryReviewTarget==snow.Id &&
+            restarted.GetDiaryWorld(who).Pages.Single(p=>p.Id==snow.Id).Strength==37,"Reading and marking alone never boost a star");
+        api.Expected.Enqueue(p=>{
+            var data=(Dictionary<string,object>)Json.DeserializeObject((string)Messages(p).Last()["content"]);
+            var original=((object[])data["old_pages"]).Cast<Dictionary<string,object>>().Single(page=>Equals(page["title"],snow.Title));
+            Check(System.Text.RegularExpressions.Regex.IsMatch((string)original["id"],@"^d\d+$") &&
+                !Json.Serialize(data).Contains(snow.Id),"A targeted old diary also has a short local page reference");
+            return Speech("{\"pages\":[],\"links\":[]}");
+        });
+        Check(await restarted.ProcessDiaryAsync(false,None)==0 && restarted.GetDiaryWorld(who).Pages.Count==2,
+            "The writer can reread a marked turn and keep the diary unchanged");
+        var interrupted=new CancellationTokenSource();
+        api.Next(Calls(Call("cancel-mark","mark_diary",new {})));
+        api.Expected.Enqueue(p=>{interrupted.Cancel(); return Speech("那就改天。");});
+        int turns=restarted.History.Count;
+        try { await restarted.SendTurnAsync("下次和你讲另一个故事。",interrupted.Token,DateTime.UtcNow,null); throw new Exception("Cancelled mark was saved"); }
+        catch (OperationCanceledException) {}
+        Check(restarted.History.Count==turns,"A failed send cannot leave an orphan mark");
+        interrupted.Dispose();
+        // No new words and no user review: a year passing is not a decision to change these strengths.
+        Check(restarted.GetDiaryWorld(who).Pages.Select(x=>x.Strength).OrderBy(x=>x).SequenceEqual(new[]{37,84}),
+            "The original importance is intact after recall and silence");
+        api.Next(Calls(Call("retry-find","search_diary",new{query="冬日约定"})));
+        api.Next(Calls(Call("retry-history","search_chat_history",new{query="到时候我再说",role="user"})));
+        api.Next(Calls(Call("retry-open","open_diary",new{id=snow.Id})));
+        api.Next(Message(new{role="assistant",content="",reasoning_content="INTERNAL-EMPTY-FINAL"}));
+        api.Expected.Enqueue(p=>{
+            string wire=Json.Serialize(p);
+            var messages=Messages(p);
+            Check(!p.ContainsKey("tools") && !p.ContainsKey("response_format") &&
+                messages.All(m=>!Equals(m["role"],"tool") && !m.ContainsKey("tool_calls")) &&
+                ((string)messages.Last()["content"]).Contains(promise) && !wire.Contains("INTERNAL-EMPTY-FINAL") &&
+                !wire.Contains("找到相关聊天原话，已返回摘录"),"The recovery asks once for normal speech with actual material and no protocol receipts");
+            return Speech("你说的是：「"+promise+"」");
+        });
+        var recovered=await restarted.SendTurnAsync("我当时的那句话完整怎么说的？",None,DateTime.UtcNow,null);
+        Check(recovered.Content=="你说的是：「"+promise+"」" && recovered.DiaryPageIds.Contains(snow.Id) &&
+            restarted.History.Last().Content==recovered.Content,"The real answer and its read permissions survive the blank native final");
+        int before=restarted.History.Count;
+        api.Next(Calls(Call("fail-read","search_chat_history",new{query="到时候我再说"})));
+        api.Next(Speech(""));
+        api.Next(Speech(""));
+        try { await restarted.SendTurnAsync("还有刚才那段的原话吗？",None,DateTime.UtcNow,null);
+            throw new Exception("An empty second chance must not become a conversation"); }
+        catch (InvalidDataException) {}
+        Check(restarted.History.Count==before,"Failure of the final no-tools request does not turn a machine receipt into a saved answer");
+    }
+
+    private static async Task DiaryRecoversMissingFeeling(string dir,ChatApi api)
+    {
+        var pet=new CompanionService("在朋友身边。",dir);
+        pet.SaveProfile(null,"回环","http://127.0.0.1:8132","diary-test","",true);
+        new DesktopPreferences{DiaryReviewFrequency="manual"}.Save(dir);
+        string who=pet.ActivePersona.Id;
+        const string words="我有一张印好的画了，前后改了三个晚上。";
+        api.Next(Speech("想看。"));
+        await pet.SendTurnAsync(words,None,DateTime.UtcNow,null);
+        Check(pet.History.Last().MoodReview=="unconfirmed","The model sent a reply without a valid live mood receipt");
+        string id=pet.History[0].DiaryMessageId;
+        api.Expected.Enqueue(p=>{
+            var content=(string)Messages(p).Last()["content"];
+            var data=(Dictionary<string,object>)Json.DeserializeObject(content);
+            var key=((object[])data["missing_feeling_sources"]).Single();
+            Check(!content.Contains(id) && Equals(((object[])data["sources"]).Cast<Dictionary<string,object>>().Single()["id"],key),
+                "The same diary call identifies a missing receipt through the original utterance's short ID");
+            return Speech(Json.Serialize(new{pages=new object[0],links=new object[0],
+                feeling=new{source=key,quote="前后改了三个晚上",first="心疼",strength="轻"}}));
+        });
+        Check(await pet.ProcessDiaryAsync(false,None)==0 && pet.History.Last().MoodReview=="recorded" &&
+            CompanionService.ReadState(Path.Combine(dir,"companion.json")).Character(who).Feeling.First=="心疼",
+            "A grounded later reaction commits once alongside the diary, including when the writer leaves every page unchanged: "+pet.MemoryLearningStatus);
+    }
+
     public static void Main()
     {
         var dir=Path.Combine(Path.GetTempPath(),"Deskpet-chat-tools-"+Guid.NewGuid().ToString("N"));
@@ -667,7 +812,13 @@ internal static class ChatToolConversationTests
             Browse(Path.Combine(dir,"public-browser"),api).GetAwaiter().GetResult();
             SearchOriginals(Path.Combine(dir,"originals"),api).GetAwaiter().GetResult();
             FitToolResults(Path.Combine(dir,"tool-window"),api).GetAwaiter().GetResult();
+            DiaryFromChat(Path.Combine(dir,"diary"),api).GetAwaiter().GetResult();
+            DiaryRecoversMissingFeeling(Path.Combine(dir,"diary-feeling"),api).GetAwaiter().GetResult();
             Console.WriteLine("Normal chat tool protocol, source/receipt persistence, scope revocation, retries, fallback and quick mode passed.");
-        }} finally { field.SetValue(null,original); if(Directory.Exists(dir)) Directory.Delete(dir,true); }
+        }} catch (Exception ex) {
+            Console.Error.WriteLine(ex.GetType().Name+" "+ex.Message);
+            Console.Error.WriteLine(ex.StackTrace);
+            Environment.ExitCode=1;
+        } finally { field.SetValue(null,original); if(Directory.Exists(dir)) Directory.Delete(dir,true); }
     }
 }

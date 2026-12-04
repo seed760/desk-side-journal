@@ -95,7 +95,7 @@ namespace ZhihuPet
                 NoTeasing.IsMatch(words) || DirectDistress.IsMatch(words) || RelationshipPause.IsMatch(words)) return;
             var source = owner.Memories == null ? null : owner.Memories.FirstOrDefault(n => question.MemoryIds != null && question.MemoryIds.Contains(n.Id) &&
                 n.Kind == MemoryKind.Shared && n.Binding == null && n.ReadAccess == null && n.Text == words.TrimEnd('。','！','!'));
-            string kind = source!=null && NameGiven.IsMatch(words) ? "name" : source != null && SharedStatement.IsMatch(words) ? "shared" : null;
+            string kind = NameGiven.IsMatch(words) ? "name" : SharedStatement.IsMatch(words) ? "shared" : null;
             if (kind != null) SaveMoment(owner,kind,words,question.SentAtUtc.Value,source == null ? null : source.Id);
             else if (close != null && close.FeelsCloser && close.TurnId == question.LearningId && close.AtUtc == question.SentAtUtc &&
                 close.Quote != null && close.Quote.Length >= 6 && words.Contains(close.Quote) &&

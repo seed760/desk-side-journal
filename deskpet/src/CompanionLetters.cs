@@ -7,6 +7,9 @@ namespace ZhihuPet
 {
     internal sealed class ChatLetter
     {
+        public string DiaryMessageId { get; set; }
+        public bool DiaryConsidered { get; set; }
+        public bool DiaryForgotten { get; set; }
         public string Binding { get; set; }
         public ReadingAccess ReadAccess { get; set; }
         public string Receipt { get; set; }
@@ -143,7 +146,7 @@ namespace ZhihuPet
                             var letter = letters[index++];
                             var parts = letter.HasSegments ? LetterSegments(letter.Body) : new[] { letter.Body };
                             for (int n = 0; n < parts.Length; n++)
-                                messages.Add(new ChatEntry { Role = "letter", Content = parts[n], ReadingScope = letter.Binding,
+                                messages.Add(new ChatEntry { Role = "letter", Content = parts[n], ReadingScope = letter.Binding, DiaryMessageId=letter.DiaryMessageId,
                                     SentAtUtc = letter.SentAtUtc, Sources = n + 1 < parts.Length || letter.Url == null ? null :
                                         new List<ChatSource> { new ChatSource { Title = letter.Title, Url = letter.Url } } });
                         }
@@ -157,7 +160,7 @@ namespace ZhihuPet
                             var parts = ChatReplyBubbles.Read(answer, owner.Turns[i].ExcludeFromContext ? null : owner.Turns[i].Content);
                             if (parts.Length == 1) messages.Add(answer);
                             else for (int n = 0; n < parts.Length; n++)
-                                messages.Add(new ChatEntry { Role = answer.Role, Content = parts[n], SentAtUtc = answer.SentAtUtc,
+                                messages.Add(new ChatEntry { Role = answer.Role, Content = parts[n], SentAtUtc = answer.SentAtUtc, DiaryMessageId=answer.DiaryMessageId,
                                     ReadingScope = answer.ReadingScope, Sources = n == parts.Length - 1 ? answer.Sources : null,
                                     PictureId = n == parts.Length - 1 ? answer.PictureId : null,
                                     ZhihuRead = n == parts.Length - 1 ? answer.ZhihuRead : null,
@@ -362,7 +365,7 @@ namespace ZhihuPet
                     Url = post == null ? null : post.Url, Binding = binding, ReadAccess = access, Pinned = true, UpdatedUtc = now.ToUniversalTime() };
                 owner.Memories.Add(note);
                 s.LastLetterUtcTicks = now.ToUniversalTime().Ticks;
-                owner.Letters.Add(new ChatLetter { Binding = binding, ReadAccess = access, Receipt = deliveryId, Title = post == null ? null : post.Title,
+                owner.Letters.Add(new ChatLetter { DiaryMessageId=NewDiaryId("l"), Binding = binding, ReadAccess = access, Receipt = deliveryId, Title = post == null ? null : post.Title,
                     Body = text.Trim(), Unread = true, HasSegments = text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
                     AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) });
                 return LetterDelivery.Added;
@@ -388,7 +391,7 @@ namespace ZhihuPet
         {
             if (owner.Letters == null) return null;
             long latest = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2);
-            var letter = owner.Letters.LastOrDefault(l => l.AfterRound == latest && VisibleLetter(l,scope));
+            var letter = owner.Letters.LastOrDefault(l => !l.DiaryForgotten && l.AfterRound == latest && VisibleLetter(l,scope));
             if (letter == null) return null;
             // Personal task text and weather locations are rendered only on the device.
             if (letter.Binding == null && DesktopOccasion.Receipt.IsMatch(letter.Receipt)) return null;

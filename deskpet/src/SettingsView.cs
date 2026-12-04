@@ -418,7 +418,7 @@ namespace ZhihuPet
             detail.Margin = new Thickness(0, 8, 0, 14); form.Children.Add(detail);
             var actions = Paper.Buttons(Paper.Button("查看聊天", delegate { Navigate("chat"); }));
             var clear = Paper.Button("清除聊天记录", delegate {
-                if (Confirm("清除「" + who.Name + "」在这台电脑上的全部聊天记录？清除后无法恢复。"))
+                if (Confirm("清除「" + who.Name + "」在这台电脑上的全部聊天、来信和由这些原话写成的日记？清除后无法恢复。"))
                     SettingAction(delegate { service.ClearHistory(); DiscardChatDraft(who.Id); }, "这份人设的聊天记录已清除。");
             });
             clear.Foreground = Paper.Coral; clear.IsEnabled = service.HasStoredConversation; actions.Children.Add(clear); form.Children.Add(actions);

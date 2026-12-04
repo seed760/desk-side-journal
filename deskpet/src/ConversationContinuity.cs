@@ -86,7 +86,7 @@ namespace ZhihuPet
 
         private static bool PortableHistory(ChatEntry entry,HashSet<string> restrictedMemory)
         {
-            return entry.ReadingScope == null && entry.ProfilePermissions == null && entry.ProfileRequestKey == null &&
+            return (entry.DiaryPageIds == null || entry.DiaryPageIds.Count == 0) && entry.ReadingScope == null && entry.ProfilePermissions == null && entry.ProfileRequestKey == null &&
                 entry.ProfileWebOwner == null && entry.ZhihuRead == null && entry.DiscussionExcerpt == null && entry.PictureId == null &&
                 (entry.Sources == null || entry.Sources.Count == 0) && (entry.BrowserVisits == null || entry.BrowserVisits.Count == 0) &&
                 (entry.MemoryIds == null || !entry.MemoryIds.Any(restrictedMemory.Contains));

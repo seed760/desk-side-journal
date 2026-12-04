@@ -64,7 +64,7 @@ namespace ZhihuPet
 
         private async void RunScheduledLearning()
         {
-            try { await LearnPendingMemoriesAsync(learningLifetime.Token).ConfigureAwait(false); }
+            try { await ProcessDiaryAsync(false,learningLifetime.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { }
             catch (Exception ex) { learningStatus = "整理暂时未完成：" + ex.Message; }
         }

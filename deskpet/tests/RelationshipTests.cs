@@ -325,9 +325,10 @@ internal static class RelationshipTests
             say(listening,start.AddDays(3),"嗯。\n[[bond:靠近|"+listening+"]]");
             Check(pet.RelationshipFor(who).Stage=="默契","A positive conversation crosses into rapport");
             Check(say("三子棋的右上角又漏了",start.AddDays(4),"看到了。").Contains("相处手记 · 默契"),"Same user case can now take the established stage");
-            say("输棋的时候别逗我",start.AddDays(4),"嗯。");
+            pet.SendAsync("记住：输棋的时候别逗我",CancellationToken.None).GetAwaiter().GetResult();
             Check(pet.GetMemoryNodes(who).Any(n=>n.Text=="输棋的时候别逗我" && n.Pinned),"A lasting, directly stated boundary survives ordinary memory fading");
             Check(!say("三子棋的右上角又漏了",start.AddDays(5),"嗯。").Contains("【相处手记"),"Explicit boundary suppresses optional familiarity");
+            pet.SendAsync("记住：我们一起把蓝纸书签做好了",CancellationToken.None).GetAwaiter().GetResult();
             string shared=pet.GetMemoryNodes(who).Single(n=>n.Text.Contains("蓝纸书签")).Id;
             pet.DeleteMemory(who,shared);
             Check(!pet.RelationshipFor(who).Pages.Any(m=>m.Detail.Contains("蓝纸书签")),"Forgetting the memory removes the linked journal page");

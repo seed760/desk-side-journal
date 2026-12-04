@@ -155,6 +155,7 @@ namespace ZhihuPet
         }
         private void RefreshStage()
         {
+            if (diaryWindow != null && diaryWindow.PersonaId != service.ActivePersona.Id) diaryWindow.Close();
             ResetContextMeter();
             stage.Children.Clear(); composer = null; chatScroll = null; conversationList = null; chatStatus = null;
             focusDisplay = null; focusToggle = null; focusTask = null; focusLength = null;
@@ -201,6 +202,7 @@ namespace ZhihuPet
             if (sending != null) sending.Cancel();
             if (miniWindow != null) miniWindow.Close();
             if (pocketWindow != null) pocketWindow.Close();
+            if (diaryWindow != null) diaryWindow.Close();
             voiceInput.Dispose(); agenda.Stop(); StopFocus(); Close();
         }
         private UIElement ChatView()
@@ -212,7 +214,10 @@ namespace ZhihuPet
             var browse = Paper.Button("一起看知乎", OpenReadingTogether);
             AutomationProperties.SetName(browse, "一起看知乎"); DockPanel.SetDock(browse, Dock.Right);
             browse.VerticalAlignment = VerticalAlignment.Center; browse.Margin = new Thickness(0, 0, 7, 0);
-            title.Children.Add(browse); title.Children.Add(Paper.Text("桌边聊天", 26, Paper.Ink, true)); Paper.Put(grid, title);
+            title.Children.Add(browse);
+            var ownerPortrait=DiaryPortrait(Portrait(Art.Portrait,32,service.ActivePersona.Name+"头像"));
+            ownerPortrait.VerticalAlignment=VerticalAlignment.Center; ownerPortrait.Margin=new Thickness(0,0,6,0);
+            title.Children.Add(ownerPortrait); title.Children.Add(Paper.Text("桌边聊天", 26, Paper.Ink, true)); Paper.Put(grid, title);
             conversationList = new StackPanel { Margin = new Thickness(6, 4, 7, 2) };
             AutomationProperties.SetName(conversationList, "聊天记录");
             chatScroll = Paper.Scroll(conversationList);
@@ -292,7 +297,7 @@ namespace ZhihuPet
                 var blank = new StackPanel { Margin = new Thickness(10, 30, 10, 22), HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 320 };
                 var portrait = new Border { Width = 64, Height = 64, CornerRadius = new CornerRadius(32), Background = Paper.BlueTint };
                 if (Art.Portrait != null) portrait.Background = new ImageBrush(Art.Portrait) { Stretch = Stretch.UniformToFill };
-                blank.Children.Add(portrait);
+                blank.Children.Add(DiaryPortrait(portrait));
                 var greeting = Paper.Text("和" + persona + "聊一会儿", 18, Paper.Ink, true);
                 greeting.TextAlignment = TextAlignment.Center; greeting.Margin = new Thickness(0, 10, 0, 5); blank.Children.Add(greeting);
                 var tip = Paper.Text("从今天想聊的一件小事开始。", 13, Paper.Soft);
@@ -316,6 +321,7 @@ namespace ZhihuPet
             }
             if (end < history.Count)
                 AddChatPageButton(list, "较新的消息", end + Math.Min(ChatPageSize, history.Count - end));
+            SeeDiaryInJournal(history,first,end);
             RefreshDictationActions();
             chatStatus.Text = listening ? "正在听，请说话…" : chatError.Length > 0 ? chatError :
                 sending != null ? "正在等回复…" : "";

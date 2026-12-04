@@ -42,6 +42,11 @@ namespace ZhihuPet
 
     public sealed class ChatEntry
     {
+        public string DiaryMessageId { get; set; }
+        public List<string> DiaryPageIds { get; set; }
+        public bool DiaryConsidered { get; set; }
+        public bool DiarySuperseded { get; set; }
+        public int[] DiaryShown { get; set; }
         public string Role { get; set; }
         public string Content { get; set; }
         public string WebQuery { get; set; }
@@ -67,6 +72,8 @@ namespace ZhihuPet
         public string MoodReview { get; set; }
         public string RelationshipKey { get; set; }
         public bool LearningReviewed { get; set; }
+        public bool DiaryMarked { get; set; }
+        public string DiaryReviewTarget { get; set; }
         public bool ForwardedQuote { get; set; }
         public bool Silent { get; set; }
         public int[] PreviousVisibleLengths { get; set; }
@@ -94,6 +101,8 @@ namespace ZhihuPet
     internal sealed class StoredPersona : PersonaProfile
     {
         internal MoodClock EmotionalClock;
+        internal HashSet<string> VisibleDiaryIds;
+        internal int DiaryPermissionRevision;
         public CharacterFeeling Feeling { get; set; }
         public List<AffectEvent> AffectEvents { get; set; }
         public DateTime? AffectTrimmedThroughUtc { get; set; }
@@ -110,6 +119,10 @@ namespace ZhihuPet
         public LetterCheck LastLetterCheck { get; set; }
         public List<ChatEntry> Turns { get; set; }
         public ConversationContinuity Continuity { get; set; }
+        public DateTime? DiaryWriteAfterUtc { get; set; }
+        public DateTime? DiaryLastReviewUtc { get; set; }
+        public DateTime? DiaryRetryAfterUtc { get; set; }
+        public StoredDiary Diary { get; set; }
         public List<MemoryNode> Memories { get; set; }
         public List<string> RemovedLearningTopics { get; set; }
         public Dictionary<string, WorkshopRule> VoiceRules { get; set; }
@@ -335,6 +348,7 @@ namespace ZhihuPet
             Access(s => {
                 var persona = s.Character(s.PersonaId);
                 persona.Turns.Clear();
+                persona.Diary = null;
                 persona.Continuity = null;
                 persona.Feeling = null; persona.OpenTopic = null; persona.LastGame = null;
                 persona.SharedMoments = new List<SharedMoment>();
@@ -344,6 +358,7 @@ namespace ZhihuPet
                 s.ConversationRevision++;
                 return true;
             }, true, cleanPictures: true);
+            NotifyDiaryWorld(ActivePersona.Id);
         }
 
         public Task<string> SendAsync(string message, CancellationToken cancellation)
@@ -424,18 +439,23 @@ namespace ZhihuPet
                 var command = !forwarded && image == null && discussion == null ? ChatMemoryCommand.Parse(userText) : null;
                 if (command != null)
                 {
-                    return Access(s => {
+                    bool diaryChanged=false;
+                    var confirmation=Access(s => {
                         cancellation.ThrowIfCancellationRequested();
                         if (s.ConversationRevision != atStart.ConversationRevision)
                             throw new OperationCanceledException("会话已发生变化，请再试一次。");
                         var owner = s.Character(atStart.PersonaId);
-                        string response = ApplyMemoryCommand(owner, command, Zhihu.ReadingScope);
+                        string response=ApplyDiaryCommand(s,owner,command);
+                        diaryChanged=response!=null;
+                        if (response==null) response=ApplyMemoryCommand(owner,command,Zhihu.ReadingScope);
                         question.ExcludeFromContext = true;
                         var receipt = new ChatEntry { Role = "assistant", Content = response };
                         AppendTurns(owner, question, receipt);
                         s.ConversationRevision++;
                         return receipt;
                     }, true, cleanPictures: true);
+                    if (diaryChanged) NotifyDiaryWorld(atStart.PersonaId);
+                    return confirmation;
                 }
                 bool timeInHistory = plainChat && PreviousChatTime.IsQuestion(userText,persona,question.SentAtUtc.Value);
                 string clockReply = plainChat && !timeInHistory ? ChatClock.Answer(userText,question.SentAtUtc.Value) : null;
@@ -526,7 +546,7 @@ namespace ZhihuPet
                     bool repairingOrigins = Zhihu.UnresolvedReadingOrigins;
                     string experience = image == null && !forwarded ? AddExperience(persona,userText,scope,discussion,question.SentAtUtc.Value,requestedProfilePermissions,out readingScoped) : "";
                     if (repairingOrigins && !Zhihu.UnresolvedReadingOrigins) persona = Access(s => s.Character(atStart.PersonaId));
-                    recalled = RecallMemories(persona, userText, scope, DateTime.UtcNow, Zhihu);
+                    recalled = RecallMemories(persona, userText, scope, DateTime.UtcNow, Zhihu, true);
                     if (discussion != null || ReadingQuestion.Latest(userText) || ReadingQuestion.Offline(userText))
                         recalled.RemoveAll(n => IsPostMemory(n.Kind) && n.Url != null &&
                             (discussion == null || ZhihuOfficialClient.PostKey(n.Url) != ZhihuOfficialClient.PostKey(discussion.Url)));
@@ -536,6 +556,20 @@ namespace ZhihuPet
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory,
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
                         moment => relationshipSource=moment, timeline, question.SentAtUtc.Value, historyLines);
+                    var closePages=BringCloseDiaryPages(persona);
+                    var diaryIds=new HashSet<string>(closePages.Select(p=>p.Id),StringComparer.Ordinal);
+                    foreach (var line in historyLines.Where(l=>l.EndIndex>=2 && l.EndIndex<=persona.Turns.Count)) {
+                        var turn=persona.Turns[line.EndIndex-1];
+                        if (turn.DiaryPageIds!=null) diaryIds.UnionWith(turn.DiaryPageIds);
+                    }
+                    var diarySource=diaryIds.Count==0 ? null : DiaryReceipt(persona,diaryIds);
+                    if (closePages.Count>0)
+                        context[0]["content"]+="\n【我平时容易想起的几页日记】这些是过去的体会。这次自然用得上才提，眼前的话和新进展优先。\n"+
+                            Serializer().Serialize(closePages.Select(p=>new {title=p.Title,thought=Clip(p.Text,110)}));
+                    if (diarySource!=null) {
+                        usesScopedHistory|=diarySource.ReadingScope!=null;
+                        if (diarySource.ProfilePermissions!=null) requestedProfilePermissions.UnionWith(diarySource.ProfilePermissions);
+                    }
                     context[0]["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
                     AddLiveAgenda(context);
                     bool personalChat = !forwarded && image == null && discussion == null;
@@ -626,6 +660,7 @@ namespace ZhihuPet
                         ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
                         ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
                         MemoryIds = usedIds.Count == 0 ? null : usedIds };
+                    MergeDiaryReceipt(answer,diarySource);
                     if (casualExpression)
                     {
                         var expression = ReplyExpression.Extract(ref reply);
@@ -639,7 +674,7 @@ namespace ZhihuPet
                         receivedImage=tools.SentImage;
                         // Isolated judgments used only the user's words. A judgment made together
                         // with a tool result cannot become an unscoped record in the relationship journal.
-                        if (inChat) moodReceipt=null;
+                        if (inChat && (!tools.OnlyUsedDiary || answer.ReadingScope!=null || answer.ProfilePermissions!=null)) moodReceipt=null;
                     }
                     if (offerBond && moodReceipt!=null && moodReceipt.Bond!=null && (inChat || moodReceipt.Bond.Change!=0))
                         bondReceipt=moodReceipt.Bond;
@@ -665,7 +700,7 @@ namespace ZhihuPet
                     var owner = s.Character(atStart.PersonaId);
                     if (checkpoint != null) owner.Continuity = checkpoint;
                     RelationshipPages(owner);
-                    bool ordinary = plainChat && search==null && lookup == null && web == null && mediaReply == null && (tools==null || !tools.Used);
+                    bool ordinary = plainChat && search==null && lookup == null && web == null && mediaReply == null && (tools==null || !tools.Used || tools.OnlyUsedDiary);
                     if (mediaReply != null && mediaReply.ExcludeFromContext) question.ExcludeFromContext=true;
                     if (discussion != null)
                     {
@@ -675,10 +710,7 @@ namespace ZhihuPet
                         AssociateMemory(answer, note.Id);
                         AssociateMemory(question, note.Id);
                     }
-                    else if (ordinary && answer.ProfilePermissions == null) {
-                        CaptureConversationMemory(owner, question);
-                    }
-                    else question.LearningReviewed = true;
+                    else if (!ordinary) question.LearningReviewed = true;
                     bool recordBond=usage.ModelBond && DesktopPreferences.Load(DataDirectory).ModelBond;
                     if (ordinary)
                         OnUserExperience(owner,userText,question.SentAtUtc.Value,answer.ReadingScope != null || answer.ProfilePermissions != null);
@@ -716,6 +748,8 @@ namespace ZhihuPet
         private static void AppendTurns(StoredPersona owner, ChatEntry user, ChatEntry assistant)
         {
             var history = owner.Turns;
+            user.DiaryMessageId = NewDiaryId("u");
+            assistant.DiaryMessageId = NewDiaryId("a");
             owner.CompletedRounds = Math.Max(owner.CompletedRounds, history.Count / 2) + 1;
             assistant.SentAtUtc = DateTime.UtcNow;
             history.Add(user); history.Add(assistant);

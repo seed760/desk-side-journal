@@ -1,0 +1,146 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace ZhihuPet
+{
+    public sealed partial class CompanionService
+    {
+        internal List<DiaryPage> SearchDiaryForWork(string personaId,DiaryWorkBatch batch,string query,int limit)
+        {
+            if (batch==null || batch.Owner!=personaId || String.IsNullOrWhiteSpace(query) || query.Length>500) return new List<DiaryPage>();
+            return Access(s=>{
+                var owner=s.Character(personaId);
+                var world=BuildDiaryWorld(owner);
+                if (s.PersonaId!=personaId || world.Revision!=batch.Revision || s.PersonaRevision!=batch.PersonaRevision ||
+                    s.ModelRevision!=batch.ModelRevision || Zhihu.Revision!=batch.PermissionRevision) return new List<DiaryPage>();
+                var found=RankDiaryPages(world,query,limit);
+                foreach (var p in found) if (!batch.Pages.Any(old=>old.Id==p.Id)) batch.Pages.Add(p);
+                var ids=new HashSet<string>(batch.Pages.Select(p=>p.Id));
+                batch.Links=world.Links.Where(l=>ids.Contains(l.FromId) && ids.Contains(l.ToId)).ToList();
+                return found;
+            });
+        }
+
+        internal List<DiaryPage> SearchDiaryWorld(string personaId,string query,int limit)
+        {
+            if (String.IsNullOrWhiteSpace(query) || query.Length>500) return new List<DiaryPage>();
+            return Access(s=>RankDiaryPages(BuildDiaryWorld(s.Character(personaId)),query,limit));
+        }
+
+        internal static List<DiaryPage> RankDiaryPages(DiaryWorldSnapshot world,string query,int limit)
+        {
+            if (String.IsNullOrWhiteSpace(query)) return new List<DiaryPage>();
+            query=query.Trim();
+            var terms=Terms(query);
+            foreach (Match token in Regex.Matches(query,@"[\u3400-\u9fff]+|[A-Za-z0-9]+"))
+                if (token.Length<=100) terms.Add(token.Value);
+            if (terms.Count==0) return new List<DiaryPage>();
+            var clues=terms.OrderByDescending(t=>t.Length).Take(50).ToArray();
+            var hits=new List<Tuple<DiaryPage,int[]>>();
+            var frequency=new int[clues.Length];
+            foreach (var p in world.Pages) {
+                string head=p.Title+" "+p.Kind+" "+p.State+" "+String.Join(" ",p.Aliases ?? new List<string>());
+                int[] row=null;
+                for (int i=0;i<clues.Length;i++) {
+                    string clue=clues[i];
+                    int weight=head.IndexOf(clue,StringComparison.OrdinalIgnoreCase)>=0 ? 4 :
+                        (p.Text ?? "").IndexOf(clue,StringComparison.OrdinalIgnoreCase)>=0 ? 1 : 0;
+                    if (weight==0) continue;
+                    if (row==null) row=new int[clues.Length];
+                    row[i]=weight; frequency[i]++;
+                }
+                if (row!=null) hits.Add(Tuple.Create(p,row));
+            }
+            var scores=new Dictionary<string,double>(StringComparer.Ordinal);
+            foreach (var pair in hits) {
+                double score=0;
+                for (int i=0;i<clues.Length;i++) if (pair.Item2[i]!=0)
+                    score+=pair.Item2[i]*(1+Math.Log((world.Pages.Count+1.0)/(frequency[i]+1.0)))*Math.Min(4,clues[i].Length);
+                scores[pair.Item1.Id]=score;
+            }
+            var anchors=scores.OrderByDescending(v=>v.Value).Take(4).ToDictionary(v=>v.Key,v=>v.Value);
+            foreach (var link in world.Links) {
+                double score;
+                string other;
+                if (anchors.TryGetValue(link.FromId,out score)) other=link.ToId;
+                else if (anchors.TryGetValue(link.ToId,out score)) other=link.FromId;
+                else continue;
+                double prior; scores.TryGetValue(other,out prior);
+                scores[other]=Math.Max(prior,score*0.32);
+            }
+            return world.Pages.Where(p=>scores.ContainsKey(p.Id)).OrderByDescending(p=>scores[p.Id])
+                .ThenBy(p=>p.Id,StringComparer.Ordinal).Take(Math.Max(1,Math.Min(limit,30))).ToList();
+        }
+
+        internal ChatEntry DiaryReceipt(string personaId,IEnumerable<string> pageIds)
+        { return Access(s=>DiaryReceipt(s.Character(personaId),pageIds)); }
+
+        internal ChatEntry DiaryReceipt(StoredPersona owner,IEnumerable<string> pageIds)
+        { return MakeDiaryReceipt(owner,new DiaryArchive(this,owner),pageIds); }
+
+        private ChatEntry MakeDiaryReceipt(StoredPersona owner,DiaryArchive archive,IEnumerable<string> requested,IEnumerable<string> extraSources=null)
+        {
+            var receipt=new ChatEntry();
+            var ids=(requested ?? Enumerable.Empty<string>()).Distinct().ToList();
+            if (ids.Any(id=>id==null || !archive.Pages.ContainsKey(id))) {
+                receipt.ExcludeFromContext=true;
+                return receipt;
+            }
+            receipt.DiaryPageIds=ids;
+            var permissions=new HashSet<string>();
+            var notes=new HashSet<string>();
+            var sources=new HashSet<string>(ids.SelectMany(id=>archive.Pages[id].EvidenceIds));
+            if (extraSources!=null) sources.UnionWith(extraSources);
+            Action<ChatEntry> carry=e=>{
+                if (e==null) return;
+                receipt.ReadingScope=e.ReadingScope ?? receipt.ReadingScope;
+                receipt.ProfileWebOwner=e.ProfileWebOwner ?? receipt.ProfileWebOwner;
+                if (e.ProfilePermissions!=null) permissions.UnionWith(e.ProfilePermissions);
+                if (e.MemoryIds!=null) notes.UnionWith(e.MemoryIds);
+            };
+            Action<ReadingAccess> read=a=>{
+                if (a==null) return;
+                if (a.Sources!=null) permissions.UnionWith(a.Sources);
+                receipt.ProfileWebOwner=a.WebOwner ?? receipt.ProfileWebOwner;
+            };
+            foreach (string id in ids) { carry(archive.Pages[id].CorrectionAccess); carry(archive.Pages[id].ContextAccess); }
+            foreach (string id in sources) {
+                var e=archive.Evidence[id];
+                carry(e.Entry); carry(e.Partner);
+                if (e.OriginLetter==null) continue;
+                receipt.ReadingScope=e.OriginLetter.Binding ?? receipt.ReadingScope;
+                read(e.OriginLetter.ReadAccess);
+                if (e.OriginLetter.MemoryId!=null) notes.Add(e.OriginLetter.MemoryId);
+            }
+            foreach (var n in owner.Memories.Where(n=>notes.Contains(n.Id))) {
+                receipt.ReadingScope=n.Binding ?? receipt.ReadingScope;
+                read(n.ReadAccess);
+            }
+            if (permissions.Count!=0) receipt.ProfilePermissions=permissions.ToArray();
+            if (notes.Count!=0) receipt.MemoryIds=notes.ToList();
+            return receipt;
+        }
+
+        internal bool ConfirmDiaryExposure(string personaId,string answerId,int[] lengths)
+        {
+            if (String.IsNullOrWhiteSpace(answerId) || lengths!=null && lengths.Any(n=>n < -1)) return false;
+            return Access(s=>{
+                if (!s.Characters.Any(p=>p.Id==personaId)) return false;
+                var owner=s.Character(personaId);
+                var answer=owner.Turns.LastOrDefault();
+                if (answer==null || answer.Role!="assistant" || answer.DiaryMessageId!=answerId || answer.Silent) return false;
+                int count=ChatReplyBubbles.Read(answer).Length;
+                if (lengths!=null && lengths.Length!=count) return false;
+                int[] next=lengths==null ? Enumerable.Repeat(-1,count).ToArray() : (int[])lengths.Clone();
+                if (answer.DiaryShown!=null && answer.DiaryShown.Length==count) {
+                    for (int i=0;i<count;i++) next[i]=answer.DiaryShown[i]<0 || next[i]<0 ? -1 : Math.Max(next[i],answer.DiaryShown[i]);
+                    if (answer.DiaryShown.SequenceEqual(next)) return false;
+                }
+                answer.DiaryShown=next;
+                return true;
+            },true,ok=>ok);
+        }
+    }
+}

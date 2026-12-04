@@ -32,12 +32,12 @@ namespace ZhihuPet
         internal bool IsModelTaskCurrent(ModelTaskProfile profile) { return Access(s => CurrentModel(s, profile)); }
 
         internal async Task<string> RunModelTaskAsync(ModelTaskProfile profile, string system, string user,
-            int maxTokens, CancellationToken token, bool includePersona = false, string personaId = null)
+            int maxTokens, CancellationToken token, bool includePersona = false, string personaId = null, bool diary = false)
         {
             token.ThrowIfCancellationRequested();
-            if (maxTokens < 1 || maxTokens > 1024) throw new ArgumentOutOfRangeException("maxTokens");
+            if (maxTokens < 1 || maxTokens > (diary ? 3600 : 1024)) throw new ArgumentOutOfRangeException("maxTokens");
             system = Required(system, "模型任务", 2200);
-            user = Required(user, "模型任务素材", 6500);
+            user = Required(user, "模型任务素材", diary ? 64000 : 6500);
             var state = Access(s => s);
             if (!CurrentModel(state, profile)) throw new OperationCanceledException("模型或人设已经切换。");
             var api = state.Api(profile.Id);

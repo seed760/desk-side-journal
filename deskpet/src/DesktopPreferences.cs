@@ -63,6 +63,11 @@ namespace ZhihuPet
         public bool ModelBond { get; set; }
         public bool ModelInitiative { get; set; }
         public bool ModelReadingChoice { get; set; }
+        private string diaryReviewFrequency = "normal";
+        public string DiaryReviewFrequency {
+            get { return diaryReviewFrequency; }
+            set { diaryReviewFrequency = value == "manual" || value == "light" || value == "frequent" ? value : "normal"; }
+        }
         private int interfaceVolume = 100;
         public int InterfaceVolume
         {

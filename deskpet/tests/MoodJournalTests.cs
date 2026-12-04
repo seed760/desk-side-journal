@@ -97,11 +97,12 @@ internal static class MoodJournalTests
             var turns = state.Character(state.PersonaId).Turns;
             turns.Add(new ChatEntry { Role="user",Content="读过的文章里写了什么？" });
             turns.Add(new ChatEntry { Role="assistant",Content=oldAnswer,ReadingScope=account.ReadingScope });
-            if (recallPublicNote)
-                state.Character(state.PersonaId).Memories.Add(new MemoryNode { Id="paper-lamp", Kind=MemoryKind.Reading,
-                    Text=publicNote, Source="合成公开阅读", Url="https://zhuanlan.zhihu.com/p/100001",
-                    Binding=account.ReadingScope, ReadAccess=new ReadingAccess {PublicReading=true, Sources=new string[0]},
-                    UpdatedUtc=DateTime.UtcNow });
+            if (recallPublicNote) {
+                turns[0].DiaryMessageId="u-lamp"; turns[1].DiaryMessageId="a-lamp";
+                var diary=state.Character(state.PersonaId).Diary=new StoredDiary();
+                diary.Pages.Add(new DiaryPage {Id="paper-lamp",Title="纸灯",Text=publicNote,Strength=83,
+                    Kind="experience",Reason="我很喜欢灯上的图样。",EvidenceIds=new List<string>{"u-lamp"}});
+            }
             File.WriteAllText(path,new JavaScriptSerializer().Serialize(state),Encoding.UTF8);
             journal = new DeskPanel(service) { ShowActivated=false, ShowInTaskbar=false, Opacity=0 };
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(journal.Dispatcher));
@@ -142,7 +143,7 @@ internal static class MoodJournalTests
                     var entry = owner.Turns.Last();
                     Check(wires.Single(w => !w.Contains(isolated)).Contains(publicNote) && !probe.Contains(publicNote) &&
                         messages.Length == 2 && (string)messages[1]["content"] == words && entry.ReadingScope == account.ReadingScope &&
-                        entry.MemoryIds.Contains("paper-lamp") && entry.MoodReview == "recorded" && owner.AffectEvents.Count == 1 &&
+                        entry.DiaryPageIds.Contains("paper-lamp") && entry.MoodReview == "recorded" && owner.AffectEvents.Count == 1 &&
                         owner.Feeling.Quote == detail,
                         "Only the displayed reply sees the recalled public reading star; one isolated decision is committed with the successful scoped chat.");
                     CheckAllMeters(card,latest);

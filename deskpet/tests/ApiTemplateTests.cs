@@ -67,6 +67,9 @@ internal static class ApiTemplateTests
             Directory.CreateDirectory(migratedDir);
             File.WriteAllText(Path.Combine(migratedDir,"desktop.json"),"{\"QuickChatLookup\":true,\"MuteKnowledge\":true}");
             var migrated = DesktopPreferences.Load(migratedDir);
+            Check(migrated.DiaryReviewFrequency == "normal", "An existing notebook starts with daily diary review");
+            migrated.DiaryReviewFrequency = "unknown";
+            Check(migrated.DiaryReviewFrequency == "normal", "Unknown review modes use the visible default");
             Check(!migrated.ModelProfile && migrated.SearchGrade == UsageGrade.Quick && migrated.ImageGrade == UsageGrade.Autonomous &&
                 migrated.KnowledgeGrade == UsageGrade.Off && migrated.ReadingGrade == UsageGrade.Off && migrated.AllowPublicBrowsing,
                 "A v0.25 quick preference migrates the two original choices only");
@@ -95,6 +98,9 @@ internal static class ApiTemplateTests
                 VisibleMessage(root, "DeepSeek", "API Key", "api.deepseek.com") &&
                 VisibleMessage(root, service.ChatDataDirectory), "first open is the active DeepSeek profile and shows the real data path");
             Press(root, "用量");
+            Check(Usage(root, "回看旧日记", "每天").IsChecked == true, "Daily review is selected initially");
+            Usage(root, "回看旧日记", "仅手动").IsChecked = true;
+            Check(DesktopPreferences.Load(dir).DiaryReviewFrequency == "manual", "Manual review persists without pausing new diary writing");
             Check(Usage(root, "公开搜索", "她自己查").IsChecked == true && Usage(root, "她自己看知乎", "不主动看").IsChecked == true &&
                 Usage(root, "公开网页", "允许浏览").IsChecked == true && VisibleMessage(root, "记忆", "分批"),
                 "Graded controls show current defaults; memory has no toggle");
@@ -117,6 +123,7 @@ internal static class ApiTemplateTests
             panel.SetReadingAllowed(true); panel.SetKnowledgeAllowed(true);
             Usage(root, "公开搜索", "关闭").IsChecked = true;
             Press(root, "接口"); Press(root, "用量");
+            Check(Usage(root, "回看旧日记", "仅手动").IsChecked == true, "Review frequency survives reopening the panel");
             Check(Usage(root, "公开搜索", "关闭").IsChecked == true && Usage(root, "她自己看知乎", "半自动").IsChecked == true &&
                 Usage(root, "搜图与发图", "关闭").IsChecked == true && Usage(root, "看山小知识", "本机挑").IsChecked == true &&
                 DesktopPreferences.Load(dir).SearchGrade == UsageGrade.Off, "Reopening the settings retains the three-way preferences");

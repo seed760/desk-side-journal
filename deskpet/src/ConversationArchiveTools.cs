@@ -10,13 +10,36 @@ namespace ZhihuPet
     {
         private bool CanReplayArchiveEntry(StoredPersona owner,ChatEntry entry,string scope)
         {
+            if (entry.DiarySuperseded || !CanReplayOriginalEntry(owner,entry,scope)) return false;
+            if (entry.DiaryPageIds==null || entry.DiaryPageIds.Count==0) return true;
+            if (owner.VisibleDiaryIds==null || owner.DiaryPermissionRevision!=Zhihu.Revision) {
+                owner.DiaryPermissionRevision=Zhihu.Revision;
+                owner.VisibleDiaryIds=new HashSet<string>(BuildDiaryWorld(owner).Pages.Select(p=>p.Id));
+            }
+            return entry.DiaryPageIds.All(owner.VisibleDiaryIds.Contains);
+        }
+
+        private bool CanReplayOriginalEntry(StoredPersona owner,ChatEntry entry,string scope)
+        {
             if (entry.ExcludeFromContext || !CanUseProfileEntry(entry,scope)) return false;
             if (entry.MemoryIds==null || entry.MemoryIds.Count==0) return true;
             foreach (var note in owner.Memories.Where(n => entry.MemoryIds.Contains(n.Id))) {
-                if (note.Binding!=null && note.Binding!=scope || !ReadingAccess.Allowed(note.ReadAccess,Zhihu,
+                if (note.DiarySuperseded || note.Binding!=null && note.Binding!=scope || !ReadingAccess.Allowed(note.ReadAccess,Zhihu,
                     note.Binding!=null && IsPostMemory(note.Kind) && note.LearningKind!="discussion")) return false;
             }
             return true;
+        }
+
+        // A later, independently written user message may outlive a response that used
+        // a retired diary. Account-derived exchanges keep their original paired visibility.
+        private bool IndependentDiaryQuestion(StoredPersona owner,ChatEntry q,ChatEntry a,string scope)
+        {
+            if (q.ExcludeFromContext || q.DiarySuperseded || q.DiscussionExcerpt!=null ||
+                !(a.DiarySuperseded || a.DiaryPageIds!=null && a.DiaryPageIds.Count>0) ||
+                q.DiaryPageIds!=null && q.DiaryPageIds.Count>0 || !CanReplayOriginalEntry(owner,q,scope)) return false;
+            return new[]{q,a}.All(e=>e.ReadingScope==null && e.ProfilePermissions==null && e.ProfileWebOwner==null &&
+                e.ProfileRequestKey==null && e.ZhihuRead==null && (!owner.Memories.Any(n=>
+                    (n.Binding!=null || n.ReadAccess!=null) && e.MemoryIds!=null && e.MemoryIds.Contains(n.Id))));
         }
 
         private sealed partial class ChatToolConversation
@@ -42,6 +65,7 @@ namespace ZhihuPet
                         parameters=new {type="object",properties=new {
                             query=new {type="string",description="原话里的词或短语。知道日期时可以留空。"},
                             date=new {type="string",description="可选，北京日期 yyyy-MM-dd。"},
+                            oldest_first=new {type="boolean",description="从现存最早的可见消息开始。找第一句可只传 true 和 role，无需猜日期。"},
                             role=new {type="string",@enum=new[]{"user","assistant","letter"},description="可选，只看用户、知乎娘的回复或知乎娘的来信。"}
                         },additionalProperties=false}}},
                     new {type="function",function=new {name="read_chat_context",
@@ -57,7 +81,7 @@ namespace ZhihuPet
             {
                 var lines = new List<ArchiveLine>();
                 string scope = service.Zhihu.ReadingScope;
-                var letters = (owner.Letters ?? new List<ChatLetter>()).Where(l => service.VisibleLetter(l,scope))
+                var letters = (owner.Letters ?? new List<ChatLetter>()).Where(l => !l.DiaryForgotten && service.VisibleLetter(l,scope))
                     .OrderBy(l => l.AfterRound).ToArray();
                 long completed = Math.Max(owner.CompletedRounds,owner.Turns.Count/2);
                 int nextLetter = 0;
@@ -75,14 +99,16 @@ namespace ZhihuPet
                     if (i+1>=owner.Turns.Count) continue;
                     var q=owner.Turns[i];
                     var a=owner.Turns[i+1];
-                    if (!service.CanReplayArchiveEntry(owner,q,scope) || !service.CanReplayArchiveEntry(owner,a,scope) ||
-                        ZhihuChatRequest.IsUnverifiedProfileAnswer(q,a)) continue;
+                    bool pair=service.CanReplayArchiveEntry(owner,q,scope) && service.CanReplayArchiveEntry(owner,a,scope);
+                    if ((!pair && !service.IndependentDiaryQuestion(owner,q,a,scope)) || ZhihuChatRequest.IsUnverifiedProfileAnswer(q,a)) continue;
                     // Letters delivered while a reply was in flight share this question's round.
                     int at=lines.Count;
                     while (at>0 && lines[at-1].Role=="letter" && lines[at-1].Utc>q.SentAtUtc) at--;
                     lines.Insert(at,new ArchiveLine {Role="user",Text=q.Content,Utc=q.SentAtUtc,Quoted=q.ForwardedQuote,
-                        HasPicture=q.PictureId!=null,Question=q,Answer=a});
-                    string seen=ReplyExposure.BeforeNextInput(owner.Turns,i,previousVisibleLengths);
+                        HasPicture=q.PictureId!=null,Question=q,Answer=pair ? a : q});
+                    if (!pair) continue;
+                    int[] exposed=i+2<owner.Turns.Count ? owner.Turns[i+2].PreviousVisibleLengths ?? a.DiaryShown : previousVisibleLengths ?? a.DiaryShown;
+                    string seen=ReplyExposure.Visible(a,exposed);
                     if (!a.Silent && !String.IsNullOrWhiteSpace(seen) && !ContainsMisplacedToolMarkup(seen))
                         lines.Add(new ArchiveLine {Role="assistant",Text=seen,Utc=a.SentAtUtc,Question=q,Answer=a,
                             HasPicture=seen==a.Content && (a.PictureId!=null || a.Artwork!=null)});
@@ -100,9 +126,10 @@ namespace ZhihuPet
                     string query=args.TryGetValue("query",out value) ? (value as string ?? "").Trim() : "";
                     string role=args.TryGetValue("role",out value) ? value as string : null;
                     string date=args.TryGetValue("date",out value) ? value as string : null;
+                    bool oldest=args.TryGetValue("oldest_first",out value) && value is bool && (bool)value;
                     DateTime day=DateTime.MinValue;
                     if ((date!=null && !DateTime.TryParseExact(date,"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out day)) ||
-                        query.Length>120 || (query.Length==0 && date==null) || (role!=null && role!="user" && role!="assistant" && role!="letter"))
+                        query.Length>120 || (query.Length==0 && date==null && !oldest) || (role!=null && role!="user" && role!="assistant" && role!="letter"))
                         return new ChatEntry {Content="请给出不超过120字的查词或一个北京日期（yyyy-MM-dd），role 可用 user、assistant、letter。"};
                     var terms=Terms(query);
                     var matches=new List<Tuple<int,int,int>>();
@@ -119,7 +146,8 @@ namespace ZhihuPet
                         }
                         if (score>0) matches.Add(Tuple.Create(i,score,anchor));
                     }
-                    foreach (var match in matches.OrderByDescending(m=>m.Item2).ThenByDescending(m=>m.Item1).Take(5))
+                    var ordered=oldest ? matches.OrderBy(m=>m.Item1) : matches.OrderByDescending(m=>m.Item2).ThenByDescending(m=>m.Item1);
+                    foreach (var match in ordered.Take(5))
                         records.Add(ArchiveRecord(match.Item1,Math.Max(0,match.Item3-45),160,receipt));
                     receipt.Content=records.Count==0 ? "在这份手记可读取的原话里没有找到匹配。" : "找到相关聊天原话，已返回摘录。";
                 } else {
@@ -134,6 +162,7 @@ namespace ZhihuPet
                     receipt.Content="已返回目标消息和前后可见原话。";
                 }
                 publicObservations[receipt]=new {messages=records.ToArray()};
+                if (records.Count!=0) localEvidence.Add(receipt);
                 return receipt;
             }
 
@@ -146,6 +175,12 @@ namespace ZhihuPet
                 var permissions=new HashSet<string>(receipt.ProfilePermissions ?? new string[0],StringComparer.Ordinal);
                 if (line.Answer!=null) {
                     var a=line.Answer;
+                    var diary=(a.DiaryPageIds ?? new List<string>()).Concat(line.Question.DiaryPageIds ?? new List<string>());
+                    receipt.DiaryPageIds=(receipt.DiaryPageIds ?? new List<string>()).Concat(diary).Distinct().ToList();
+                    if (a.DiaryPageIds!=null || line.Question.DiaryPageIds!=null) {
+                        var pages=(a.DiaryPageIds??new List<string>()).Concat(line.Question.DiaryPageIds??new List<string>());
+                        MergeDiaryReceipt(receipt,service.DiaryReceipt(owner,pages));
+                    }
                     receipt.ReadingScope=a.ReadingScope ?? line.Question.ReadingScope ?? receipt.ReadingScope;
                     receipt.ProfileWebOwner=a.ProfileWebOwner ?? line.Question.ProfileWebOwner ?? receipt.ProfileWebOwner;
                     if (a.ProfilePermissions!=null) permissions.UnionWith(a.ProfilePermissions);

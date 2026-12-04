@@ -10,6 +10,8 @@ namespace ZhihuPet
 
     internal sealed class MemoryNode
     {
+        public bool DiarySuperseded { get; set; }
+        public string SupersededByDiaryPage { get; set; }
         public string Id { get; set; }
         public MemoryKind Kind { get; set; }
         public string Text { get; set; }
@@ -149,7 +151,7 @@ namespace ZhihuPet
         }
 
         private static bool VisibleMemory(MemoryNode n, string binding, DateTime now, ZhihuAccountService account = null)
-        { return (String.IsNullOrEmpty(n.Binding) || n.Binding == binding) &&
+        { return !n.DiarySuperseded && (String.IsNullOrEmpty(n.Binding) || n.Binding == binding) &&
             ReadingAccess.Allowed(n.ReadAccess,account,n.Binding != null && IsPostMemory(n.Kind) && n.LearningKind != "discussion") && MemoryStrength(n, now) > 0; }
 
         private List<MemoryNode> MemorySnapshot(StoredPersona owner, string binding, DateTime now)
@@ -403,7 +405,8 @@ namespace ZhihuPet
             return terms;
         }
 
-        internal static List<MemoryNode> RecallMemories(StoredPersona owner, string input, string binding, DateTime now, ZhihuAccountService account = null)
+        internal static List<MemoryNode> RecallMemories(StoredPersona owner, string input, string binding, DateTime now, ZhihuAccountService account = null,
+            bool userNotesOnly=false)
         {
             var terms = Terms(input);
             var ranked = new List<KeyValuePair<MemoryNode,double>>();
@@ -416,6 +419,7 @@ namespace ZhihuPet
             bool asksName = Regex.IsMatch(input, @"我是谁|我叫什么|我的(?:名字|昵称|小名)|怎么称呼我|叫我什么|怎么叫我");
             foreach (var note in owner.Memories.Where(n => VisibleMemory(n, binding, now, account)))
             {
+                if (userNotesOnly && (IsPostMemory(note.Kind) || !note.Pinned && !(note.Source??"").StartsWith("主人更正",StringComparison.Ordinal))) continue;
                 int matches = Terms(note.Text + " " + note.Topic + (IsPostMemory(note.Kind) ? " " + note.Source : "")).Count(terms.Contains);
                 if (IsInteractionPreference(note))
                 {

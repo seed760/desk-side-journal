@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -161,14 +162,51 @@ namespace ZhihuPet
             return button;
         }
 
+        private DiaryWorldWindow diaryWindow;
+        private Button DiaryPortrait(FrameworkElement portrait)
+        {
+            var button = DiaryWorldWindow.PlainButton(portrait,"打开她的星图",OpenDiaryWorld);
+            button.ToolTip = "看看她的星图"; button.VerticalAlignment = VerticalAlignment.Top;
+            return button;
+        }
+        private void OpenDiaryWorld()
+        {
+            var owner = service.ActivePersona;
+            if (diaryWindow != null && diaryWindow.PersonaId != owner.Id) diaryWindow.Close();
+            if (diaryWindow != null) { diaryWindow.Activate(); return; }
+            var window = new DiaryWorldWindow(service,owner,id => LocateDiaryMessage(owner.Id,id)) { Owner=this };
+            diaryWindow=window;
+            window.Closed += delegate { if (diaryWindow==window) diaryWindow=null; };
+            window.Show();
+        }
+        private bool LocateDiaryMessage(string owner,string id)
+        {
+            if (String.IsNullOrEmpty(id) || service.ActivePersona.Id!=owner) return false;
+            var history=service.Transcript; ApplyReplyPresentation(history,owner);
+            int index=history.FindIndex(t=>t.DiaryMessageId==id);
+            if (index<0) return false;
+            Navigate("chat"); chatPagePersona=owner;
+            chatPageEnd=Math.Min(history.Count,index+ChatPageSize/2+1); FillConversation();
+            var target=conversationList.Children.OfType<DockPanel>().FirstOrDefault(row=>Equals(row.Tag,id));
+            if(target==null) return false;
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle,new Action(delegate {
+                if(target.IsLoaded) { target.BringIntoView(); Activate();
+                    var highlight=new SolidColorBrush(Color.FromArgb(0,155,205,247)); target.Background=highlight;
+                    highlight.BeginAnimation(SolidColorBrush.ColorProperty,new System.Windows.Media.Animation.ColorAnimation(
+                        Color.FromArgb(118,155,205,247),Color.FromArgb(0,155,205,247),TimeSpan.FromSeconds(2)));
+                }
+            })); return true;
+        }
+
         private void AddChatBubble(StackPanel list, ChatEntry turn, PersonaProfile persona)
         {
             bool mine = turn.Role == "user";
             var side = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-            var row = new DockPanel { Margin = new Thickness(mine ? 20 : 0, 1, mine ? 0 : 20, 11) };
+            var row = new DockPanel { Margin = new Thickness(mine ? 20 : 0, 1, mine ? 0 : 20, 11), Tag=turn.DiaryMessageId };
             row.ToolTip = turn.SentAtUtc.HasValue ? "发送于北京时间 " + BeijingTime.FromUtc(turn.SentAtUtc.Value)
                 .ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) : "旧手记没有记录发送时间";
-            var avatar = Portrait(mine ? UserPortrait() : Art.Portrait, 32, mine ? "我的头像" : persona.Name + "头像");
+            FrameworkElement avatar = Portrait(mine ? UserPortrait() : Art.Portrait, 32, mine ? "我的头像" : persona.Name + "头像");
+            if(!mine) avatar = DiaryPortrait(avatar);
             avatar.Margin = new Thickness(mine ? 6 : 0, 0, mine ? 0 : 6, 0);
             DockPanel.SetDock(avatar, mine ? Dock.Right : Dock.Left); row.Children.Add(avatar);
             var stack = new StackPanel { HorizontalAlignment = side, MaxWidth = 500 };

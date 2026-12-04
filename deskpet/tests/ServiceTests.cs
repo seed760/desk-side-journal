@@ -425,12 +425,11 @@ internal static class ServiceTests
             Send(api, service, "今天我们一起完成了拼图。");
             Send(api, service, "我喜欢钓鱼吗？");
             var nodes = service.GetMemoryNodes(id);
-            Check(nodes.Any(n => n.Kind == MemoryKind.Interest && n.Text.Contains("象棋") && !n.Pinned) &&
-                nodes.Any(n => n.Kind == MemoryKind.Shared && n.Text.Contains("拼图")) && nodes.Count == 3,
-                "ordinary chat captures stated preferences and shared milestones but no inferred interest from a question");
+            Check(nodes.Count==1 && service.GetDiaryWork(id,12).Sources.Any(e=>e.Text.Contains("下象棋")),
+                "ordinary chat remains real diary material; keywords do not create a permanent preference");
             Send(api, service, "我最近对琥珀感兴趣，明天要加班。");
-            Check(service.GetMemoryNodes(id).Any(n => n.Text == "我最近对琥珀感兴趣") &&
-                !service.GetMemoryNodes(id).Any(n => n.Text.Contains("加班")), "extract just the deliberate interest from a mixed message");
+            Check(!service.GetMemoryNodes(id).Any(n => n.Text.Contains("琥珀")) &&
+                service.GetDiaryWork(id,12).Sources.Any(e=>e.Text.Contains("琥珀") && e.Text.Contains("加班")), "the writer receives the whole mixed message");
             Say(service, "记住：我叫阿鹤");
             service.ClearHistory();
             Send(api, service, "我叫什么？");
@@ -462,7 +461,7 @@ internal static class ServiceTests
             Check(!service.RecordPostMemory(owner, MemoryKind.Letter, post, "重复曝光", scope) &&
                 service.GetMemoryNodes(id).Count(n => n.Kind == MemoryKind.Letter) == 1, "canonical provenance deduplicates by article and kind");
             Send(api, service, "你之前写给我的来信是关于什么的？");
-            Check(api.LastRequest.Contains("蝴蝶访花") && api.LastRequest.Contains("大鱼最爱") && !api.LastRequest.Contains("小鱼最爱"), "letter and updated identity reach real request");
+            Check(!api.LastRequest.Contains("蝴蝶访花") && api.LastRequest.Contains("大鱼最爱") && !api.LastRequest.Contains("小鱼最爱"), "an old post star does not float automatically with a persona update");
             account.ConnectAsync("other-memory-account", CancellationToken.None).GetAwaiter().GetResult();
             Check(!service.RecordPostMemory(owner, MemoryKind.Reading, post, "过期的摘要", scope) &&
                 !service.GetMemoryNodes(id).Any(n => CompanionService.IsPostMemory(n.Kind)), "previous account's posts are inaccessible on rebind");
@@ -477,7 +476,9 @@ internal static class ServiceTests
 
             // Age one ordinary note directly in an isolated fixture instead of waiting for the wall clock.
             var state = CompanionService.ReadState(path);
-            var unpinned = state.Character(id).Memories.Single(n => n.Text.Contains("象棋"));
+            var unpinned = new MemoryNode{Id=Guid.NewGuid().ToString("N"),Kind=MemoryKind.Interest,
+                Source="主人在聊天中提起",Text="我特别喜欢下象棋"};
+            state.Character(id).Memories.Add(unpinned);
             unpinned.UpdatedUtc = DateTime.UtcNow.AddDays(-45);
             var pinned = state.Character(id).Memories.First(n => n.Pinned);
             pinned.UpdatedUtc = DateTime.UtcNow.AddYears(-10);
@@ -822,6 +823,8 @@ internal static class ServiceTests
             Check(pet.RecordPostMemory(id,MemoryKind.Reading,new ZhihuPost {Title="纸鲸鱼",Url="https://zhuanlan.zhihu.com/p/914"},marker),
                 "synthetic scoped memory ready");
             var state = CompanionService.ReadState(path);
+            state.Character(id).Memories.Add(new MemoryNode{Id=Guid.NewGuid().ToString("N"),Kind=MemoryKind.Shared,
+                Pinned=true,Text=marker,Source="主人在聊天中要求记住",Binding=account.ReadingScope,UpdatedUtc=DateTime.UtcNow});
             state.LearningDay = BeijingTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             state.LearningAttempts = 6;
             File.WriteAllText(path,json.Serialize(state),Encoding.UTF8);
@@ -897,8 +900,8 @@ internal static class ServiceTests
             var signal = new TaskCompletionSource<string>();
             upgraded.MemoriesLearned += id => signal.TrySetResult(id);
             var server = api.AcceptOne();
-            upgraded.StartMemoryLearning();
-            Check(server.Wait(7000) && signal.Task.Wait(5000) && signal.Task.Result == owner, "startup automatically extracts existing user transcript");
+            var legacyJob=upgraded.LearnPendingMemoriesAsync(ct);
+            Check(server.Wait(7000) && legacyJob.Wait(5000) && signal.Task.Wait(5000) && signal.Task.Result == owner, "older-format extraction fixture reads an existing transcript");
             upgraded.StopMemoryLearning();
             var learned = upgraded.GetMemoryNodes(owner).Where(n => n.LearnedWith != null).ToList();
             Check(learned.Count == 2 && learned.All(n => n.LearningKind == "focus" && !n.Pinned && n.LearnedWith == "model-v1" &&
@@ -925,15 +928,15 @@ internal static class ServiceTests
             Check(!fresh.IsModelTaskCurrent(before), "model switch and return invalidates prior model ticket");
 
             // New messages trigger asynchronous learning through the normal chat path after startup.
-            fresh.StartMemoryLearning();
             api.Body = "{\"choices\":[{\"message\":{\"content\":\"确实挺费劲。\"}}]}";
             Send(api, fresh, "这周末打算参加第一次陶艺体验课。");
             api.Body = WrapModel(new { notes = new[] { new {kind="shared", topic="陶艺体验",summary="计划周末第一次去上陶艺体验课。",
                 evidence=new[] { new {turn=1, quote="这周末打算参加第一次陶艺体验课"} } } } });
             var done = new TaskCompletionSource<bool>(); fresh.MemoriesLearned += id => done.TrySetResult(true);
             server = api.AcceptOne();
-            Check(server.Wait(7000) && done.Task.Wait(5000) && fresh.GetMemoryNodes(owner).Any(n => n.Topic == "陶艺体验"),
-                "fresh ordinary chat schedules extraction after reply is already delivered");
+            legacyJob=fresh.LearnPendingMemoriesAsync(ct);
+            Check(server.Wait(7000) && legacyJob.Wait(5000) && done.Task.Wait(5000) && fresh.GetMemoryNodes(owner).Any(n => n.Topic == "陶艺体验"),
+                "older-format extraction retains stable model provenance");
             fresh.StopMemoryLearning();
             var last = new CompanionService("default", dir);
             ResetLearningTime(dir);

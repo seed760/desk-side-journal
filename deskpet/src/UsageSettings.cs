@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -55,9 +56,30 @@ namespace ZhihuPet
             BinaryRow(notebook, "待办文字整理", p => p.ModelAgenda, (p, v) => p.ModelAgenda = v,
                 "本机整理", "智能整理", "用本机规则把交代拆成草稿，加入前可编辑。",
                 "复杂交代可交给模型拆分。已有待办和简单倒计时由本机处理。");
-            var memory = Paper.Text("聊天记忆由她分批整理，已有星点可在「记忆」里查看。", 12, Paper.Soft);
-            memory.Margin = new Thickness(2, 3, 0, 7);
-            form.Children.Add(memory);
+            var diary = UsageGroup(form, "她的日记本");
+            var frequencies = new[] { "manual", "light", "normal", "frequent" };
+            UsageRow(diary, "回看旧日记", p => Array.IndexOf(frequencies, p.DiaryReviewFrequency),
+                (p, i) => p.DiaryReviewFrequency = frequencies[i],
+                new[] { "仅手动", "每周", "每天", "每六小时" },
+                new[] { "想请她回看旧页时，可以点下面的按钮。", "桌宠运行时，每隔七天可复核一小批旧页。",
+                    "桌宠运行时，每隔一天可复核一小批旧页。", "桌宠运行时，每隔六小时可复核一小批旧页。" });
+            var note = Paper.Text("新聊天照常分批写成日记。回看旧页时，她可以改变一颗记忆星的亮度，也可以让它留在原处。", 12, Paper.Soft);
+            diary.Children.Add(note);
+            var status = Paper.Text("", 12, Paper.Soft);
+            var review = Paper.Button("现在整理", null);
+            review.HorizontalAlignment = HorizontalAlignment.Left;
+            review.Click += async delegate {
+                review.IsEnabled = false;
+                status.Text = "她在翻手记……";
+                try {
+                    await service.ReviewDiaryAsync(CancellationToken.None);
+                    status.Text = service.MemoryLearningStatus;
+                } catch (OperationCanceledException) {
+                    status.Text = "这次整理已结束。";
+                } finally { review.IsEnabled = true; }
+            };
+            diary.Children.Add(review);
+            diary.Children.Add(status);
         }
 
         private static StackPanel UsageGroup(Panel form, string title)
@@ -84,7 +106,7 @@ namespace ZhihuPet
         }
 
         private void UsageRow(Panel group, string name, Func<DesktopPreferences, int> read, Action<DesktopPreferences, int> write,
-            string[] labels, string[] details, Action saved)
+            string[] labels, string[] details, Action saved = null)
         {
             var heading = Paper.Text(name, 14, Paper.Ink, true);
             heading.Margin = new Thickness(0, 10, 0, 5);

@@ -1,0 +1,306 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace ZhihuPet
+{
+    internal sealed class DiaryRevision
+    {
+        public string Text { get; set; }
+        public string Reason { get; set; }
+        public string AtUtc { get; set; }
+        public int Strength { get; set; }
+        public string State { get; set; }
+    }
+
+    internal sealed class DiaryPage
+    {
+        public string Id { get; set; }
+        public string Title { get; set; }
+        public string Text { get; set; }
+        public string Kind { get; set; }
+        public string State { get; set; }
+        public string Reason { get; set; }
+        public string UpdatedAtUtc { get; set; }
+        public int Strength { get; set; }
+        public List<string> Aliases { get; set; }
+        public List<string> EvidenceIds { get; set; }
+        public List<DiaryRevision> Revisions { get; set; }
+        public bool UserEdited { get; set; }
+        public string CorrectionId { get; set; }
+        public ChatEntry CorrectionAccess { get; set; }
+        public ChatEntry ContextAccess { get; set; }
+        public List<string> RestrictedSourceIds { get; set; }
+    }
+
+    internal sealed class DiaryLink
+    {
+        public ChatEntry ContextAccess { get; set; }
+        public List<string> RestrictedSourceIds { get; set; }
+        public string FromId { get; set; }
+        public string ToId { get; set; }
+        public string Kind { get; set; }
+        public string Reason { get; set; }
+        public List<string> EvidenceIds { get; set; }
+    }
+
+    internal sealed class DiaryVisit
+    {
+        public string PageId { get; set; }
+        public string Kind { get; set; }
+        public string AtUtc { get; set; }
+    }
+
+    internal class DiaryWorldSnapshot
+    {
+        public long Revision { get; set; }
+        public List<DiaryPage> Pages { get; set; }
+        public List<DiaryLink> Links { get; set; }
+        public List<DiaryVisit> Visits { get; set; }
+        public DiaryWorldSnapshot()
+        {
+            Pages=new List<DiaryPage>(); Links=new List<DiaryLink>(); Visits=new List<DiaryVisit>();
+        }
+    }
+
+    internal sealed class StoredDiary : DiaryWorldSnapshot
+    {
+        public int ReviewOffset { get; set; }
+    }
+
+    internal sealed class DiaryEvidence
+    {
+        public string Id { get; set; }
+        public string Role { get; set; }
+        public string AtUtc { get; set; }
+        public string Text { get; set; }
+        public bool Letter { get; set; }
+        public bool Forwarded { get; set; }
+        public bool HasImage { get; set; }
+        internal ChatEntry Entry, Partner;
+        internal ChatLetter OriginLetter;
+        internal int Order;
+        internal bool Considered {
+            get { return Entry!=null ? Entry.DiaryConsidered : OriginLetter==null || OriginLetter.DiaryConsidered; }
+            set { if (Entry!=null) Entry.DiaryConsidered=value; else if (OriginLetter!=null) OriginLetter.DiaryConsidered=value; }
+        }
+    }
+
+    internal sealed class DiaryWorkBatch
+    {
+        public long Revision { get; set; }
+        public List<DiaryPage> Pages = new List<DiaryPage>();
+        public List<DiaryLink> Links = new List<DiaryLink>();
+        public List<DiaryEvidence> Sources = new List<DiaryEvidence>();
+        public List<DiaryEvidence> Previous = new List<DiaryEvidence>();
+        internal string Owner, Scope;
+        internal long PersonaRevision, ModelRevision;
+        internal bool Review;
+        internal bool Correctable;
+        internal string FailureReason;
+        internal bool Decline(string explanation,bool correctable=false)
+        {
+            FailureReason=explanation;
+            Correctable=correctable;
+            return false;
+        }
+        internal int PermissionRevision;
+        internal int NextReviewOffset;
+    }
+
+    public sealed partial class CompanionService
+    {
+        internal event Action<string> DiaryWorldChanged;
+        private void NotifyDiaryWorld(string owner)
+        { var changed=DiaryWorldChanged; if (changed!=null) changed(owner); }
+        private static string NewDiaryId(string prefix) { return prefix+Guid.NewGuid().ToString("N"); }
+        private static string DiaryTime(DateTime? moment)
+        { return moment.HasValue ? moment.Value.ToUniversalTime().ToString("o",CultureInfo.InvariantCulture) : null; }
+        private static bool EnsureDiaryAddresses(StoredPersona owner)
+        {
+            bool changed=false;
+            foreach (var row in owner.Turns.Where(x=>String.IsNullOrEmpty(x.DiaryMessageId))) {
+                row.DiaryMessageId=NewDiaryId(row.Role=="user" ? "u" : "a"); changed=true;
+            }
+            if (owner.Letters!=null) foreach (var row in owner.Letters.Where(l=>l.Body!=null && String.IsNullOrEmpty(l.DiaryMessageId))) {
+                row.DiaryMessageId=NewDiaryId("l"); changed=true;
+            }
+            return changed;
+        }
+
+        // A read-side projection of the permanent journal. Source text lives only in the transcript.
+        // Rebuild the projection with today's account permissions; no search snippet bypasses it.
+        private sealed class DiaryArchive
+        {
+            internal readonly Dictionary<string,DiaryEvidence> Evidence=new Dictionary<string,DiaryEvidence>(StringComparer.Ordinal);
+            internal readonly Dictionary<string,DiaryPage> Pages=new Dictionary<string,DiaryPage>(StringComparer.Ordinal);
+            internal readonly List<DiaryEvidence> Ordered=new List<DiaryEvidence>();
+            internal readonly DiaryWorldSnapshot World=new DiaryWorldSnapshot();
+            internal DiaryArchive(CompanionService service,StoredPersona owner)
+            {
+                string scope=service.Zhihu.ReadingScope;
+                var letters=(owner.Letters ?? new List<ChatLetter>()).Where(l=>l.DiaryMessageId!=null && !l.DiaryForgotten &&
+                    service.VisibleLetter(l,scope) && !(l.Binding==null && DesktopOccasion.Receipt.IsMatch(l.Receipt ?? "")));
+                var notes=owner.Memories.ToLookup(n=>n.Id);
+                long firstRound=Math.Max(owner.CompletedRounds,owner.Turns.Count/2)-owner.Turns.Count/2;
+                var groups=letters.Where(l=>l.MemoryId==null || notes[l.MemoryId].Any(n=>VisibleMemory(n,scope,DateTime.UtcNow,service.Zhihu) &&
+                    n.Text==Clip(l.Body,MaxMemoryText))).ToLookup(l=>(int)Math.Max(0,Math.Min(owner.Turns.Count/2,l.AfterRound-firstRound)));
+                for (int i=0;i<=owner.Turns.Count;i+=2) {
+                    var incoming=groups[i/2].OrderBy(l=>l.SentAtUtc).ToList();
+                    var question=i<owner.Turns.Count ? owner.Turns[i] : null;
+                    var answer=question==null ? null : owner.Turns[i+1];
+                    int k=0;
+                    while (k<incoming.Count && (question==null || !(incoming[k].SentAtUtc>question.SentAtUtc))) AddLetter(incoming[k++]);
+                    bool allowed=question!=null && !question.DiarySuperseded && !answer.DiarySuperseded && service.CanReplayOriginalEntry(owner,question,scope) &&
+                        service.CanReplayOriginalEntry(owner,answer,scope) && !ZhihuChatRequest.IsUnverifiedProfileAnswer(question,answer);
+                    bool independent=question!=null && service.IndependentDiaryQuestion(owner,question,answer,scope) &&
+                        !ZhihuChatRequest.IsUnverifiedProfileAnswer(question,answer);
+                    if ((allowed || independent) && question.DiaryMessageId!=null) Add(new DiaryEvidence { Id=question.DiaryMessageId,Role="user",
+                        Text=question.Content,AtUtc=DiaryTime(question.SentAtUtc),HasImage=question.PictureId!=null,
+                        Entry=question,Partner=answer,Forwarded=question.ForwardedQuote });
+                    while (k<incoming.Count) AddLetter(incoming[k++]);
+                    // The next real input records exactly how much of the reply was visible.
+                    // Until then a reply may still be animating on the desktop.
+                    if (!allowed || answer.Silent || answer.DiaryMessageId==null || i+2>=owner.Turns.Count && answer.DiaryShown==null) continue;
+                    var lengths=i+2<owner.Turns.Count ? owner.Turns[i+2].PreviousVisibleLengths ?? answer.DiaryShown : answer.DiaryShown;
+                    string seen=ReplyExposure.Visible(answer,lengths);
+                    if (String.IsNullOrWhiteSpace(seen) || ContainsMisplacedToolMarkup(seen)) continue;
+                    Add(new DiaryEvidence {Id=answer.DiaryMessageId,Role="assistant",Text=seen,AtUtc=DiaryTime(answer.SentAtUtc),
+                        HasImage=seen==answer.Content && (answer.PictureId!=null || answer.Artwork!=null),Entry=answer,Partner=question});
+                }
+                if (owner.Diary==null) return;
+                World.Revision=owner.Diary.Revision;
+                foreach (var p in owner.Diary.Pages.Where(p=>p.UserEdited && p.CorrectionId!=null && p.CorrectionAccess!=null &&
+                    service.CanReadDiaryCorrection(owner,p,scope)))
+                    Add(new DiaryEvidence {Id=p.CorrectionId,Role="user",Text=p.Text,AtUtc=p.UpdatedAtUtc});
+                foreach (var p in owner.Diary.Pages) if (p.EvidenceIds!=null && p.EvidenceIds.Count>0 && p.EvidenceIds.All(Evidence.ContainsKey) &&
+                    service.WritingAccessAllowed(owner,p.ContextAccess,scope) && (p.RestrictedSourceIds==null || p.RestrictedSourceIds.All(Evidence.ContainsKey))) Pages[p.Id]=p;
+                // Permission inheritance is a greatest fixed point. A diary can legitimately recur in
+                // its own subsequent conversation. Only a missing/withdrawn dependency invalidates it.
+                var affected=new Dictionary<string,List<string>>(StringComparer.Ordinal);
+                var invalid=new Queue<string>();
+                foreach (var p in Pages.Values) foreach (var source in p.EvidenceIds) {
+                    var row=Evidence[source];
+                    foreach (var dep in Dependencies(row)) {
+                        List<string> children;
+                        if (!affected.TryGetValue(dep,out children)) affected[dep]=children=new List<string>();
+                        children.Add(p.Id);
+                        if (!Pages.ContainsKey(dep)) invalid.Enqueue(p.Id);
+                    }
+                }
+                while (invalid.Count>0) {
+                    string id=invalid.Dequeue();
+                    List<string> kids;
+                    if (Pages.Remove(id) && affected.TryGetValue(id,out kids)) foreach (var child in kids) invalid.Enqueue(child);
+                }
+                foreach (var e in Ordered.Where(e=>Dependencies(e).Any(dep=>!Pages.ContainsKey(dep))).ToList()) Evidence.Remove(e.Id);
+                Ordered.RemoveAll(e=>!Evidence.ContainsKey(e.Id));
+                World.Pages=Pages.Values.ToList();
+                World.Links=owner.Diary.Links.Where(l=>Pages.ContainsKey(l.FromId) && Pages.ContainsKey(l.ToId) &&
+                    l.EvidenceIds!=null && l.EvidenceIds.All(Evidence.ContainsKey) && service.WritingAccessAllowed(owner,l.ContextAccess,scope) &&
+                    (l.RestrictedSourceIds==null || l.RestrictedSourceIds.All(Evidence.ContainsKey))).ToList();
+                World.Visits=owner.Diary.Visits.Where(v=>Pages.ContainsKey(v.PageId)).ToList();
+            }
+            private static IEnumerable<string> Dependencies(DiaryEvidence e)
+            {
+                if (e.Entry==null) yield break;
+                if (e.Entry.DiaryPageIds!=null) foreach (var id in e.Entry.DiaryPageIds) yield return id;
+                if (e.Role!="user" && e.Partner.DiaryPageIds!=null) foreach (var id in e.Partner.DiaryPageIds) yield return id;
+            }
+            private void Add(DiaryEvidence row)
+            {
+                if (Evidence.ContainsKey(row.Id)) return;
+                row.Order=Ordered.Count; Ordered.Add(row); Evidence.Add(row.Id,row);
+            }
+            private void AddLetter(ChatLetter l)
+            { Add(new DiaryEvidence {Id=l.DiaryMessageId,Role="assistant",Letter=true,Text=l.Body,AtUtc=DiaryTime(l.SentAtUtc),OriginLetter=l}); }
+        }
+
+        internal DiaryWorldSnapshot BuildDiaryWorld(StoredPersona owner)
+        { return owner.Diary==null || owner.Diary.Pages.Count==0 ? new DiaryWorldSnapshot {Revision=owner.Diary==null ? 0 : owner.Diary.Revision} : new DiaryArchive(this,owner).World; }
+
+        // A correction has its own user-written source, while keeping every account/source
+        // restriction attached to the original. A removed or unauthorized origin closes it.
+        private bool CanReadDiaryCorrection(StoredPersona owner,DiaryPage page,string scope)
+        {
+            var access=page.CorrectionAccess;
+            if (access==null || access.ExcludeFromContext || !CanUseProfileEntry(access,scope)) return false;
+            foreach (string id in access.MemoryIds ?? new List<string>()) {
+                var n=owner.Memories.FirstOrDefault(m=>m.Id==id);
+                if (n==null || n.DiarySuperseded && n.SupersededByDiaryPage!=page.Id || n.Binding!=null && n.Binding!=scope ||
+                    !ReadingAccess.Allowed(n.ReadAccess,Zhihu,n.Binding!=null && IsPostMemory(n.Kind) && n.LearningKind!="discussion")) return false;
+            }
+            return true;
+        }
+
+        private bool WritingAccessAllowed(StoredPersona owner,ChatEntry access,string scope)
+        {
+            if (access==null) return true;
+            return CanReplayOriginalEntry(owner,access,scope) &&
+                (access.MemoryIds==null || access.MemoryIds.All(id=>owner.Memories.Any(n=>n.Id==id)));
+        }
+
+        internal DiaryWorldSnapshot GetDiaryWorld(string personaId)
+        { return Access(s=>BuildDiaryWorld(s.Character(personaId))); }
+
+        internal List<DiaryEvidence> GetDiaryEvidence(string personaId,string pageId)
+        {
+            return Access(s=>{
+                var archive=new DiaryArchive(this,s.Character(personaId));
+                DiaryPage page;
+                return pageId!=null && archive.Pages.TryGetValue(pageId,out page)
+                    ? page.EvidenceIds.Select(id=>archive.Evidence[id]).OrderBy(e=>e.Order).ToList() : new List<DiaryEvidence>();
+            });
+        }
+
+        internal DiaryWorkBatch GetDiaryWork(string personaId,int maxSources,bool markedOnly=false)
+        {
+            bool migrated=false;
+            return Access(s=>{
+                var owner=s.Character(personaId);
+                migrated=EnsureDiaryAddresses(owner);
+                var archive=new DiaryArchive(this,owner);
+                var batch=NewDiaryBatch(s,owner,archive);
+                Func<DiaryEvidence,bool> marked=e=>e.Entry!=null && (e.Entry.DiaryMarked || e.Partner.DiaryMarked);
+                var pending=archive.Ordered.Where(e=>!e.Considered && (!markedOnly || marked(e))).ToList();
+                int limit=Math.Max(1,Math.Min(80,maxSources));
+                var ordinary=archive.World.Revision%2==0 ? pending.AsEnumerable().Reverse() : pending.AsEnumerable();
+                var fresh=pending.Where(marked).Reverse().Concat(ordinary).Distinct().Take(limit).OrderBy(e=>e.Order).ToList();
+                batch.Sources=fresh;
+                var freshIds=new HashSet<string>(fresh.Select(e=>e.Id));
+                var nearby=new HashSet<int>(fresh.SelectMany(e=>Enumerable.Range(Math.Max(0,e.Order-3),e.Order-Math.Max(0,e.Order-3))));
+                batch.Previous=archive.Ordered.Where(e=>nearby.Contains(e.Order) && !freshIds.Contains(e.Id)).Take(16).ToList();
+                var targets=new HashSet<string>(fresh.Where(e=>e.Entry!=null).SelectMany(e=>new[]{e.Entry.DiaryReviewTarget,e.Partner.DiaryReviewTarget}).Where(id=>id!=null));
+                var pairedIds=new HashSet<string>(fresh.Where(e=>e.Partner!=null).Select(e=>e.Partner.DiaryMessageId));
+                batch.Pages=archive.World.Pages.Where(p=>targets.Contains(p.Id)).Concat(archive.World.Pages.Where(p=>p.EvidenceIds.Any(pairedIds.Contains)))
+                    .Concat(archive.World.Pages.Where(p=>p.Strength>70).OrderByDescending(p=>p.Strength)).Distinct().Take(14).ToList();
+                var ids=new HashSet<string>(batch.Pages.Select(p=>p.Id));
+                batch.Links=archive.World.Links.Where(l=>ids.Contains(l.FromId) && ids.Contains(l.ToId)).ToList();
+                return batch;
+            },true,result=>migrated);
+        }
+
+        private DiaryWorkBatch NewDiaryBatch(CompanionState s,StoredPersona owner,DiaryArchive archive)
+        { return new DiaryWorkBatch {Revision=archive.World.Revision,Owner=owner.Id,Scope=Zhihu.ReadingScope,PermissionRevision=Zhihu.Revision,PersonaRevision=s.PersonaRevision,ModelRevision=s.ModelRevision}; }
+
+        internal DiaryWorkBatch GetDiaryReview(string personaId,int limit)
+        {
+            return Access(s=>{
+                var owner=s.Character(personaId);
+                var archive=new DiaryArchive(this,owner);
+                var batch=NewDiaryBatch(s,owner,archive);
+                batch.Review=true;
+                var pages=archive.World.Pages.OrderBy(p=>p.Id,StringComparer.Ordinal).ToList();
+                if (pages.Count==0) return batch;
+                int start=owner.Diary.ReviewOffset%pages.Count;
+                for (int i=0;i<Math.Min(pages.Count,Math.Min(3,Math.Max(limit,1)));i++) batch.Pages.Add(pages[(start+i)%pages.Count]);
+                batch.NextReviewOffset=(start+batch.Pages.Count)%pages.Count;
+                batch.Previous=batch.Pages.SelectMany(p=>p.EvidenceIds).Distinct().Select(id=>archive.Evidence[id]).OrderBy(e=>e.Order).ToList();
+                var ids=new HashSet<string>(batch.Pages.Select(p=>p.Id));
+                batch.Links=archive.World.Links.Where(l=>ids.Contains(l.FromId) && ids.Contains(l.ToId)).ToList();
+                return batch;
+            });
+        }
+    }
+}

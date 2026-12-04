@@ -201,8 +201,7 @@ internal static class VoiceWorkshopTests
             "Withdrawing an adopted suggestion should also retire the original proposal");
         foreach (var instruction in new[] { "以后说正事先给我结论。", "以后问技术你先说明原因。" })
         {
-            var mock = Model(server,"好。");
-            service.SendAsync(instruction,CancellationToken.None).GetAwaiter().GetResult(); mock.GetAwaiter().GetResult();
+            service.SendAsync("记住："+instruction,CancellationToken.None).GetAwaiter().GetResult();
             Check(service.GetMemoryNodes(persona).Any(n => CompanionService.IsInteractionPreference(n) &&
                 n.Text.Contains(instruction.TrimEnd('。'))),"Explicit lasting preferences remain distinguishable from draft suggestions");
         }
