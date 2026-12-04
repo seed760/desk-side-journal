@@ -16,4 +16,13 @@ foreach ($name in @('model-usage.md', 'companion-roadmap.md', 'memory-and-recall
         if (!(Test-Path -LiteralPath $target -PathType Leaf)) { throw ('Missing link from ' + $name + ': ' + $target) }
     }
 }
-Write-Output "Model usage inventory matches v$version. Inventory, roadmap and memory guide links resolve."
+
+# Task numbers are used to assign work. Every index entry must lead to one section in the same order.
+$roadmap = [IO.File]::ReadAllText((Join-Path (Split-Path $doc) 'companion-roadmap.md'))
+$index = [regex]::Match($roadmap, '(?m)(?:^\|[ \t]*[0-9]+[ \t]*\|[^\r\n]*\r?\n)+').Value
+$listed = @([regex]::Matches($index, '(?m)^\|[ \t]*([0-9]+)[ \t]*\|') | ForEach-Object { $_.Groups[1].Value })
+$sections = @([regex]::Matches($roadmap, '(?m)^##[ \t]+([0-9]+)[^\S\r\n]+') | ForEach-Object { $_.Groups[1].Value })
+if (!$listed.Count -or ($listed -join ',') -ne ($sections -join ',') -or (@($listed | Select-Object -Unique).Count -ne $listed.Count)) {
+    throw 'Roadmap task numbers in the index must match unique numbered sections.'
+}
+Write-Output "Model usage inventory matches v$version. Document links and $($listed.Count) roadmap task numbers resolve."
