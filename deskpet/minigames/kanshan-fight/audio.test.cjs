@@ -15,7 +15,7 @@ function replaceGlobal(t, key, value) {
     });
 }
 
-function setup(t) {
+function setup(t, storage) {
     let now = 1000;
     const voices = [], plays = [];
     class FakeAudio {
@@ -35,7 +35,7 @@ function setup(t) {
     }
     replaceGlobal(t, "Audio", FakeAudio);
     t.mock.method(performance, "now", () => now);
-    const sound = new FightAudio();
+    const sound = new FightAudio(storage);
     return {
         sound, voices, plays,
         voice: cue => voices.find(voice => voice.cue === cue),
@@ -44,6 +44,80 @@ function setup(t) {
         send(...types) { sound.playEvents(types.map(type => ({ type }))); }
     };
 }
+
+test("each action has an independent live gain and the whole mix can be saved as the next default", t => {
+    const data = new Map();
+    const storage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) };
+    const h = setup(t, storage);
+    assert.deepEqual(cues.map(cue => h.sound.volumePercent(cue)), [34, 50, 24, 30, 19]);
+    const levels = [100, 82, 0, 17, 65];
+    cues.forEach((cue, i) => h.sound.setVolumePercent(cue, levels[i]));
+    assert.deepEqual(cues.map(cue => h.voice(cue).volume), levels.map(level => level / 100));
+    assert.equal(data.size, 0);
+    assert.equal(h.sound.saveVolumes(), true);
+    assert.equal(data.size, 1);
+    h.sound.setVolumePercent("swing", 3);
+    const reopened = new FightAudio(storage);
+    assert.deepEqual(cues.map(cue => reopened.volumePercent(cue)), levels);
+    assert.deepEqual(h.voices.slice(5).map(sample => sample.volume),
+        h.voices.slice(5).map(sample => reopened.volumePercent(sample.cue) / 100));
+});
+
+test("corrupt values and unavailable storage leave the mixer usable", t => {
+    let record = "{";
+    const storage = {
+        getItem() { return record; },
+        setItem() { throw new Error("storage full"); }
+    };
+    const h = setup(t, storage);
+    assert.equal(h.sound.volumePercent("swing"), 34);
+    record = JSON.stringify({ swing: -5, hit: 101, block: 0, break: "40", wave: 80 });
+    const partial = new FightAudio(storage);
+    assert.deepEqual(cues.map(cue => partial.volumePercent(cue)), [34, 50, 0, 30, 80]);
+    partial.setVolumePercent("hit", NaN);
+    assert.equal(partial.volumePercent("hit"), 50);
+    partial.setVolumePercent("wave", 72.4);
+    partial.setVolumePercent("hit", 150);
+    partial.setVolumePercent("swing", -12);
+    assert.deepEqual(cues.map(cue => partial.volumePercent(cue)), [0, 100, 0, 30, 72]);
+    assert.equal(partial.saveVolumes(), false);
+    assert.equal(partial.volumePercent("hit"), 100);
+    assert.equal(new FightAudio().saveVolumes(), false);
+    const blocked = new FightAudio({ getItem() { throw new Error("storage blocked"); } });
+    assert.equal(blocked.volumePercent("wave"), 19);
+});
+
+test("preview repeats the chosen combat sample at its current gain and respects mute", t => {
+    const h = setup(t);
+    h.sound.setVolumePercent("hit", 88);
+    h.sound.preview("hit");
+    assert.equal(h.voice("hit").volume, .88);
+    h.voice("hit").currentTime = .1;
+    h.sound.preview("hit");
+    assert.equal(h.voice("hit").currentTime, 0);
+    h.sound.preview("swing");
+    assert.deepEqual(h.plays, ["hit", "hit", "swing"]);
+    assert.deepEqual(h.active(), ["swing"]);
+    h.sound.setEnabled(false);
+    h.sound.preview("wave");
+    assert.deepEqual(h.active(), []);
+    assert.equal(h.plays.length, 3);
+});
+
+test("zero volume stops a voice, frees its slot and lets audible events win priority", t => {
+    const h = setup(t);
+    h.sound.unlock();
+    h.send("block");
+    h.send("hit");
+    h.send("stagger");
+    h.sound.setVolumePercent("hit", 0);
+    assert.deepEqual(h.active(), ["block", "break"]);
+    h.send("hit", "wave");
+    assert.deepEqual(h.active(), ["block", "break", "wave"]);
+    h.sound.preview("hit");
+    assert.deepEqual(h.active(), []);
+    assert.deepEqual(h.plays, ["block", "hit", "break", "wave"]);
+});
 
 test("sound requires a gesture and muting cuts off combat playback immediately", t => {
     const h = setup(t);
@@ -155,7 +229,7 @@ test("muting also cancels a round-end chime scheduled to start later", t => {
     assert.equal(oscillator.start.mock.callCount(), 1);
 });
 
-test("all five offline combat cues are distinct PCM clips with headroom for overlapping hits", t => {
+test("all five offline combat cues are distinct PCM clips with headroom at the factory mix", t => {
     const h = setup(t);
     const payloads = [];
     const peaks = [];
@@ -188,5 +262,5 @@ test("all five offline combat cues are distinct PCM clips with headroom for over
     }
     const loudestThree = peaks.sort((a, b) => b - a).slice(0, 3);
     const combinedPeak = loudestThree.reduce((sum, peak) => sum + peak, 0);
-    assert.ok(combinedPeak < .8, "three simultaneous combat cues must leave headroom for the round chime");
+    assert.ok(combinedPeak < .8, "the factory mix leaves headroom for the round chime with three combat cues");
 });

@@ -1,17 +1,26 @@
 (function () {
     "use strict";
 
-    // Highest priority first. The three loudest voices together stay below
-    // full scale even with a round-end cue playing over the last hit.
-    const VOLUMES = { break: .30, hit: .32, block: .24, wave: .19, swing: .16 };
-    const PRIORITY = Object.keys(VOLUMES);
+    // Highest combat priority first. Percentages drive both previews and combat.
+    const DEFAULT_VOLUMES = { break: 30, hit: 50, block: 24, wave: 19, swing: 34 };
+    const VOLUME_KEY = "kanshan-fight.volumes.v1";
+    const PRIORITY = Object.keys(DEFAULT_VOLUMES);
     const VOICE_LIMIT = 3;
     const REPEAT_MS = 55;
 
     class FightAudio {
-        constructor() {
+        constructor(storage = null) {
             this.enabled = true;
             this.unlocked = false;
+            this.storage = storage;
+            this.volumes = { ...DEFAULT_VOLUMES };
+            try {
+                const saved = JSON.parse(storage?.getItem(VOLUME_KEY) ?? "null");
+                for (const name of PRIORITY) {
+                    const value = saved?.[name];
+                    if (Number.isInteger(value) && value >= 0 && value <= 100) this.volumes[name] = value;
+                }
+            } catch (_) { }
             this.samples = new Map();
             this.active = new Map();
             this.lastPlayed = new Map();
@@ -21,13 +30,46 @@
             for (const name of PRIORITY) {
                 const sample = new Audio("assets/audio/" + name + ".wav");
                 sample.preload = "auto";
-                sample.volume = VOLUMES[name];
+                sample.volume = this.volumes[name] / 100;
                 sample.onended = () => {
                     if (sample.ended) this.active.delete(name);
                 };
                 sample.onerror = () => this.active.delete(name);
                 this.samples.set(name, sample);
             }
+        }
+
+        volumePercent(name) {
+            return PRIORITY.includes(name) ? this.volumes[name] : undefined;
+        }
+
+        setVolumePercent(name, percent) {
+            if (!PRIORITY.includes(name) || !Number.isFinite(percent)) return;
+            const value = Math.max(0, Math.min(100, Math.round(percent)));
+            this.volumes[name] = value;
+            const sample = this.samples.get(name);
+            if (!sample) return;
+            sample.volume = value / 100;
+            if (value === 0 && this.active.has(name)) {
+                sample.pause();
+                this.active.delete(name);
+            }
+        }
+
+        saveVolumes() {
+            if (!this.storage) return false;
+            try {
+                this.storage.setItem(VOLUME_KEY, JSON.stringify(this.volumes));
+                return true;
+            } catch (_) { return false; }
+        }
+
+        preview(name) {
+            if (!this.enabled || !this.samples.has(name)) return;
+            this.stop();
+            if (this.volumes[name] === 0) return;
+            this.unlock();
+            this.playSample(name);
         }
 
         unlock() {
@@ -45,7 +87,7 @@
             if (!this.enabled || !this.unlocked || !events.length) return;
             const sounds = new Set(events.map(event =>
                 event.type === "stagger" || (event.type === "block" && event.count === 2) ? "break" : event.type));
-            const name = PRIORITY.find(candidate => sounds.has(candidate));
+            const name = PRIORITY.find(candidate => sounds.has(candidate) && this.volumes[candidate] > 0);
             const sample = this.samples.get(name);
             if (!sample || sample.error || sample.readyState < 2) return;
             const now = performance.now();
@@ -58,6 +100,11 @@
                 this.active.delete(weakest);
             }
             this.lastPlayed.set(name, now);
+            this.playSample(name);
+        }
+
+        playSample(name) {
+            const sample = this.samples.get(name);
             try {
                 sample.currentTime = 0;
                 const playing = sample.play();

@@ -14,10 +14,14 @@
     const arena = new FightArena($("world"));
     let ready = false, artFailed = false, paused = false;
     let previousFrame = 0;
-    const audio = new FightAudio();
+    const audio = new FightAudio(storage);
+    const volumeDialog = $("volume-dialog");
+    const volumeNames = { swing: "出拳", hit: "受击", block: "格挡", break: "失衡", wave: "发波" };
+    let resumeAfterVolume = false;
+    function dialogOpen() { return $("guide").open || volumeDialog.open; }
     try { audio.setEnabled(storage.getItem("kanshan-fight.sound") !== "off"); } catch (_) { }
     const controls = bindFightControls($("world"), document.querySelectorAll("[data-key]"),
-        () => game.phase === "fighting" && !paused && !$("guide").open,
+        () => game.phase === "fighting" && !paused && !dialogOpen(),
         () => $("arena").focus({ preventScroll: true }));
     const chips = Array.from(document.querySelectorAll(".round-chip"));
     const hud = {};
@@ -48,6 +52,8 @@
         $("sound").setAttribute("aria-label", label);
         $("sound").title = label;
         $("sound").querySelector("use").setAttribute("href", audio.enabled ? "#audio" : "#silent");
+        $("volume-muted").hidden = audio.enabled;
+        for (const button of volumeDialog.querySelectorAll("[data-preview]")) button.disabled = !audio.enabled;
     }
 
     function syncHud() {
@@ -129,7 +135,7 @@
     }
     function advance() {
         if (artFailed) { loadArt(); return; }
-        if (!ready || $("guide").open) return;
+        if (!ready || dialogOpen()) return;
         controls.clear();
         if (paused) { setPause(false); return; }
         if (game.phase === "finished") {
@@ -177,21 +183,80 @@
 
     $("action").addEventListener("click", advance);
     $("pause").addEventListener("click", () => setPause(true));
-    $("sound").addEventListener("click", () => {
-        audio.setEnabled(!audio.enabled);
+    function setSound(enabled) {
+        audio.setEnabled(enabled);
         try { storage.setItem("kanshan-fight.sound", audio.enabled ? "on" : "off"); } catch (_) { }
         updateSound(); audio.unlock(); audio.tone(460, 600, .13);
+    }
+    $("sound").addEventListener("click", () => setSound(!audio.enabled));
+    $("volume-unmute").addEventListener("click", () => {
+        setSound(true);
+        volumeDialog.querySelector("[data-preview]").focus();
+    });
+
+    for (const [name, labelText] of Object.entries(volumeNames)) {
+        const row = $("volume-row").content.cloneNode(true);
+        const label = row.querySelector("label"), input = row.querySelector("input");
+        const output = row.querySelector("output"), preview = row.querySelector("button");
+        input.id = "volume-" + name;
+        input.dataset.volume = name;
+        input.value = audio.volumePercent(name);
+        label.htmlFor = input.id;
+        label.textContent = labelText;
+        output.setAttribute("for", input.id);
+        output.value = input.value + "%";
+        preview.dataset.preview = name;
+        preview.setAttribute("aria-label", "试听" + labelText);
+        preview.addEventListener("click", () => audio.preview(name));
+        input.addEventListener("input", () => {
+            audio.setVolumePercent(name, input.valueAsNumber);
+            output.value = input.value + "%";
+            $("volume-status").textContent = "";
+            $("volume-values").hidden = true;
+        });
+        $("volume-list").append(row);
+    }
+    $("volume-open").addEventListener("click", () => {
+        resumeAfterVolume = game.phase === "fighting" && !paused;
+        setPause(true);
+        $("volume-status").textContent = "";
+        $("volume-values").hidden = true;
+        volumeDialog.showModal();
+        volumeDialog.querySelector("input[type=range]").focus();
+    });
+    $("volume-save").addEventListener("click", () => {
+        $("volume-status").textContent = audio.saveVolumes()
+            ? "已设为默认，下次打开游戏会沿用。" : "本机存储不可用，这组音量本次仍然有效。";
+    });
+    $("volume-copy").addEventListener("click", async () => {
+        const values = Object.entries(volumeNames).map(([name, label]) => label + " " + audio.volumePercent(name) + "%").join("，");
+        try {
+            await navigator.clipboard.writeText(values);
+            $("volume-status").textContent = "已复制这组音量。";
+        } catch (_) {
+            const field = $("volume-values");
+            field.value = values;
+            field.hidden = false;
+            field.focus(); field.select();
+            $("volume-status").textContent = "已选中数值，按 Ctrl+C 复制。";
+        }
+    });
+    $("volume-close").addEventListener("click", () => volumeDialog.close());
+    volumeDialog.addEventListener("close", () => {
+        audio.stop();
+        if (resumeAfterVolume && !document.hidden) setPause(false);
+        resumeAfterVolume = false;
     });
     $("help").addEventListener("click", () => {
         setPause(true);
         $("guide").showModal();
     });
-    const pauseOnLeave = () => { controls.clear(); setPause(true); };
+    const pauseOnLeave = () => { resumeAfterVolume = false; controls.clear(); setPause(true); };
     window.addEventListener("blur", pauseOnLeave);
     document.addEventListener("visibilitychange", () => { if (document.hidden) pauseOnLeave(); });
 
     window.addEventListener("keydown", event => {
-        if (event.ctrlKey || event.metaKey || event.altKey || $("guide").open) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || dialogOpen()) return;
         if (["KeyP", "Escape"].includes(event.code) && game.phase === "fighting") {
             event.preventDefault();
             if (!event.repeat) setPause(!paused);

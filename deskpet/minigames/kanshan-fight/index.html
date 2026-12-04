@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f2e8">
-  <title>看山快打 · v0.3.3</title>
+  <title>看山快打 · v0.3.4</title>
   <link rel="icon" href="assets/hero-idle.png">
   <link rel="stylesheet" href="style.css">
   <script src="engine.js" defer></script>
@@ -19,6 +19,7 @@
     <symbol id="mountain" viewBox="0 0 24 24"><path d="m2 19 8-14 4.5 8 2.5-4 5 10Zm5-8 3 2 2-2"/></symbol>
     <symbol id="audio" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
     <symbol id="silent" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4Zm5 4 6 6m0-6-6 6"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h8m4 0h6M3 17h3m4 0h11"/><circle cx="13" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
     <symbol id="pause-icon" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.5"/></symbol>
     <symbol id="guide-icon" viewBox="0 0 24 24"><path d="M3 5c4-1 6-.5 9 2 3-2.5 5-3 9-2v14c-4-1-6-.5-9 1-3-1.5-5-2-9-1ZM12 7v13"/></symbol>
     <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
@@ -27,11 +28,12 @@
     <header class="mast">
       <div class="brand">
         <span class="seal" aria-hidden="true">武</span>
-        <div><h1>看山<span>快打</span></h1><p>单人街机 <i></i> v0.3.3</p></div>
+        <div><h1>看山<span>快打</span></h1><p>单人街机 <i></i> v0.3.4</p></div>
       </div>
       <div class="utilities">
         <div class="wallet" title="本机累计赢得的快打蓝币"><img src="assets/token.svg" alt=""><span id="wallet-label">我的蓝币</span><strong id="balance">0</strong></div>
         <button class="icon-btn" id="sound" type="button" aria-label="关闭音效" title="关闭音效" aria-pressed="true"><svg><use href="#audio"/></svg></button>
+        <button class="icon-btn volume-opener" id="volume-open" type="button" aria-label="动作音量" title="动作音量" aria-haspopup="dialog" aria-controls="volume-dialog"><svg aria-hidden="true"><use href="#sliders"/></svg><span>动作音量</span></button>
         <button class="icon-btn" id="help" type="button" aria-label="操作说明" title="操作说明"><svg><use href="#guide-icon"/></svg></button>
       </div>
     </header>
@@ -80,6 +82,24 @@
     </section>
     <p class="wallet-notice" id="wallet-notice" role="status" hidden></p>
   </main>
+  <dialog id="volume-dialog" aria-labelledby="volume-title" aria-describedby="volume-hint">
+    <button class="close" id="volume-close" type="button" aria-label="关闭动作音量">×</button>
+    <h2 id="volume-title">动作音量</h2>
+    <p id="volume-hint">拖动后可试听，也可回擂台试打。设为默认后，下次打开仍用这组音量。</p>
+    <div id="volume-muted" hidden>游戏已静音 <button id="volume-unmute" type="button">开启声音</button></div>
+    <div id="volume-list"></div>
+    <template id="volume-row">
+      <div class="volume-row">
+        <label></label><input type="range" min="0" max="100" step="1"><output></output><button type="button">试听</button>
+      </div>
+    </template>
+    <div class="volume-actions">
+      <button type="button" id="volume-copy">复制数值</button>
+      <button class="action" type="button" id="volume-save">设为默认</button>
+    </div>
+    <p class="volume-status" id="volume-status" role="status"></p>
+    <input id="volume-values" aria-label="可复制的动作音量" readonly hidden>
+  </dialog>
   <dialog id="guide" aria-labelledby="guide-title">
     <form method="dialog"><button class="close" aria-label="关闭操作说明">×</button></form>
     <h2 id="guide-title">招式指南</h2>
