@@ -29,7 +29,7 @@ namespace ZhihuPet
             return Access(s=>RankDiaryPages(BuildDiaryWorld(s.Character(personaId)),query,limit));
         }
 
-        internal static List<DiaryPage> RankDiaryPages(DiaryWorldSnapshot world,string query,int limit)
+        internal static List<DiaryPage> RankDiaryPages(DiaryWorldSnapshot world,string query,int? limit=null)
         {
             if (String.IsNullOrWhiteSpace(query)) return new List<DiaryPage>();
             query=query.Trim();
@@ -70,8 +70,9 @@ namespace ZhihuPet
                 double prior; scores.TryGetValue(other,out prior);
                 scores[other]=Math.Max(prior,score*0.32);
             }
-            return world.Pages.Where(p=>scores.ContainsKey(p.Id)).OrderByDescending(p=>scores[p.Id])
-                .ThenBy(p=>p.Id,StringComparer.Ordinal).Take(Math.Max(1,Math.Min(limit,30))).ToList();
+            var ranked=world.Pages.Where(p=>scores.ContainsKey(p.Id)).OrderByDescending(p=>scores[p.Id])
+                .ThenBy(p=>p.Id,StringComparer.Ordinal);
+            return limit.HasValue ? ranked.Take(Math.Max(1,Math.Min(limit.Value,30))).ToList() : ranked.ToList();
         }
 
         internal ChatEntry DiaryReceipt(string personaId,IEnumerable<string> pageIds)
@@ -114,7 +115,7 @@ namespace ZhihuPet
                 read(e.OriginLetter.ReadAccess);
                 if (e.OriginLetter.MemoryId!=null) notes.Add(e.OriginLetter.MemoryId);
             }
-            foreach (var n in owner.Memories.Where(n=>notes.Contains(n.Id))) {
+            foreach (var n in NotebookNotes(owner).Where(n=>notes.Contains(n.Id))) {
                 receipt.ReadingScope=n.Binding ?? receipt.ReadingScope;
                 read(n.ReadAccess);
             }

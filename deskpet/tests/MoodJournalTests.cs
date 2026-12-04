@@ -119,7 +119,7 @@ internal static class MoodJournalTests
                 Find<TextBox>(journal).Single(b => Equals(b.Tag,state.PersonaId)).Text = words;
                 Find<Button>(journal).Single(b => Equals(b.Content,"发送")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(journal.WaitingForReply,"The ordinary Send button starts the conversation.");
-                journal.OpenSettingsPart("memory"); journal.UpdateLayout();
+                journal.OpenSettingsPart("relationship"); journal.UpdateLayout();
                 var card = Find<MoodJournalCard>(journal).Single();
                 WaitFor(() => Find<TextBlock>(card).Any(b => b.Text == "平常 · 暂无已记录的心情"),"The settings page opens at baseline before the reply.");
                 WaitFor(() => arrived.IsSet,"All expected surface and isolated model requests are in flight together before either reply.");
@@ -152,7 +152,7 @@ internal static class MoodJournalTests
             journal.ShutdownPanel(); journal = null;
             var reopened = new CompanionService("说话很轻的同桌。",directory,account);
             journal = new DeskPanel(reopened) { ShowActivated=false, ShowInTaskbar=false, Opacity=0 };
-            journal.OpenSettingsPart("memory"); journal.Show(); journal.UpdateLayout();
+            journal.OpenSettingsPart("relationship"); journal.Show(); journal.UpdateLayout();
             var restored = Find<MoodJournalCard>(journal).Single();
             Check(Find<TextBlock>(restored).Any(b => b.Text == label) &&
                 Find<TextBlock>(restored).Any(b => b.Text.Contains(detail) && b.Text.Contains("聊天判读")), "Reopening the same store restores the displayed mood and its evidence.");
@@ -221,7 +221,7 @@ internal static class MoodJournalTests
             };
             var journal = new DeskPanel(service);
             try {
-                journal.OpenSettingsPart("memory"); journal.Show(); journal.UpdateLayout();
+                journal.OpenSettingsPart("relationship"); journal.Show(); journal.UpdateLayout();
                 var card = Find<MoodJournalCard>(journal).Single();
                 Check(Find<TextBlock>(card).Any(b => b.Text == "平常 · 暂无已记录的心情"), "An empty ledger is identified explicitly.");
                 var clock = (DispatcherTimer)typeof(MoodJournalCard).GetField("clock", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(card);

@@ -124,6 +124,7 @@ namespace ZhihuPet
         public DateTime? DiaryRetryAfterUtc { get; set; }
         public StoredDiary Diary { get; set; }
         public List<MemoryNode> Memories { get; set; }
+        public List<MemoryNode> NotebookArchive { get; set; }
         public List<string> RemovedLearningTopics { get; set; }
         public Dictionary<string, WorkshopRule> VoiceRules { get; set; }
         public List<string> DismissedVoiceSuggestions { get; set; }
@@ -439,14 +440,12 @@ namespace ZhihuPet
                 var command = !forwarded && image == null && discussion == null ? ChatMemoryCommand.Parse(userText) : null;
                 if (command != null)
                 {
-                    bool diaryChanged=false;
                     var confirmation=Access(s => {
                         cancellation.ThrowIfCancellationRequested();
                         if (s.ConversationRevision != atStart.ConversationRevision)
                             throw new OperationCanceledException("会话已发生变化，请再试一次。");
                         var owner = s.Character(atStart.PersonaId);
                         string response=ApplyDiaryCommand(s,owner,command);
-                        diaryChanged=response!=null;
                         if (response==null) response=ApplyMemoryCommand(owner,command,Zhihu.ReadingScope);
                         question.ExcludeFromContext = true;
                         var receipt = new ChatEntry { Role = "assistant", Content = response };
@@ -454,7 +453,7 @@ namespace ZhihuPet
                         s.ConversationRevision++;
                         return receipt;
                     }, true, cleanPictures: true);
-                    if (diaryChanged) NotifyDiaryWorld(atStart.PersonaId);
+                    NotifyDiaryWorld(atStart.PersonaId);
                     return confirmation;
                 }
                 bool timeInHistory = plainChat && PreviousChatTime.IsQuestion(userText,persona,question.SentAtUtc.Value);
@@ -823,7 +822,7 @@ namespace ZhihuPet
                     // Their own words still tell the model what a follow-up such as “发张她的图” refers to.
                     bool ordinaryQuestion = !history[i].ForwardedQuote && history[i].DiscussionExcerpt == null && history[i].PictureId == null;
                     if (history[i].ReadingScope != null || history[i].ProfilePermissions != null || history[i].MemoryIds != null &&
-                        persona.Memories.Any(n => history[i].MemoryIds.Contains(n.Id) && (n.ReadAccess != null || n.Binding != null)))
+                        NotebookNotes(persona).Any(n => history[i].MemoryIds.Contains(n.Id) && (n.ReadAccess != null || n.Binding != null)))
                         continue;
                     if (!ordinaryQuestion && !(forwarded && i == history.Count-2)) continue;
                     reply = "";
@@ -857,7 +856,7 @@ namespace ZhihuPet
                     if (requestedProfilePermissions != null && entry.ProfilePermissions != null)
                         requestedProfilePermissions.UnionWith(entry.ProfilePermissions);
                     if (entry.MemoryIds == null) continue;
-                    foreach (var note in persona.Memories.Where(n => entry.MemoryIds.Contains(n.Id))) {
+                    foreach (var note in NotebookNotes(persona).Where(n => entry.MemoryIds.Contains(n.Id))) {
                         if (note.Binding != null) usesScopedHistory = true;
                         if (requestedProfilePermissions != null && note.ReadAccess != null && note.ReadAccess.Sources != null)
                             requestedProfilePermissions.UnionWith(note.ReadAccess.Sources);
@@ -1260,6 +1259,7 @@ namespace ZhihuPet
                 || !state.Characters.Any(p => p != null && p.Id == state.PersonaId)
                 || state.Apis.Any(a => a == null || String.IsNullOrWhiteSpace(a.Id))
                 || state.Characters.Any(p => p == null || p.Memories == null || p.Memories.Any(n => !ValidStoredMemory(n)) ||
+                    (p.NotebookArchive != null && p.NotebookArchive.Any(n => !ValidStoredMemory(n))) ||
                     (p.SharedMoments != null && (p.SharedMoments.Count>48 || p.SharedMoments.Any(m => !SharedMoment.Valid(m)))) ||
                     !DialogueBond.Valid(p) ||
                     !ValidLetters(p) || p.Turns == null || p.Turns.Count % 2 != 0 ||

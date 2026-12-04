@@ -48,7 +48,7 @@ namespace ZhihuPet
     {
         private bool HiddenReadingEvidence(StoredPersona owner, ChatEntry entry)
         {
-            return entry.MemoryIds != null && owner.Memories.Any(n => n.Binding != null && IsPostMemory(n.Kind) &&
+            return entry.MemoryIds != null && NotebookNotes(owner).Any(n => n.Binding != null && IsPostMemory(n.Kind) &&
                 entry.MemoryIds.Contains(n.Id) && !ReadingAccess.Allowed(n.ReadAccess,Zhihu,n.LearningKind != "discussion"));
         }
 
@@ -60,7 +60,7 @@ namespace ZhihuPet
                 bool changed = false;
                 foreach (var owner in s.Characters)
                 {
-                    foreach (var node in owner.Memories.Where(n => n.ReadAccess == null && n.Binding != null &&
+                    foreach (var node in NotebookNotes(owner).Where(n => n.ReadAccess == null && n.Binding != null &&
                         IsPostMemory(n.Kind) && n.LearningKind != "discussion"))
                     {
                         var entry = scoped[node.Binding + "." + owner.Id + "|" + ZhihuOfficialClient.PostKey(node.Url)].FirstOrDefault();

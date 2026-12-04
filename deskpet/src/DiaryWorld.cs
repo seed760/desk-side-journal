@@ -16,6 +16,8 @@ namespace ZhihuPet
 
     internal sealed class DiaryPage
     {
+        // Only the window's read projection carries a notebook record.
+        internal MemoryNode NotebookSource;
         public string Id { get; set; }
         public string Title { get; set; }
         public string Text { get; set; }
@@ -142,9 +144,9 @@ namespace ZhihuPet
                 string scope=service.Zhihu.ReadingScope;
                 var letters=(owner.Letters ?? new List<ChatLetter>()).Where(l=>l.DiaryMessageId!=null && !l.DiaryForgotten &&
                     service.VisibleLetter(l,scope) && !(l.Binding==null && DesktopOccasion.Receipt.IsMatch(l.Receipt ?? "")));
-                var notes=owner.Memories.ToLookup(n=>n.Id);
+                var notes=NotebookNotes(owner).ToLookup(n=>n.Id);
                 long firstRound=Math.Max(owner.CompletedRounds,owner.Turns.Count/2)-owner.Turns.Count/2;
-                var groups=letters.Where(l=>l.MemoryId==null || notes[l.MemoryId].Any(n=>VisibleMemory(n,scope,DateTime.UtcNow,service.Zhihu) &&
+                var groups=letters.Where(l=>l.MemoryId==null || notes[l.MemoryId].Any(n=>NotebookAccessAllowed(n,scope,service.Zhihu) &&
                     n.Text==Clip(l.Body,MaxMemoryText))).ToLookup(l=>(int)Math.Max(0,Math.Min(owner.Turns.Count/2,l.AfterRound-firstRound)));
                 for (int i=0;i<=owner.Turns.Count;i+=2) {
                     var incoming=groups[i/2].OrderBy(l=>l.SentAtUtc).ToList();
@@ -227,7 +229,7 @@ namespace ZhihuPet
             var access=page.CorrectionAccess;
             if (access==null || access.ExcludeFromContext || !CanUseProfileEntry(access,scope)) return false;
             foreach (string id in access.MemoryIds ?? new List<string>()) {
-                var n=owner.Memories.FirstOrDefault(m=>m.Id==id);
+                var n=NotebookNotes(owner).FirstOrDefault(m=>m.Id==id);
                 if (n==null || n.DiarySuperseded && n.SupersededByDiaryPage!=page.Id || n.Binding!=null && n.Binding!=scope ||
                     !ReadingAccess.Allowed(n.ReadAccess,Zhihu,n.Binding!=null && IsPostMemory(n.Kind) && n.LearningKind!="discussion")) return false;
             }
@@ -238,7 +240,7 @@ namespace ZhihuPet
         {
             if (access==null) return true;
             return CanReplayOriginalEntry(owner,access,scope) &&
-                (access.MemoryIds==null || access.MemoryIds.All(id=>owner.Memories.Any(n=>n.Id==id)));
+                (access.MemoryIds==null || access.MemoryIds.All(id=>NotebookNotes(owner).Any(n=>n.Id==id)));
         }
 
         internal DiaryWorldSnapshot GetDiaryWorld(string personaId)

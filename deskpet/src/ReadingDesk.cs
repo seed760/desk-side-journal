@@ -78,7 +78,7 @@ namespace ZhihuPet
             Dispatcher.BeginInvoke(new Action(delegate {
                 lastReading = null;
                 ExpirePostDrafts();
-                if (!quitting && currentPage == "settings" && (settingsPart == "reading" || settingsPart == "memory"))
+                if (!quitting && currentPage == "settings" && (settingsPart == "reading" || settingsPart == "relationship"))
                     RefreshStage();
             }));
         }

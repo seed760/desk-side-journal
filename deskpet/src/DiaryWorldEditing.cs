@@ -37,7 +37,7 @@ namespace ZhihuPet
                 var contextSources=new HashSet<string>(allowedEvidence);
                 foreach (var p in batch.Pages) allowedEvidence.UnionWith(p.EvidenceIds);
                 var inputAccess=MakeDiaryReceipt(owner,archive,authorizedPages,contextSources);
-                if (inputAccess.MemoryIds!=null) inputAccess.MemoryIds.RemoveAll(id=>!owner.Memories.Any(n=>n.Id==id && (n.Binding!=null || n.ReadAccess!=null)));
+                if (inputAccess.MemoryIds!=null) inputAccess.MemoryIds.RemoveAll(id=>!NotebookNotes(owner).Any(n=>n.Id==id && (n.Binding!=null || n.ReadAccess!=null)));
                 inputAccess.DiaryPageIds=null;
                 if (inputAccess.ReadingScope==null && inputAccess.ProfilePermissions==null && inputAccess.ProfileWebOwner==null &&
                     (inputAccess.MemoryIds==null || inputAccess.MemoryIds.Count==0)) inputAccess=null;
@@ -211,7 +211,7 @@ namespace ZhihuPet
                     l.DiaryForgotten=true; l.DiaryConsidered=true;
                     if (l.MemoryId!=null) legacyOrigins.Add(l.MemoryId);
                 }
-                foreach (var n in owner.Memories.Where(n=>legacyOrigins.Contains(n.Id))) {
+                foreach (var n in NotebookNotes(owner).Where(n=>legacyOrigins.Contains(n.Id))) {
                     n.DiarySuperseded=true; n.SupersededByDiaryPage=title==null ? null : page.Id;
                 }
                 if (title==null) {
@@ -223,6 +223,10 @@ namespace ZhihuPet
                     page.Revisions.Add(PreviousVersion(page));
                     page.Title=title; page.Text=text; page.UserEdited=true;
                     page.CorrectionId=NewDiaryId("c"); page.CorrectionAccess=correctedAccess;
+                    // The old source is deliberately superseded below this page. Its permissions
+                    // live on in CorrectionAccess. Unrelated restricted inputs still gate the page.
+                    page.ContextAccess=null;
+                    if (page.RestrictedSourceIds!=null) page.RestrictedSourceIds.RemoveAll(sources.Contains);
                     page.EvidenceIds=new List<string>{page.CorrectionId};
                     page.Reason="主人在日记页更正了这段记载。"; page.State="已更正";
                     page.Aliases=new List<string>(); page.UpdatedAtUtc=DiaryTime(DateTime.UtcNow);

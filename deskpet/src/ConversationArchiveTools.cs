@@ -23,7 +23,7 @@ namespace ZhihuPet
         {
             if (entry.ExcludeFromContext || !CanUseProfileEntry(entry,scope)) return false;
             if (entry.MemoryIds==null || entry.MemoryIds.Count==0) return true;
-            foreach (var note in owner.Memories.Where(n => entry.MemoryIds.Contains(n.Id))) {
+            foreach (var note in NotebookNotes(owner).Where(n => entry.MemoryIds.Contains(n.Id))) {
                 if (note.DiarySuperseded || note.Binding!=null && note.Binding!=scope || !ReadingAccess.Allowed(note.ReadAccess,Zhihu,
                     note.Binding!=null && IsPostMemory(note.Kind) && note.LearningKind!="discussion")) return false;
             }
@@ -38,7 +38,7 @@ namespace ZhihuPet
                 !(a.DiarySuperseded || a.DiaryPageIds!=null && a.DiaryPageIds.Count>0) ||
                 q.DiaryPageIds!=null && q.DiaryPageIds.Count>0 || !CanReplayOriginalEntry(owner,q,scope)) return false;
             return new[]{q,a}.All(e=>e.ReadingScope==null && e.ProfilePermissions==null && e.ProfileWebOwner==null &&
-                e.ProfileRequestKey==null && e.ZhihuRead==null && (!owner.Memories.Any(n=>
+                e.ProfileRequestKey==null && e.ZhihuRead==null && (!NotebookNotes(owner).Any(n=>
                     (n.Binding!=null || n.ReadAccess!=null) && e.MemoryIds!=null && e.MemoryIds.Contains(n.Id))));
         }
 
@@ -92,8 +92,8 @@ namespace ZhihuPet
                         var l = letters[nextLetter++];
                         // Desktop occasion text can contain a locally rendered location or task.
                         if (l.Binding==null && DesktopOccasion.Receipt.IsMatch(l.Receipt ?? "")) continue;
-                        if (l.MemoryId!=null && !owner.Memories.Any(n => n.Id==l.MemoryId &&
-                            VisibleMemory(n,scope,DateTime.UtcNow,service.Zhihu) && n.Text==Clip(l.Body,MaxMemoryText))) continue;
+                        if (l.MemoryId!=null && !NotebookNotes(owner).Any(n => n.Id==l.MemoryId &&
+                            NotebookAccessAllowed(n,scope,service.Zhihu) && n.Text==Clip(l.Body,MaxMemoryText))) continue;
                         lines.Add(new ArchiveLine {Role="letter",Text=l.Body,Utc=l.SentAtUtc,Letter=l});
                     }
                     if (i+1>=owner.Turns.Count) continue;
@@ -196,7 +196,7 @@ namespace ZhihuPet
                         receipt.ProfileWebOwner=l.ReadAccess.WebOwner ?? receipt.ProfileWebOwner;
                     }
                 }
-                foreach (var note in owner.Memories.Where(n => ids.Contains(n.Id))) {
+                foreach (var note in NotebookNotes(owner).Where(n => ids.Contains(n.Id))) {
                     receipt.ReadingScope=note.Binding ?? receipt.ReadingScope;
                     if (note.ReadAccess==null) continue;
                     if (note.ReadAccess.Sources!=null) permissions.UnionWith(note.ReadAccess.Sources);

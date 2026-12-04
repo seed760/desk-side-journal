@@ -55,7 +55,9 @@ internal static class ContextUsageTests
                 var restarted=new CompanionService("你是蓝墨。",dir);
                 restarted.StopMemoryLearning();
                 Check(!restarted.GetContextUsage("").IsEstimated && restarted.GetContextUsage("").UsedTokens==3321,"Receipt restored after restart");
-                Check(restarted.GetContextUsage("草稿").IsEstimated && !restarted.GetContextUsage("").IsEstimated,"Draft preview does not overwrite receipt");
+                var draft=restarted.GetContextUsage("草稿");
+                Check(draft.IsEstimated && draft.LastReplyTokens==3321 && draft.CoveredRounds==0 &&
+                    !restarted.GetContextUsage("").IsEstimated,"Draft preview retains the independent provider receipt and cannot imply compaction");
                 Check(restarted.PreviewContextUsage("",true,null).IsEstimated && restarted.PreviewContextUsage("",false,"共读摘录").IsEstimated,
                     "An unsent image or shared post gets a preview even without typed text");
                 restarted.SendAsync("它是金黄色的。",CancellationToken.None).GetAwaiter().GetResult();

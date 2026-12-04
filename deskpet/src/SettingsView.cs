@@ -38,10 +38,10 @@ namespace ZhihuPet
             head.SizeChanged += delegate {
                 DockPanel.SetDock(tabs, head.ActualWidth < 455 ? Dock.Bottom : Dock.Right);
             };
-            foreach (var id in new[] { "api", "usage", "zhihu", "persona", "memory", "sound" })
+            foreach (var id in new[] { "api", "usage", "zhihu", "persona", "relationship", "sound" })
             {
                 var tab = id;
-                var b = Paper.Button(tab == "api" ? "接口" : tab == "usage" ? "用量" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : tab == "memory" ? "记忆" : "声音",
+                var b = Paper.Button(tab == "api" ? "接口" : tab == "usage" ? "用量" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : tab == "relationship" ? "相处" : "声音",
                     delegate { settingsPart = tab; settingsMessage = ""; RefreshStage(); });
                 bool active = id == settingsPart || (id == "zhihu" && settingsPart == "reading");
                 b.Template = Paper.ButtonSkin(3);
@@ -51,7 +51,7 @@ namespace ZhihuPet
                 b.BorderThickness = new Thickness(0, 0, 0, active ? 2 : 1);
                 b.Padding = new Thickness(9, 6, 9, 6); b.Margin = new Thickness(4, 0, 0, 0); tabs.Children.Add(b);
             }
-            head.Children.Add(Paper.Text(settingsPart == "memory" ? "记忆星图" : "设置", settingsPart == "memory" ? 22 : 26, Paper.Ink, true)); Paper.Put(page, head);
+            head.Children.Add(Paper.Text("设置", 26, Paper.Ink, true)); Paper.Put(page, head);
             settingsFeedback = Paper.Text(settingsMessage, 12, settingsError ? Paper.Coral : Paper.Green);
             settingsFeedback.Margin = new Thickness(0, 0, 0, 7);
             if (settingsMessage.Length == 0) settingsFeedback.Visibility = Visibility.Collapsed;
@@ -63,7 +63,7 @@ namespace ZhihuPet
             else if (settingsPart == "reading") BuildReadingDesk(form);
             else if (settingsPart == "persona") BuildPersonaSettings(form);
             else if (settingsPart == "sound") BuildSoundSettings(form);
-            else BuildMemory(form);
+            else if (settingsPart == "relationship") BuildRelationshipSettings(form);
             var scroll = Paper.Scroll(form); scroll.Padding = new Thickness(0, 0, 4, 0);
             Paper.Put(page, Paper.Card(scroll, new Thickness(15, 9, 10, 11), NotebookInserts.Ruled, Paper.Line, 5), 2); return page;
         }
@@ -399,7 +399,7 @@ namespace ZhihuPet
                 }
             }
         }
-        private void BuildMemory(StackPanel form)
+        private void BuildRelationshipSettings(StackPanel form)
         {
             var who = service.ActivePersona; var history = service.History;
             var mood = new MoodJournalCard(service, who.Id,
@@ -408,10 +408,6 @@ namespace ZhihuPet
                 delegate { SettingAction(delegate { service.ClearExperience(who.Id); }, "已放下此刻的心情和待续话头。"); });
             form.Children.Add(mood);
             form.Children.Add(new RelationshipJournalCard(service,who.Id,Confirm));
-            form.Children.Add(new MemoryAtlasView(service, delegate {
-                selectedPersona = who.Id; newPersona = false; settingsPart = "persona";
-                settingsMessage = ""; RefreshStage();
-            }, OpenZhihuBrowser));
             var journal = Paper.Text("聊天记录", 17, Paper.Ink, true);
             journal.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(journal);
             var detail = Paper.Text("这份人设在本机保存了 " + (history.Count / 2) + " 轮问答。聊天会从上次接着走，窗口快满时整理较早的内容，原话仍可在手记中查到。", 12, Paper.Soft);

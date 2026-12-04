@@ -149,11 +149,14 @@ namespace ZhihuPet
                 Click(mini,source); Until(() => lastPage == post.Url);
                 Check(postVisits == 2 && browser.WindowState == WindowState.Normal &&
                     app.Windows.OfType<ZhihuBrowserWindow>().Single() == browser,"Compact chat restores the same browser and opens the article.");
-                panel.OpenSettingsPart("memory"); panel.Show(); panel.UpdateLayout();
-                var star = Buttons(panel).Single(b => AutomationProperties.GetName(b).StartsWith("星点 · 知乎娘来信"));
-                star.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                panel.ShowJournal(new Rect(0,0,1000,780),new Point(10,10),true,delegate { panel.Navigate("chat"); });
+                Buttons(panel).First(b=>AutomationProperties.GetName(b)=="打开她的世界").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var world=panel.OwnedWindows.OfType<DiaryWorldWindow>().Single();
+                Click(world,"查找日记");
+                var note=service.GetDiaryLibrary(service.ActivePersona.Id).Pages.Single(p=>p.NotebookSource!=null && p.NotebookSource.Url==post.Url);
+                Click(world,"翻开日记 · "+note.Title);
                 browser.Navigate(ZhihuBrowserWindow.HomeUrl); Until(() => lastPage == ZhihuBrowserWindow.HomeUrl);
-                Click(panel,"打开原帖 ↗"); Until(() => lastPage == post.Url);
+                Click(world,"打开原帖 ↗"); Until(() => lastPage == post.Url);
                 Check(postVisits == 3, "A letter's memory star also reopens its exact saved article.");
             }
             finally { panel.ShutdownPanel(); }

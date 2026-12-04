@@ -87,13 +87,19 @@ namespace ZhihuPet
             }
             var sample = new ContextInkRing(true);
             var label = Find<TextBlock>(sample).Single();
-            sample.ShowUsage(3000, 1000000, true, true);
-            Check(label.Text == "0.3%" && ((string)sample.ToolTip).Contains("预计") && ((string)sample.ToolTip).Contains("容量"),
+            sample.ShowUsage(new ContextUsageSnapshot {UsedTokens=3000,CapacityTokens=1000000,IsEstimated=true,CapacityIsEstimated=true,LastReplyTokens=12100});
+            Check(label.Text == "≈0.3%" && ((string)sample.ToolTip).Contains("预计") && ((string)sample.ToolTip).Contains("容量") &&
+                ((string)sample.ToolTip).Contains("12,100") && ((string)sample.ToolTip).Contains("没有压缩摘要"),
                 "Small percentages, estimated counts and estimated capacities remain legible");
-            sample.ShowUsage(10000, 10000, false);
-            Check(label.Text == "100%" && !((string)sample.ToolTip).Contains("预计"), "Full circle can display an exact provider measurement");
-            sample.ShowUsage(1, 1000000, true);
-            Check(label.Text == "<0.1%", "Very small nonzero usage stays distinct from zero");
+            sample.ShowUsage(new ContextUsageSnapshot {UsedTokens=13996,CapacityTokens=1000000,CoveredRounds=13});
+            Check(label.Text=="1.4%" && ((string)sample.ToolTip).Contains("上次聊天") &&
+                ((string)sample.ToolTip).Contains("前 13 轮"), "Real low single-digit readings and actual compressed rounds are distinguishable");
+            sample.ShowUsage(new ContextUsageSnapshot {UsedTokens=33132,CapacityTokens=1000000,IsSending=true});
+            Check(label.Text=="3.3%" && ((string)sample.ToolTip).Contains("当前回合"),"Live measured input is identified");
+            sample.ShowUsage(new ContextUsageSnapshot {UsedTokens=10000,CapacityTokens=10000});
+            Check(label.Text == "100%" && ((string)sample.ToolTip).Contains("接口实测"), "Full circle can display an exact provider measurement");
+            sample.ShowUsage(new ContextUsageSnapshot {UsedTokens=1,CapacityTokens=1000000,IsEstimated=true});
+            Check(label.Text == "≈<0.1%", "Very small nonzero usage stays distinct from zero");
             // Count blue pixels in the real vector drawing, including its rotated glass clipping mask.
             double remaining = quill.InkRemaining;
             int lowInk = CountInkPixels(quill, .1), refilled = CountInkPixels(quill, .85);

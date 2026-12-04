@@ -348,7 +348,7 @@ internal static class RelationshipTests
             string other=pet.SavePersona(null,"另外一位","测试");
             Check(pet.RelationshipFor(other).Pages.Count==0,"Relationship must be isolated by persona");
             panel=new DeskPanel(pet){Opacity=0,ShowInTaskbar=false,ShowActivated=false};
-            panel.OpenSettingsPart("memory"); panel.Show(); panel.UpdateLayout();
+            panel.OpenSettingsPart("relationship"); panel.Show(); panel.UpdateLayout();
             var card=Find<RelationshipJournalCard>(panel).Single(); card.IsExpanded=true; panel.UpdateLayout();
             var chess=Find<Expander>(card).First(x=>x.Header.ToString().Contains("三子棋")); chess.IsExpanded=true; panel.UpdateLayout();
             Check(Find<TextBlock>(chess).Any(t=>t.Text.Contains("棋盘记录") && t.Text.Contains("连线经过")),"Journal displays a selectable source with actual board detail");

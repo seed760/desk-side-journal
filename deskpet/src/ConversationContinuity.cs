@@ -51,7 +51,7 @@ namespace ZhihuPet
         private void AddSessionHistory(StoredPersona owner,int start,Dictionary<int,KeyValuePair<string,string>> pairs,
             List<Dictionary<string,string>> messages,List<ConversationHistoryLine> lines,ChatTemporalContext timeline,string scope)
         {
-            var scopedMemoryIds = new HashSet<string>(owner.Memories.Where(n => n.Binding != null || n.ReadAccess != null).Select(n => n.Id));
+            var scopedMemoryIds = new HashSet<string>(NotebookNotes(owner).Where(n => n.Binding != null || n.ReadAccess != null).Select(n => n.Id));
             long firstRound = Math.Max(owner.CompletedRounds, owner.Turns.Count/2) - owner.Turns.Count/2;
             var localStars = owner.Memories.Where(n => n.Kind == MemoryKind.Letter && n.Binding == null && n.ReadAccess == null &&
                 VisibleMemory(n,scope,DateTime.UtcNow,Zhihu)).ToLookup(n => n.Id);

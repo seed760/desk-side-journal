@@ -1164,6 +1164,8 @@ internal static class ServiceTests
                 CompanionService.ContinuityStart(saved)<160,"Checkpoint is saved with the answer; original early and recent turns stay on disk.");
 
             var reopened = new CompanionService("人设",dir);
+            Check(reopened.GetContextUsage("").CoveredRounds==CompanionService.ContinuityStart(saved)/2,
+                "The displayed number of compressed rounds comes from the committed cursor and survives restart.");
             Send(api,reopened,"继续聊聊花盆");
             Check(api.LastRequest.Contains("两人未约定时间") && !api.LastRequest.Contains("【整理请求】") && !api.LastRequest.Contains("试句8号"),
                 "Restart reuses the same saved summary without repeating the summarization request.");

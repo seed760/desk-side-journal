@@ -341,7 +341,6 @@ namespace ZhihuPet
             Add(menu, "打开知乎热榜", delegate { panel.OpenZhihuBrowser(ZhihuBrowserWindow.HotUrl); });
             Add(menu, "允许她自己看知乎", ToggleReading, prefs.AllowZhihuReading);
             Add(menu, "阅读手帐", delegate { OpenPage("reading"); });
-            Add(menu, "记忆星图", delegate { OpenPage("memory"); });
             Add(menu, "待机时分享小知识", delegate
             {
                 try { panel.SetKnowledgeAllowed(prefs.MuteKnowledge); }
@@ -511,7 +510,7 @@ namespace ZhihuPet
             double x = Left + Width * .26 - panel.Width - 8;
             if (x < area.Left) x = Left + Width * .75 + 8;
             panel.ShowJournal(area, new Point(x, Top + Height - panel.Height), !panel.IsVisible, delegate {
-                if (route == "reading" || route == "memory") panel.OpenSettingsPart(route);
+                if (route == "reading") panel.OpenSettingsPart(route);
                 else if (route == "notices") panel.OpenAgendaNotices();
                 else panel.Navigate(route == "journal" ? panel.DesktopPrefs.LastJournalPage : route == "history" ? "chat" : route);
             });

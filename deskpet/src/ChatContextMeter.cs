@@ -31,18 +31,27 @@ namespace ZhihuPet
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                 IsHitTestVisible = false
             };
-            Children.Add(label);
+            Children.Add(new Viewbox { StretchDirection=StretchDirection.DownOnly, Margin=new Thickness(2.5,0,2.5,0), Child=label });
             AutomationProperties.SetName(this, "上下文用量");
         }
 
-        internal void ShowUsage(int used, int capacity, bool estimated, bool estimatedCapacity = false)
+        internal void ShowUsage(ContextUsageSnapshot usage)
         {
+            int used=usage.UsedTokens, capacity=usage.CapacityTokens;
             fraction = Math.Max(0, Math.Min(1, used / (double)capacity));
-            double percent = fraction * 100;
-            label.Text = (percent > 0 && percent < .1) ? "<0.1%" :
-                percent.ToString(percent > 0 && percent < 1 ? "0.0" : "0", CultureInfo.InvariantCulture) + "%";
-            ToolTip = String.Format(CultureInfo.InvariantCulture, "上下文{0} {1:N0} / {2:N0} token{3}\n剩余墨水表示本轮还能容纳的内容。",
-                estimated ? "预计占用" : "占用", used, capacity, estimatedCapacity ? "（容量按兼容接口默认值估算）" : "");
+            double percent = 100.0 * used / capacity;
+            string amount = percent > 100 ? ">100%" : percent > 0 && percent < .1 ? "<0.1%" :
+                percent.ToString(percent < 10 ? "0.#" : "0", CultureInfo.InvariantCulture) + "%";
+            label.Text = (usage.IsEstimated ? "≈" : "") + amount;
+            string source = usage.IsEstimated ? (usage.IsSending ? "当前请求预计输入" : "下一次发送预计输入")
+                : (usage.IsSending ? "当前回合最近一次接口实测" : "上次聊天最后一次接口实测");
+            string hint=String.Format(CultureInfo.InvariantCulture,"{0} {1:N0} / {2:N0} token{3}",source,used,capacity,
+                usage.CapacityIsEstimated ? "（容量按兼容接口默认值估算）" : "");
+            if (usage.IsEstimated && usage.LastReplyTokens>0)
+                hint+=String.Format(CultureInfo.InvariantCulture,"\n上次聊天最后一次接口实测 {0:N0} token。",usage.LastReplyTokens);
+            hint+="\n"+(usage.CoveredRounds==0 ? "当前会话没有压缩摘要。" : "当前摘要已覆盖前 "+usage.CoveredRounds+" 轮聊天。")+
+                "预计输入超过窗口的 85% 时才整理旧对话。";
+            ToolTip=hint;
             AutomationProperties.SetHelpText(this, (string)ToolTip);
             InvalidateVisual();
         }
@@ -190,7 +199,7 @@ namespace ZhihuPet
                 var usage = await Task.Run(() => service.PreviewContextUsage(draft,hasImage,excerpt));
                 if (revision != contextRevision) return;
                 if (usage == null || usage.CapacityTokens <= 0) { contextRing.ShowUnavailable(); return; }
-                contextRing.ShowUsage(usage.UsedTokens, usage.CapacityTokens, usage.IsEstimated, usage.CapacityIsEstimated);
+                contextRing.ShowUsage(usage);
                 contextQuill.SetInk(1 - usage.UsedTokens / (double)usage.CapacityTokens);
             }
             catch (IOException) { if (revision == contextRevision) contextRing.ShowUnavailable(); }

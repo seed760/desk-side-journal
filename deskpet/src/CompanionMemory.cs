@@ -23,6 +23,7 @@ namespace ZhihuPet
         public DateTime UpdatedUtc { get; set; }
         public string LearningKind { get; set; }
         public string Topic { get; set; }
+        public string NotebookTitle { get; set; }
         public string LearnedWith { get; set; }
         public string LearnedProfileId { get; set; }
         public string[] Evidence { get; set; }
@@ -143,16 +144,17 @@ namespace ZhihuPet
 
         private static void PruneMemories(StoredPersona owner, DateTime now)
         {
-            owner.Memories.RemoveAll(n => MemoryStrength(n, now) <= 0);
-            var ordinary = owner.Memories.Where(n => !n.Pinned).ToList();
-            if (ordinary.Count <= MaxOrdinaryMemories) return;
-            foreach (var oldest in ordinary.OrderBy(n => MemoryStrength(n, now)).Take(ordinary.Count - MaxOrdinaryMemories))
-                owner.Memories.Remove(oldest);
+            var ordinary = owner.Memories.Where(n => !n.Pinned).OrderByDescending(n => MemoryStrength(n, now)).ToList();
+            var shelved = ordinary.Where((n,index) => index >= MaxOrdinaryMemories || MemoryStrength(n,now) <= 0).ToList();
+            if (shelved.Count == 0) return;
+            if (owner.NotebookArchive == null) owner.NotebookArchive = new List<MemoryNode>();
+            owner.NotebookArchive.AddRange(shelved);
+            var retired = new HashSet<MemoryNode>(shelved);
+            owner.Memories.RemoveAll(retired.Contains);
         }
 
         private static bool VisibleMemory(MemoryNode n, string binding, DateTime now, ZhihuAccountService account = null)
-        { return !n.DiarySuperseded && (String.IsNullOrEmpty(n.Binding) || n.Binding == binding) &&
-            ReadingAccess.Allowed(n.ReadAccess,account,n.Binding != null && IsPostMemory(n.Kind) && n.LearningKind != "discussion") && MemoryStrength(n, now) > 0; }
+        { return NotebookAccessAllowed(n,binding,account) && MemoryStrength(n, now) > 0; }
 
         private List<MemoryNode> MemorySnapshot(StoredPersona owner, string binding, DateTime now)
         {
@@ -220,48 +222,68 @@ namespace ZhihuPet
             return owner.Persona.Id == personaId && RecordPostMemory(owner, kind, post, text, Zhihu.ReadingScope);
         }
 
-        private MemoryNode MutableNode(StoredPersona owner, string id)
+        private MemoryNode MutableNode(StoredPersona owner,string id,MemoryNode expected)
         {
             if (id == "identity") throw new InvalidOperationException("核心人设请在「人设」中编辑。");
-            var node = owner.Memories.Find(n => n.Id == id && VisibleMemory(n, Zhihu.ReadingScope, DateTime.UtcNow, Zhihu));
-            if (node == null) throw new InvalidOperationException("这条记忆已经变化，请刷新星图。");
+            var node = NotebookNotes(owner).FirstOrDefault(n => n.Id == id && NotebookAccessAllowed(n,Zhihu.ReadingScope,Zhihu));
+            if (expected != null && (node==null || node.UpdatedUtc!=expected.UpdatedUtc || node.Pinned!=expected.Pinned ||
+                node.Text!=expected.Text || node.NotebookTitle!=expected.NotebookTitle)) return null;
+            if (node == null) throw new InvalidOperationException("这条手记已经变化。");
             return node;
         }
 
-        internal void SetMemoryPinned(string personaId, string nodeId, bool pinned)
+        internal bool SetMemoryPinned(string personaId, string nodeId, bool pinned, MemoryNode expected=null)
         {
-            Access(s => {
-                var node = MutableNode(s.Character(personaId), nodeId);
-                if (node.Pinned != pinned) { node.Pinned = pinned; node.UpdatedUtc = DateTime.UtcNow; }
+            bool changed=Access(s => {
+                if (s.PersonaId!=personaId) return false;
+                var owner=s.Character(personaId);
+                var node = MutableNode(owner,nodeId,expected);
+                if (node==null) return false;
+                if (node.Pinned != pinned) {
+                    node.Pinned = pinned; node.UpdatedUtc = DateTime.UtcNow;
+                    if (pinned && owner.NotebookArchive!=null && owner.NotebookArchive.Remove(node)) owner.Memories.Add(node);
+                }
                 return true;
-            }, true);
+            }, true, ok=>ok);
+            if (changed) NotifyDiaryWorld(personaId);
+            return changed;
         }
 
-        internal void EditMemory(string personaId, string nodeId, string text)
+        internal bool EditMemory(string personaId,string nodeId,string text,MemoryNode expected=null,string title=null)
         {
             text = Required(text, "记忆", MaxMemoryText);
-            Access(s => {
+            bool changed=Access(s => {
+                if (s.PersonaId!=personaId) return false;
                 var owner = s.Character(personaId);
-                var node = MutableNode(owner, nodeId);
-                RetireFromContext(owner, node);
-                ApplyCorrection(node, text);
-                if (s.PersonaId == personaId) s.ConversationRevision++;
+                var node = MutableNode(owner,nodeId,expected);
+                if (node==null) return false;
+                if (node.Text!=text) {
+                    RetireFromContext(owner,node);
+                    ApplyCorrection(node,text);
+                }
+                if (title!=null) node.NotebookTitle=title;
+                s.ConversationRevision++;
                 return true;
-            }, true);
-            NotifyRelationship(personaId);
+            }, true, ok=>ok);
+            if (changed) { NotifyRelationship(personaId); NotifyDiaryWorld(personaId); }
+            return changed;
         }
 
-        internal void DeleteMemory(string personaId, string nodeId)
+        internal bool DeleteMemory(string personaId,string nodeId,MemoryNode expected=null)
         {
-            Access(s => {
+            bool changed=Access(s => {
+                if (s.PersonaId!=personaId) return false;
                 var owner = s.Character(personaId);
-                var node = MutableNode(owner, nodeId);
+                var node = MutableNode(owner,nodeId,expected);
+                if (node==null) return false;
                 RetireFromContext(owner, node);
                 owner.Memories.Remove(node);
-                if (s.PersonaId == personaId) s.ConversationRevision++;
+                if (owner.NotebookArchive!=null) owner.NotebookArchive.Remove(node);
+                s.ConversationRevision++;
                 return true;
-            }, true);
-            NotifyRelationship(personaId);
+            }, true, ok=>ok);
+            if (changed) { NotifyRelationship(personaId); NotifyDiaryWorld(personaId); }
+            return changed;
         }
 
         // The transcript is still available to its owner. Stop replaying turns that captured or used a superseded fact.
@@ -275,8 +297,9 @@ namespace ZhihuPet
             if (owner.Letters != null) {
                 var derived = new HashSet<string>(owner.Letters.Where(l => l.Receipt == "quiet:" + node.Id)
                     .Select(l => l.MemoryId));
-                foreach (var star in owner.Memories.Where(n => n != node && n.Kind == MemoryKind.Letter && derived.Contains(n.Id)).ToList()) {
+                foreach (var star in NotebookNotes(owner).Where(n => n != node && n.Kind == MemoryKind.Letter && derived.Contains(n.Id)).ToList()) {
                     owner.Memories.Remove(star);
+                    if (owner.NotebookArchive!=null) owner.NotebookArchive.Remove(star);
                     RetireFromContext(owner,star);
                 }
             }
@@ -359,17 +382,21 @@ namespace ZhihuPet
                 var saved=SaveUserNote(owner, IsStatedInterest(text) ? MemoryKind.Interest : MemoryKind.Shared, text, true);
                 if (NameGiven.IsMatch(text) && !PrivateDetails.IsMatch(text))
                     SaveMoment(owner,"name",text,saved.UpdatedUtc,saved.Id);
-                return "我记住了。你可以在记忆星图里找到它。";
+                return "我记住了。点我的头像就能找到这条手记。";
             }
-            var visible = owner.Memories.Where(n => VisibleMemory(n, binding, DateTime.UtcNow, Zhihu)).ToList();
+            var visible = NotebookNotes(owner).Where(n => NotebookAccessAllowed(n,binding,Zhihu)).ToList();
             var matches = visible.Where(n => String.Equals(n.Text, command.Target, StringComparison.OrdinalIgnoreCase)).ToList();
             if (matches.Count == 0 && command.Target.Length > 0)
                 matches = visible.Where(n => n.Text.IndexOf(command.Target, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-            if (matches.Count == 0) return "我在这份人设的长期记忆里没找到这条。你可以打开记忆星图看看原句。";
+            if (matches.Count == 0) return "我在这份人设的长期记忆里没找到这条。你可以点我的头像，查查以前的手记。";
             if (matches.Count > 1) return "这几个字能对上好几条记忆。你可以说得具体一点，或者去星图里选中那颗星。";
             var note = matches[0];
             RetireFromContext(owner, note);
-            if (command.Action == "forget") { owner.Memories.Remove(note); return "这条已经从我的长期记忆里移除了。"; }
+            if (command.Action == "forget") {
+                owner.Memories.Remove(note);
+                if (owner.NotebookArchive!=null) owner.NotebookArchive.Remove(note);
+                return "这条已经从我的长期记忆里移除了。";
+            }
             int index = note.Text.IndexOf(command.Target, StringComparison.OrdinalIgnoreCase);
             string corrected = note.Text.Remove(index, command.Target.Length).Insert(index, command.Replacement);
             ApplyCorrection(note, Required(corrected, "更正后的记忆", MaxMemoryText));

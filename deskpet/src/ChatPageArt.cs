@@ -165,8 +165,8 @@ namespace ZhihuPet
         private DiaryWorldWindow diaryWindow;
         private Button DiaryPortrait(FrameworkElement portrait)
         {
-            var button = DiaryWorldWindow.PlainButton(portrait,"打开她的星图",OpenDiaryWorld);
-            button.ToolTip = "看看她的星图"; button.VerticalAlignment = VerticalAlignment.Top;
+            var button = DiaryWorldWindow.PlainButton(portrait,"打开她的世界",OpenDiaryWorld);
+            button.ToolTip = "看看她的世界"; button.VerticalAlignment = VerticalAlignment.Top;
             return button;
         }
         private void OpenDiaryWorld()
@@ -174,7 +174,7 @@ namespace ZhihuPet
             var owner = service.ActivePersona;
             if (diaryWindow != null && diaryWindow.PersonaId != owner.Id) diaryWindow.Close();
             if (diaryWindow != null) { diaryWindow.Activate(); return; }
-            var window = new DiaryWorldWindow(service,owner,id => LocateDiaryMessage(owner.Id,id)) { Owner=this };
+            var window = new DiaryWorldWindow(service,owner,id => LocateDiaryMessage(owner.Id,id),OpenZhihuBrowser) { Owner=this };
             diaryWindow=window;
             window.Closed += delegate { if (diaryWindow==window) diaryWindow=null; };
             window.Show();

@@ -58,7 +58,7 @@ namespace ZhihuPet
                 if (q.ExcludeFromContext || a.ExcludeFromContext || q.ForwardedQuote || a.Silent || q.DiscussionExcerpt != null ||
                     a.ReadingScope != null && !publicSearch || a.ProfilePermissions != null || a.ProfileRequestKey != null ||
                     !CanUseProfileEntry(a,Zhihu.ReadingScope) || HiddenReadingEvidence(owner,a) ||
-                    a.MemoryIds != null && owner.Memories.Any(m => a.MemoryIds.Contains(m.Id) && m.Binding != null) ||
+                    a.MemoryIds != null && NotebookNotes(owner).Any(m => a.MemoryIds.Contains(m.Id) && m.Binding != null) ||
                     ZhihuChatRequest.IsUnverifiedProfileAnswer(q,a)) break;
                 string user = ForRecentLetter(q.Content);
                 string seen = ReplyExposure.BeforeNextInput(history,i,visible);

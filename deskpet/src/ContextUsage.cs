@@ -14,8 +14,8 @@ namespace ZhihuPet
 
     internal sealed class ContextUsageSnapshot
     {
-        internal int UsedTokens, CapacityTokens;
-        internal bool IsEstimated, CapacityIsEstimated;
+        internal int UsedTokens, CapacityTokens, CoveredRounds, LastReplyTokens;
+        internal bool IsEstimated, CapacityIsEstimated, IsSending;
         internal int Percent { get { return (int)Math.Min(100,Math.Round(100.0 * UsedTokens / CapacityTokens)); } }
     }
 
@@ -29,7 +29,7 @@ namespace ZhihuPet
         private sealed class MeterBase
         {
             internal string Persona, Profile, Stamp;
-            internal int Capacity, Preview, Tools, Reported;
+            internal int Capacity, Preview, Tools, Reported, CoveredRounds;
             internal bool CompatibilityWindow;
         }
         private MeterBase meterBase;
@@ -103,16 +103,18 @@ namespace ZhihuPet
                 var receipt=last==null ? null : last.ContextReceipt;
                 var key=MeterProfile(api);
                 basis=new MeterBase { Stamp=stamp, Persona=owner.Id, Profile=key, Capacity=ContextWindowBudget.Capacity(api),
+                    CoveredRounds=ContinuityStart(owner)/2,
                     CompatibilityWindow=api.ContextWindowTokens==0 && !ContextWindowBudget.OfficialWindow(api),
                     Preview=ContextWindowBudget.MeasureMessages(context),
                     Tools=api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl)) ? ToolAllowance(prefs) : 0,
                     Reported=receipt!=null && receipt.Revision==state.ConversationRevision && receipt.ProfileKey==key ? receipt.Tokens : 0 };
                 lock(usageLock) meterBase=basis;
             }
-            var result=new ContextUsageSnapshot { CapacityTokens=basis.Capacity, CapacityIsEstimated=basis.CompatibilityWindow };
+            var result=new ContextUsageSnapshot { CapacityTokens=basis.Capacity, CapacityIsEstimated=basis.CompatibilityWindow,
+                CoveredRounds=basis.CoveredRounds, LastReplyTokens=basis.Reported };
             lock(usageLock) {
                 if (sendGate.CurrentCount==0 && liveContextPersona==basis.Persona && liveContextProfile==basis.Profile && liveContextTokens>0) {
-                    result.UsedTokens=liveContextTokens; result.IsEstimated=liveContextEstimate;
+                    result.UsedTokens=liveContextTokens; result.IsEstimated=liveContextEstimate; result.IsSending=true;
                     return result;
                 }
             }
