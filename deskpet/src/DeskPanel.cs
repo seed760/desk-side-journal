@@ -94,6 +94,7 @@ namespace ZhihuPet
             Reader.SetEnabled(DesktopPrefs.AllowZhihuReading);
             ZhihuAccount.Changed += OnReadingBindingChanged;
             service.LetterDelivered += OnChatLetterDelivered;
+            service.ContextUsageChanged += OnContextUsageChanged;
             ZhihuAccount.Changed += RefreshChatTimeline;
             Title = "知乎娘 · 桌边手记  v" + ReleaseInfo.Version;
             Icon = Art.Portrait;
@@ -154,6 +155,7 @@ namespace ZhihuPet
         }
         private void RefreshStage()
         {
+            ResetContextMeter();
             stage.Children.Clear(); composer = null; chatScroll = null; conversationList = null; chatStatus = null;
             focusDisplay = null; focusToggle = null; focusTask = null; focusLength = null;
             if (miniMode)
@@ -192,6 +194,8 @@ namespace ZhihuPet
             ZhihuAccount.Changed -= OnReadingBindingChanged;
             ZhihuAccount.Changed -= RefreshChatTimeline;
             service.LetterDelivered -= OnChatLetterDelivered;
+            service.ContextUsageChanged -= OnContextUsageChanged;
+            ResetContextMeter();
             Reader.Dispose();
             CloseZhihuBrowser();
             if (sending != null) sending.Cancel();
@@ -229,7 +233,7 @@ namespace ZhihuPet
             var box = composer;
             hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             box.TextChanged += delegate { hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
-            writing.Children.Add(hint); AddPostArrow(writing, hint); Paper.Put(entry, writing);
+            writing.Children.Add(hint); AddPostArrow(writing, hint); Paper.Put(entry, AddContextQuill(writing, false));
             var toolbar = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 3, 0, 0) };
             Paper.Put(entry, toolbar, 1);
             voiceButton = Paper.Button(listening ? "停止" : "语音", ToggleListening);
@@ -245,6 +249,7 @@ namespace ZhihuPet
                 Paper.Button("取消", delegate { if (sending != null) sending.Cancel(); });
             button.MinWidth = 61; button.MinHeight = 27; button.Padding = new Thickness(9, 3, 9, 3);
             DockPanel.SetDock(button,Dock.Right); toolbar.Children.Add(button);
+            DockPanel.SetDock(contextRing, Dock.Right); toolbar.Children.Add(contextRing);
             foot.Children.Add(Paper.Card(entry, new Thickness(8, 6, 8, 6), Paper.White, Paper.ColorOf("#BACEDA"), 10)); Paper.Put(grid, foot, 2);
             FillConversation();
             return grid;

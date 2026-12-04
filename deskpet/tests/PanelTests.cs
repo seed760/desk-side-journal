@@ -52,6 +52,92 @@ namespace ZhihuPet
             Layout(window);
         }
 
+        private static void CheckContextMeter(Window window, CompanionService service)
+        {
+            var input = Find<TextBox>(window).Single(t => AutomationProperties.GetName(t) == "聊天输入框");
+            var send = Find<Button>(window).Single(b => AutomationProperties.GetName(b) == "发送" || Equals(b.Content, "发送"));
+            var ring = Find<ContextInkRing>(window).Single();
+            var quill = Find<ContextQuill>(window).Single();
+            double sendX = send.TranslatePoint(new Point(), window).X;
+            Check(ring.TranslatePoint(new Point(ring.ActualWidth, 0), window).X <= sendX &&
+                quill.TranslatePoint(new Point(), window).X >= input.TranslatePoint(new Point(input.ActualWidth, 0), window).X,
+                "Meter sits left of send; the quill has its own space past the editable text");
+            Check(!quill.IsHitTestVisible && !quill.Focusable && !ring.Focusable, "Meter does not capture editor input");
+
+            string original = input.Text;
+            double lastInk = -1;
+            foreach (string text in new[] { original, new string('猫', 800), original }) {
+                input.Text = text;
+                var expected = service.GetContextUsage(text);
+                double ink = 1 - Math.Min(1, expected.UsedTokens / (double)expected.CapacityTokens);
+                // The Beijing clock in otherwise identical prompts can change by a few tokens between snapshots.
+                double tolerance = 6.0 / expected.CapacityTokens;
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                while ((ring.ToolTip == null || Math.Abs(ink - quill.InkRemaining) > tolerance) && watch.ElapsedMilliseconds < 4000) {
+                    Layout(window); System.Threading.Thread.Sleep(15);
+                }
+                Check(ring.ToolTip != null && Math.Abs(ink - quill.InkRemaining) <= tolerance,
+                    "Visible ink tracks the actual context snapshot for this editor: " + window.Title + " draft=" + text.Length +
+                    " expected=" + ink + " actual=" + quill.InkRemaining + " hint=" + ring.ToolTip);
+                int shown = (int)Math.Round((1 - quill.InkRemaining) * expected.CapacityTokens);
+                Check(((string)ring.ToolTip).Contains(" " + shown.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " / "),
+                    "The number and ink come from exactly the same snapshot");
+                if (lastInk >= 0) Check(text == original ? ink > lastInk : ink < lastInk, "Ink moves in both directions as the request size changes");
+                lastInk = ink;
+            }
+            var sample = new ContextInkRing(true);
+            var label = Find<TextBlock>(sample).Single();
+            sample.ShowUsage(3000, 1000000, true, true);
+            Check(label.Text == "0.3%" && ((string)sample.ToolTip).Contains("预计") && ((string)sample.ToolTip).Contains("容量"),
+                "Small percentages, estimated counts and estimated capacities remain legible");
+            sample.ShowUsage(10000, 10000, false);
+            Check(label.Text == "100%" && !((string)sample.ToolTip).Contains("预计"), "Full circle can display an exact provider measurement");
+            sample.ShowUsage(1, 1000000, true);
+            Check(label.Text == "<0.1%", "Very small nonzero usage stays distinct from zero");
+            // Count blue pixels in the real vector drawing, including its rotated glass clipping mask.
+            double remaining = quill.InkRemaining;
+            int lowInk = CountInkPixels(quill, .1), refilled = CountInkPixels(quill, .85);
+            Check(refilled > lowInk + 20, "A smaller working context visibly refills the transparent barrel (" + lowInk + " to " + refilled + " pixels)");
+            quill.SetInk(remaining);
+            Layout(window);
+        }
+
+        private static void CheckBackgroundUsageChange(Window window, CompanionService service)
+        {
+            var ring = Find<ContextInkRing>(window).Single();
+            string previousProfile = service.ActiveProfile.Id;
+            System.Threading.Tasks.Task.Run(() => service.SaveProfile(null, "窗口测试", "http://127.0.0.1:9999/v1", "test", "", true)).Wait();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!Convert.ToString(ring.ToolTip).Contains("32,768") && watch.ElapsedMilliseconds < 4000) {
+                Layout(window); System.Threading.Thread.Sleep(15);
+            }
+            Check(Convert.ToString(ring.ToolTip).Contains("32,768"), "Background service changes refresh the existing editor without typing");
+            service.SelectProfile(previousProfile);
+            watch.Restart();
+            while (!Convert.ToString(ring.ToolTip).Contains("1,000,000") && watch.ElapsedMilliseconds < 4000) {
+                Layout(window); System.Threading.Thread.Sleep(15);
+            }
+            Check(Convert.ToString(ring.ToolTip).Contains("1,000,000"), "The first profile's own capacity returns on the same editor");
+        }
+
+        private static int CountInkPixels(ContextQuill quill, double remaining)
+        {
+            quill.SetInk(remaining); quill.UpdateLayout();
+            var image = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(quill.ActualWidth * 4),
+                (int)Math.Ceiling(quill.ActualHeight * 4), 384, 384, PixelFormats.Pbgra32);
+            var crop = new DrawingVisual();
+            using (var dc = crop.RenderOpen())
+                dc.DrawRectangle(new VisualBrush(quill) { Stretch = Stretch.Fill }, null, new Rect(new Point(), quill.RenderSize));
+            image.Render(crop);
+            var pixels = new byte[image.PixelWidth * image.PixelHeight * 4];
+            image.CopyPixels(pixels, image.PixelWidth * 4, 0);
+            int count = 0;
+            for (int i = 0; i < pixels.Length; i += 4)
+                if (Math.Abs(pixels[i] - 233) <= 6 && Math.Abs(pixels[i + 1] - 205) <= 6 &&
+                    Math.Abs(pixels[i + 2] - 140) <= 6 && pixels[i + 3] > 248) count++;
+            return count;
+        }
+
         private static void CheckTools(Window mini, DeskPanel panel)
         {
             var buttons = Find<Button>(mini).ToArray();
@@ -124,6 +210,8 @@ namespace ZhihuPet
                 panel.OpenMiniChat(area, toy);
                 Layout(mini);
                 var input = Find<TextBox>(mini).Single();
+                CheckContextMeter(mini, service);
+                CheckBackgroundUsageChange(mini, service);
                 var hint = Find<TextBlock>(mini).Single(t => t.Text == "说点什么…");
                 Check(input.FontFamily.Equals(DesktopBalloon.Face) && hint.FontFamily.Equals(input.FontFamily) &&
                     hint.FontSize == input.FontSize && hint.FontWeight == input.FontWeight,
@@ -144,7 +232,7 @@ namespace ZhihuPet
                 input.Text = "第一行\r\n第二行";
                 Layout(mini);
                 double two = mini.ActualHeight;
-                Check(two > initial + 8, "Second line grows");
+                Check(two > initial + 8, "Second line grows (" + initial + " to " + two + ", editor " + input.ActualHeight + ")");
                 input.Text = new string('知', 180);
                 Layout(mini);
                 double capped = mini.ActualHeight;
@@ -160,6 +248,7 @@ namespace ZhihuPet
                 Click(mini, "查看完整对话");
                 Check(panel.IsVisible && !mini.IsVisible, "History opens as full panel");
                 Layout(panel);
+                CheckContextMeter(panel, service);
                 Check(Find<TextBox>(panel).Any(t => t.Text == "下次还想聊的事"), "Draft shared with history");
                 Check(!Find<TextBlock>(panel).Any(t => t.Text.Contains("deepseek-flash")), "Provider label stays out of the chat footer.");
                 var mic = Find<Button>(panel).Single(b => Equals(b.Content,"语音"));

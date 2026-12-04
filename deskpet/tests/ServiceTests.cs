@@ -351,8 +351,8 @@ internal static class ServiceTests
             for (int i = 0; i < 13; i++) Send(api, service, "第" + i + "轮");
             Send(api, service, "检验上限");
             var limited = json.Deserialize<Dictionary<string,object>>(api.LastRequest);
-            Check(((System.Collections.ICollection)limited["messages"]).Count == 26 && !api.LastRequest.Contains("第一次练习"),
-                "12 recent complete pairs");
+            Check(((System.Collections.ICollection)limited["messages"]).Count > 26 && api.LastRequest.Contains("第一次练习"),
+                "A small request retains early originals beyond the former twelve-pair window.");
             Check(!api.RequestHeaders.Contains("Bearer") && api.RequestHeaders.Contains("POST /v1/chat/completions "),
                 "keyless loopback + complete URL");
             int before = service.History.Count;
@@ -1090,11 +1090,118 @@ internal static class ServiceTests
         Check(timeline.Label("用户发送",now.AddMinutes(-2),"你好").Contains("12-01 23:59") && crossing.Contains("距现在2分钟") && crossing.Contains("时段：凌晨"),"Crossing Beijing midnight only takes the measured two minutes");
     }
 
+    private static void RollingConversation(string dir)
+    {
+        var pet = new CompanionService("人设",dir);
+        string path = Path.Combine(dir,"companion.json");
+        using (var api = new LocalApi()) {
+            pet.SaveProfile(null,"整理回环",api.Url,"local-fixture","",true);
+            var state = CompanionService.ReadState(path);
+            var owner = state.Character(state.PersonaId);
+            owner.PauseEmotionalContinuity = true;
+            var now = DateTime.UtcNow.AddHours(-1);
+            for (int i=0; i<80; i++) {
+                var question = new ChatEntry { Role="user", Content="试句"+i+"号" + new string('云',810), SentAtUtc=now.AddMinutes(i/2), LearningReviewed=true };
+                var answer = new ChatEntry { Role="assistant", Content="应答"+i+"号" + new string('纸',190), SentAtUtc=question.SentAtUtc };
+                owner.Turns.Add(question); owner.Turns.Add(answer);
+            }
+            owner.CompletedRounds = owner.Turns.Count/2;
+            owner.Turns[0].Content = "露台花盆在二楼。";
+            owner.Turns[2].Content = "收藏里的私事不应整理。";
+            owner.Turns[3].ReadingScope = "已解绑的账号";
+            owner.Turns[4].Content = "主动撤回的旧句。";
+            owner.Turns[4].ExcludeFromContext = true;
+            owner.Turns[6].Content = "这是一条转述。";
+            owner.Turns[6].ForwardedQuote = true;
+            var privateStar = new MemoryNode { Id=Guid.NewGuid().ToString("N"), Binding="已解绑的账号", Text="绑定个人收藏的记录",
+                Kind=MemoryKind.Interest, Source="回归测试", UpdatedUtc=now };
+            owner.Memories.Add(privateStar);
+            owner.Turns[8].Content = "只有问题一侧标过来源的旧原话。";
+            owner.Turns[8].MemoryIds = new List<string>{privateStar.Id};
+            File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+            api.Status = "401 Unauthorized";
+            Expect<InvalidOperationException>(() => Send(api,pet,"聊聊窗台吧"));
+            var afterFailure = CompanionService.ReadState(path).Character(owner.Id);
+            Check(afterFailure.Continuity == null && afterFailure.Turns.Count == 160,"Failed compaction leaves the original cursor and archive intact.");
+
+            var requests = new List<string>();
+            api.Status = "200 OK";
+            bool failForeground = true;
+            api.Respond = wire => {
+                requests.Add(wire);
+                bool summary = wire.Contains("【整理请求】");
+                if (!summary && failForeground) api.Status = "503 Service Unavailable";
+                string answer = summary ? "用户说露台花盆在二楼。两人未约定时间。" : "记得花盆。";
+                return new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=answer}}}});
+            };
+            Func<Task> acceptTurn = () => Task.Run(async delegate {
+                do { await api.AcceptOne(); } while (requests.Last().Contains("【整理请求】"));
+            });
+            var accepted = acceptTurn();
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+                Expect<InvalidOperationException>(() => pet.SendAsync("聊聊窗台吧",timeout.Token).GetAwaiter().GetResult());
+            Check(accepted.Wait(2000) && requests.Count >= 2 && CompanionService.ReadState(path).Character(owner.Id).Continuity == null,
+                "Even successful summarization stays uncommitted when the actual foreground chat fails.");
+            requests.Clear();
+            failForeground = false;
+            api.Status = "200 OK";
+            accepted = acceptTurn();
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+                pet.SendAsync("聊聊窗台吧",timeout.Token).GetAwaiter().GetResult();
+            Check(accepted.Wait(2000) && requests.Count >= 2,"A normal chat turn sent both model summarization and the real foreground completion.");
+            string summaries = String.Join("\n",requests.Take(requests.Count-1));
+            Check(summaries.Contains("露台花盆在二楼") && summaries.Contains("【用户转述的原话】") &&
+                !summaries.Contains("收藏里的私事") && !summaries.Contains("主动撤回的旧句") && !summaries.Contains("只有问题一侧标过来源"),
+                "The summarizer receives visible grounded turns, retaining quote attribution and permission boundaries.");
+            string last = requests.Last();
+            Check(last.Contains("两人未约定时间") && last.Contains("试句79号") && !last.Contains("试句8号") &&
+                !last.Contains("收藏里的私事") && !last.Contains("主动撤回的旧句"),"Foreground receives summary plus recent originals once.");
+            var saved = CompanionService.ReadState(path).Character(owner.Id);
+            Check(saved.Turns.Count == 162 && saved.Turns[16].Content.StartsWith("试句8号") && CompanionService.ContinuityStart(saved)>16 &&
+                CompanionService.ContinuityStart(saved)<160,"Checkpoint is saved with the answer; original early and recent turns stay on disk.");
+
+            var reopened = new CompanionService("人设",dir);
+            Send(api,reopened,"继续聊聊花盆");
+            Check(api.LastRequest.Contains("两人未约定时间") && !api.LastRequest.Contains("【整理请求】") && !api.LastRequest.Contains("试句8号"),
+                "Restart reuses the same saved summary without repeating the summarization request.");
+            var agenda = new AgendaStore(dir);
+            agenda.Add("只有当前待办知道的截止日",new DateTimeOffset(2032,5,15,19,40,0,TimeSpan.FromHours(8)),DateTimeOffset.UtcNow);
+            var nextState = CompanionService.ReadState(path);
+            var nextOwner = nextState.Character(owner.Id);
+            for (int i=0; i<40; i++) {
+                nextOwner.Turns.Add(new ChatEntry { Role="user",Content="第二批"+i+new string('芝',730) });
+                nextOwner.Turns.Add(new ChatEntry { Role="assistant",Content="后来也聊过。"});
+                nextOwner.CompletedRounds++;
+            }
+            File.WriteAllText(path,new JavaScriptSerializer().Serialize(nextState));
+            requests.Clear();
+            api.Respond = wire => {
+                requests.Add(wire);
+                string answer = wire.Contains("【整理请求】") ? "更新摘要。用户仍把花盆放在二楼。" : "嗯，记得。";
+                return new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=answer}}}});
+            };
+            accepted = acceptTurn();
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+                reopened.SendAsync("再聊聊窗台",timeout.Token).GetAwaiter().GetResult();
+            Check(accepted.Wait(2000) && requests.Count > 1 && requests[0].Contains("两人未约定时间") &&
+                !requests.Take(requests.Count-1).Any(r => r.Contains("只有当前待办知道的截止日") || r.Contains("2032-05-15")) &&
+                requests.Last().Contains("只有当前待办知道的截止日") && requests.Last().Contains("2032-05-15 19:40") &&
+                requests.Last().Contains("更新摘要") && !requests.Last().Contains("两人未约定时间"),
+                "Recompaction updates exactly the previous summary, leaving the current dated agenda outside compression and in the final request.");
+            reopened.SendAsync("记住：露台花盆在二楼",CancellationToken.None).GetAwaiter().GetResult();
+            reopened.SendAsync("忘掉：露台花盆在二楼",CancellationToken.None).GetAwaiter().GetResult();
+            var retired = CompanionService.ReadState(path).Character(owner.Id);
+            Check(retired.Continuity == null && retired.Turns[0].ExcludeFromContext,
+                "Forgetting invalidates even paraphrased checkpoints and excludes the retired original.");
+        }
+    }
+
     public static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
         try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); EverydayFeelingAfterReading(Path.Combine(dir,"everyday")); EverydayFeelingWithRecall(Path.Combine(dir,"recalled-mood")); ForwardedQuoteDoesNotBelongToUser(Path.Combine(dir,"forwarded-quote")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts")); ForegroundTime(Path.Combine(dir,"foreground-time"));
-            Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, recall, decay, binding and persona isolation)."); }
+            RollingConversation(Path.Combine(dir,"rolling-conversation"));
+            Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, rolling conversation, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {
             for (Exception current = ex; current != null; current = current.InnerException)

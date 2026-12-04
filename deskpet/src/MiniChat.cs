@@ -187,7 +187,7 @@ namespace ZhihuPet
             // Explicit minimums let the WPF TextBox ignore MaxLines when measuring a size-to-content window.
             composer.MaxHeight = Math.Ceiling(composer.FontFamily.LineSpacing * composer.FontSize) * 5 + 4;
             entry.Children.Add(composer); entry.Children.Add(hint); AddPostArrow(entry, hint);
-            var writingLine = new Border { Child = entry, BorderBrush = Paper.ColorOf("#D3E2EF"),
+            var writingLine = new Border { Child = AddContextQuill(entry, true), BorderBrush = Paper.ColorOf("#D3E2EF"),
                 BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(1, 0, 1, 2) };
             stack.Children.Add(writingLine);
             AddDraftPreview(stack);
@@ -198,7 +198,7 @@ namespace ZhihuPet
             stack.Children.Add(miniStatus); stack.Children.Add(CreateDictationActions());
             miniSources = new StackPanel(); stack.Children.Add(miniSources); UpdateMiniSources();
             var rail = new Grid { Margin = new Thickness(0, 5, 0, 0) };
-            rail.ColumnDefinitions.Add(Paper.Col(true)); rail.ColumnDefinitions.Add(Paper.Col());
+            rail.ColumnDefinitions.Add(Paper.Col(true)); rail.ColumnDefinitions.Add(Paper.Col()); rail.ColumnDefinitions.Add(Paper.Col());
             var tools = new StackPanel { Orientation = Orientation.Horizontal };
             voiceButton = ChatTools.Button(listening ? ChatTools.StopVoice : ChatTools.Voice, ChatTools.Rose,
                 listening ? "停止听写" : "语音输入", ToggleListening);
@@ -209,14 +209,15 @@ namespace ZhihuPet
             tools.Children.Add(ChatTools.Button(ChatTools.History, ChatTools.Sky, "查看完整对话", delegate { ExpandMiniChat("chat"); }));
             tools.Children.Add(ChatTools.Button(ChatTools.Settings, ChatTools.Mint, "连接与人设设置", delegate { ExpandMiniChat("settings"); }));
             tools.Children.Add(ChatTools.Button(ChatTools.Tuck, ChatTools.Honey, "收起（Esc）", delegate { miniWindow.Hide(); }));
-            foreach (Button tool in tools.Children) tool.Margin = new Thickness(0, 0, 4, 0);
+            foreach (Button tool in tools.Children) tool.Margin = new Thickness(0, 0, 1, 0);
             Paper.Put(rail, tools);
+            Paper.Put(rail, contextRing, 0, 1);
             var send = ChatTools.Button(sending == null ? ChatTools.Send : ChatTools.StopSend, Paper.Blue,
                 sending == null ? "发送" : "取消发送", delegate {
                 if (sending == null) SendMessage(); else sending.Cancel();
             });
-            send.Width = 35;
-            Paper.Put(rail, send, 0, 1);
+            send.Width = 32;
+            Paper.Put(rail, send, 0, 2);
             stack.Children.Add(rail);
             var input = composer;
             Action syncText = delegate {

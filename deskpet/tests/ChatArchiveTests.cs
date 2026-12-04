@@ -99,11 +99,9 @@ namespace ZhihuPet
             bool scoped;
             var context = restart.Context(CompanionService.ReadState(path).Character(original), "再聊一会儿", false, null,
                 new List<MemoryNode>(), out scoped);
-            Check(context.Any(t => t["content"].Contains("问79")) && context.All(t => !t["content"].Contains("问1纸")) &&
-                context.Count(t => t["role"] == "assistant") <= CompanionService.MaxContextRounds &&
-                context.Where(t => t["role"] == "assistant" || t["role"] == "user" && t != context.Last())
-                    .Sum(t => t["content"].Length) <= CompanionService.MaxContextCharacters,
-                "A permanent local archive still sends only a bounded recent window.");
+            Check(context.Any(t => t["content"].Contains("问79")) && context.Any(t => t["content"].Contains("问1纸")) &&
+                context.Count(t => t["role"] == "assistant") >= 79,
+                "Before the model-specific token check, history includes every eligible turn since the checkpoint.");
             CheckPages(restart);
             restart.ClearHistory();
             Check(!restart.HasStoredConversation && restart.Transcript.Count == 0 && restart.ChatPicturePath(first.PictureId) == null,

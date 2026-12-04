@@ -165,11 +165,15 @@ internal static class WebChatTests
                 var model=Task.Run(()=>Completion(server,"不同元素的谱线不同。"));
                 using (var timer=new CancellationTokenSource(TimeSpan.FromSeconds(12))) {
                     var result=await pet.SendTurnAsync("光谱如何形成？",timer.Token,DateTime.UtcNow,null);
-                    Check(result.Sources==null && result.Content.Contains("谱线"),"Normal conversation still works when all query tools are off");
+                    Check(result.Sources==null && result.Content.Contains("谱线"),"Normal conversation still works with external lookups off");
                 }
                 string first=await model;
-                Check(!first.Contains("[[web_search]]") && !first.Contains("\"tools\"") && index.Queries.Count==0,
-                    "Disabling model search cannot silently enable the retired text protocol");
+                var payload=(Dictionary<string,object>)Json.DeserializeObject(first);
+                var names=((object[])payload["tools"]).Cast<Dictionary<string,object>>()
+                    .Select(tool=>(string)((Dictionary<string,object>)tool["function"])["name"]).OrderBy(name=>name);
+                Check(names.SequenceEqual(new[]{"read_chat_context","search_chat_history"}) &&
+                    !first.Contains("[[web_search]]") && index.Queries.Count==0,
+                    "Disabling external lookup offers only local chat history and never executes the retired text protocol");
             }
         } finally { server.Stop(); }
     }

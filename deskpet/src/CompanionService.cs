@@ -17,6 +17,7 @@ namespace ZhihuPet
 {
     public class ApiProfile
     {
+        public int ContextWindowTokens { get; set; }
         public string ThinkingMode { get; set; }
         public string Id { get; set; }
         public string Name { get; set; }
@@ -69,11 +70,13 @@ namespace ZhihuPet
         public bool ForwardedQuote { get; set; }
         public bool Silent { get; set; }
         public int[] PreviousVisibleLengths { get; set; }
+        public ChatContextReceipt ContextReceipt { get; set; }
         internal PetAction? Expression;
     }
 
     internal sealed class StoredApi
     {
+        public int ContextWindowTokens { get; set; }
         public string ThinkingMode { get; set; }
         public string Id { get; set; }
         public string Name { get; set; }
@@ -83,7 +86,7 @@ namespace ZhihuPet
 
         public ApiProfile Snapshot()
         {
-            return new ApiProfile { Id = Id, Name = Name, BaseUrl = BaseUrl,
+            return new ApiProfile { Id = Id, Name = Name, BaseUrl = BaseUrl, ContextWindowTokens=ContextWindowTokens,
                 Model = Model, HasKey = !String.IsNullOrEmpty(ProtectedKey), ThinkingMode=DeepSeekThinking.Mode(ThinkingMode) };
         }
     }
@@ -106,6 +109,7 @@ namespace ZhihuPet
         public List<OccasionAttempt> OccasionAttempts { get; set; }
         public LetterCheck LastLetterCheck { get; set; }
         public List<ChatEntry> Turns { get; set; }
+        public ConversationContinuity Continuity { get; set; }
         public List<MemoryNode> Memories { get; set; }
         public List<string> RemovedLearningTopics { get; set; }
         public Dictionary<string, WorkshopRule> VoiceRules { get; set; }
@@ -157,8 +161,6 @@ namespace ZhihuPet
         internal const string DeepSeekBaseUrl = "https://api.deepseek.com";
         internal const string DeepSeekModel = "deepseek-flash";
         internal const string DeepSeekName = "DeepSeek 官方";
-        internal const int MaxContextRounds = 12;
-        internal const int MaxContextCharacters = 12000;
         private static readonly HttpClient Client = CreateClient();
         private readonly SemaphoreSlim sendGate = new SemaphoreSlim(1, 1);
         private readonly string primaryPath;
@@ -224,8 +226,10 @@ namespace ZhihuPet
             return SaveProfileWithThinking(id,name,baseUrl,model,apiKey,activate,null);
         }
 
-        internal string SaveProfileWithThinking(string id, string name, string baseUrl, string model, string apiKey, bool activate, string thinkingMode)
+        internal string SaveProfileWithThinking(string id, string name, string baseUrl, string model, string apiKey, bool activate, string thinkingMode, int? contextWindowTokens=null)
         {
+            if (contextWindowTokens.HasValue && contextWindowTokens != 0 && (contextWindowTokens < 4096 || contextWindowTokens > 16000000))
+                throw new ArgumentException("上下文窗口请填写 4096 到 16000000 之间的整数，或留空自动选择。");
             name = Required(name, "接口名称", 64);
             model = Required(model, "模型名", 160);
             Uri endpoint = ParseEndpoint(baseUrl);
@@ -244,6 +248,7 @@ namespace ZhihuPet
                     CheckKeyDestination(api, endpoint, apiKey);
                 }
                 if (apiKey != null) api.ProtectedKey = ProtectKey(apiKey);
+                if (contextWindowTokens.HasValue) api.ContextWindowTokens=contextWindowTokens.Value;
                 if (thinkingMode!=null) api.ThinkingMode=DeepSeekThinking.Mode(thinkingMode);
                 api.Name = name;
                 api.Model = model;
@@ -330,6 +335,7 @@ namespace ZhihuPet
             Access(s => {
                 var persona = s.Character(s.PersonaId);
                 persona.Turns.Clear();
+                persona.Continuity = null;
                 persona.Feeling = null; persona.OpenTopic = null; persona.LastGame = null;
                 persona.SharedMoments = new List<SharedMoment>();
                 DialogueBond.Reset(persona);
@@ -372,7 +378,7 @@ namespace ZhihuPet
                 return await CompleteChatTurnAsync(atStart,message,userText,sentAtUtc,image,discussion,accountRevision,exposure,expectedPersona,
                     cancellation).ConfigureAwait(false);
             }
-            finally { sendGate.Release(); }
+            finally { EndLiveContext(); sendGate.Release(); }
         }
 
         private async Task<ChatEntry> CompleteChatTurnAsync(CompanionState atStart,string message,string userText,DateTime sentAtUtc,
@@ -478,11 +484,18 @@ namespace ZhihuPet
                 Func<bool> requestedTool = () => pageRequest || imageRequest || ParseWebRequest(userText,persona,scope)!=null ||
                     ParseSearchConversation(userText,persona,scope)!=null ||
                     ZhihuChatRequest.Parse(userText,persona.Turns,Zhihu.IsConnected,scope,Zhihu.ProfileWebOwner)!=null;
-                bool toolChat = plainChat && canUseTools && (modelSearch || modelProfile || modelImages || modelBrowser);
+                bool toolChat = plainChat && canUseTools;
                 bool officialTextChat = toolChat && CompletionEndpoint(api.BaseUrl).Host.Equals("developer.zhihu.com",StringComparison.OrdinalIgnoreCase) &&
                     !requestedTool();
-                using (var tools=toolChat && !officialTextChat ? new ChatToolConversation(this,atStart,persona,accountRevision,usage) : null) {
+                using (var tools=toolChat && !officialTextChat ? new ChatToolConversation(this,atStart,persona,accountRevision,usage,question.PreviousVisibleLengths) : null) {
                 ChatEntry answer;
+                int promptTokens=0;
+                Action<int> reportUsage=count => {
+                    promptTokens=count;
+                    if (count>0) SetLiveContext(persona.Id,api,count,false);
+                };
+                if (tools!=null) tools.OnPromptTokens=reportUsage;
+                ConversationContinuity checkpoint = null;
                 if (search!=null)
                     answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation,true).ConfigureAwait(false);
                 else if (mediaReply != null)
@@ -519,9 +532,10 @@ namespace ZhihuPet
                             (discussion == null || ZhihuOfficialClient.PostKey(n.Url) != ZhihuOfficialClient.PostKey(discussion.Url)));
                     SharedMoment relationshipSource = null;
                     var timeline = new ChatTemporalContext(question.SentAtUtc.Value);
+                    var historyLines = new ConversationHistoryLines();
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory,
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
-                        moment => relationshipSource=moment, timeline, question.SentAtUtc.Value);
+                        moment => relationshipSource=moment, timeline, question.SentAtUtc.Value, historyLines);
                     context[0]["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
                     AddLiveAgenda(context);
                     bool personalChat = !forwarded && image == null && discussion == null;
@@ -562,10 +576,17 @@ namespace ZhihuPet
                     if (offerFeeling || offerBond) question.LearningId = Guid.NewGuid().ToString("N");
                     string key = UnprotectKey(api.ProtectedKey);
                     string reply;
+                    int reserved = (tools == null ? 0 : ToolAllowance(usage)) +
+                        (image == null ? 0 : ContextWindowBudget.ImageAllowance) +
+                        (inChat ? ContextWindowBudget.Estimate(ReactionInstructions(true,offerFeeling,offerBond) +
+                            (offerBond ? PriorBondContext(persona,true) : "")) : 0);
+                    checkpoint = await PrepareContinuityAsync(persona, api, context, historyLines, reserved,
+                        (batch,token) => RequestReply(endpoint,api.Model,key,batch,token,maxTokens:SummaryTokenLimit(api),thinkingMode:"off"),
+                        cancellation).ConfigureAwait(false);
                     string conversationSystem = context[0]["content"];
                     Func<bool,Task<string>> write=json=>tools!=null
                         ? tools.ReplyAsync(endpoint,api,key,context,json,requestedTool,cancellation)
-                        : RequestReply(endpoint,api.Model,key,context,cancellation,image:image,jsonReply:json,thinkingMode:api.ThinkingMode);
+                        : RequestReply(endpoint,api.Model,key,context,cancellation,image:image,jsonReply:json,thinkingMode:api.ThinkingMode,onPromptTokens:reportUsage);
                     if (inChat) {
                         var spoken = await RequestSpokenReactionAsync(json => {
                             context[0]["content"] = conversationSystem + ReactionInstructions(json,offerFeeling,offerBond) +
@@ -591,7 +612,7 @@ namespace ZhihuPet
                         cancellation.ThrowIfCancellationRequested();
                         if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
                         context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
-                        try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation,thinkingMode:api.ThinkingMode).ConfigureAwait(false); }
+                        try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation,thinkingMode:api.ThinkingMode,onPromptTokens:reportUsage).ConfigureAwait(false); }
                         catch (Exception ex) {
                             if (!(ex is IOException || ex is InvalidDataException || ex is TimeoutException || ex is InvalidOperationException)) throw;
                             cancellation.ThrowIfCancellationRequested();
@@ -642,6 +663,7 @@ namespace ZhihuPet
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
+                    if (checkpoint != null) owner.Continuity = checkpoint;
                     RelationshipPages(owner);
                     bool ordinary = plainChat && search==null && lookup == null && web == null && mediaReply == null && (tools==null || !tools.Used);
                     if (mediaReply != null && mediaReply.ExcludeFromContext) question.ExcludeFromContext=true;
@@ -668,6 +690,8 @@ namespace ZhihuPet
                             AddChatMoment(owner,question,answer,moodReceipt != null && ReferenceEquals(moodReceipt.Feeling,owner.Feeling)
                                 ? owner.Feeling : null);
                     }
+                    if (promptTokens>0) answer.ContextReceipt=new ChatContextReceipt {
+                        ProfileKey=MeterProfile(api),Tokens=promptTokens,Revision=s.ConversationRevision+1 };
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
                     return receivedImage == null ? question : answer;
@@ -733,22 +757,22 @@ namespace ZhihuPet
         internal List<Dictionary<string, string>> Context(StoredPersona persona, string input, bool zhihuConnected,
             string scope, List<MemoryNode> recalled, out bool usesScopedHistory, bool sharedPost = false, int[] previousVisibleLengths = null,
             ISet<string> requestedProfilePermissions = null, bool imageAttached = false, bool? forwardedQuote = null,
-            Action<SharedMoment> usingRelationship = null, ChatTemporalContext timeline = null, DateTime? sentAtUtc = null)
+            Action<SharedMoment> usingRelationship = null, ChatTemporalContext timeline = null, DateTime? sentAtUtc = null,
+            ConversationHistoryLines historyLines = null)
         {
             usesScopedHistory = false;
             var messages = new List<Dictionary<string, string>>();
             List<ChatEntry> history = persona.Turns;
-            var pairs = new Stack<KeyValuePair<string,string>>();
+            var pairs = new Dictionary<int,KeyValuePair<string,string>>();
             var recentVisible = new List<string>(3);
             var inputTerms = Terms(input);
             bool forwarded = forwardedQuote ?? (!sharedPost && !imageAttached && FollowsQuoteAnnouncement(persona,input,scope));
-            int remaining = MaxContextCharacters;
+            int start = ContinuityStart(persona);
             bool lastReplyWasQuestion = false;
             string lastOwnMessage = null;
-            for (int i = history.Count - 2; i >= 0 && pairs.Count < MaxContextRounds; i -= 2)
+            for (int i = history.Count - 2; i >= start; i -= 2)
             {
-                if (history[i].ExcludeFromContext || history[i+1].ExcludeFromContext ||
-                    !CanUseProfileEntry(history[i+1],scope) || HiddenReadingEvidence(persona,history[i+1])) continue;
+                if (!CanReplayArchiveEntry(persona,history[i],scope) || !CanReplayArchiveEntry(persona,history[i+1],scope)) continue;
                 // Earlier versions let the model guess at account access. Keep the journal as
                 // written, but do not use an unverified access answer as evidence in later chat.
                 if (ZhihuChatRequest.IsUnverifiedProfileAnswer(history[i], history[i+1])) continue;
@@ -764,6 +788,9 @@ namespace ZhihuPet
                     // The previous answer may include a private feed beside a public topic the user named.
                     // Their own words still tell the model what a follow-up such as “发张她的图” refers to.
                     bool ordinaryQuestion = !history[i].ForwardedQuote && history[i].DiscussionExcerpt == null && history[i].PictureId == null;
+                    if (history[i].ReadingScope != null || history[i].ProfilePermissions != null || history[i].MemoryIds != null &&
+                        persona.Memories.Any(n => history[i].MemoryIds.Contains(n.Id) && (n.ReadAccess != null || n.Binding != null)))
+                        continue;
                     if (!ordinaryQuestion && !(forwarded && i == history.Count-2)) continue;
                     reply = "";
                 }
@@ -783,30 +810,25 @@ namespace ZhihuPet
                         excerpt=String.IsNullOrWhiteSpace(s.Excerpt) ? null : Clip(s.Excerpt,400) }).ToArray();
                     if (links.Length>0) reply += "\n【随这条回复附上的来源链接和摘录】" + Serializer().Serialize(links);
                 }
-                if (question.Length + reply.Length > remaining)
-                {
-                    if (pairs.Count != 0) break;
-                    if (question.Length >= remaining)
-                    {
-                        question = Clip(question, Math.Max(2, remaining / 2));
-                        reply = Clip(reply, Math.Max(2, remaining - question.Length));
-                    }
-                    else reply = Clip(reply, remaining - question.Length);
-                }
-                remaining -= question.Length + reply.Length;
                 if (timeline != null) {
                     timeline.NoteHistory(history[i],history[i+1],i == history.Count - 2);
                     question = timeline.Label("用户发送",history[i].SentAtUtc,question);
                     if (reply.Length > 0) reply = timeline.Label("知乎娘回复",history[i+1].SentAtUtc,reply);
                 }
-                pairs.Push(new KeyValuePair<string,string>(question, reply));
+                pairs.Add(i, new KeyValuePair<string,string>(question, reply));
                 if (unrelatedReading && !(forwarded && i == history.Count-2)) continue;
-                if (requestedProfilePermissions != null && history[i+1].ProfilePermissions != null)
-                    requestedProfilePermissions.UnionWith(history[i+1].ProfilePermissions);
-                if (requestedProfilePermissions != null && history[i+1].MemoryIds != null)
-                    foreach (var note in persona.Memories.Where(n => n.ReadAccess != null && history[i+1].MemoryIds.Contains(n.Id)))
-                        requestedProfilePermissions.UnionWith(note.ReadAccess.Sources);
-                if (history[i+1].ReadingScope != null) usesScopedHistory = true;
+                for (int at=i; at<=i+1; at++) {
+                    var entry = history[at];
+                    if (entry.ReadingScope != null) usesScopedHistory = true;
+                    if (requestedProfilePermissions != null && entry.ProfilePermissions != null)
+                        requestedProfilePermissions.UnionWith(entry.ProfilePermissions);
+                    if (entry.MemoryIds == null) continue;
+                    foreach (var note in persona.Memories.Where(n => entry.MemoryIds.Contains(n.Id))) {
+                        if (note.Binding != null) usesScopedHistory = true;
+                        if (requestedProfilePermissions != null && note.ReadAccess != null && note.ReadAccess.Sources != null)
+                            requestedProfilePermissions.UnionWith(note.ReadAccess.Sources);
+                    }
+                }
             }
             bool useDefaultExamples = persona.Id == "default" && persona.Prompt == defaultPersona &&
                 persona.CompletedRounds == 0 && history.Count == 0;
@@ -821,11 +843,12 @@ namespace ZhihuPet
                     sentAtUtc ?? DateTime.UtcNow, recentVisible, out relationshipSource);
                 messages[0]["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost, lastOwnMessage);
             }
-            foreach (var pair in pairs)
-            {
-                messages.Add(Message("user", pair.Key));
-                if (pair.Value.Length != 0) messages.Add(Message("assistant", pair.Value));
+            if (start > 0 && persona.Continuity.Text.Length > 0) {
+                var oldSummary = SummaryMessage(persona.Continuity.Text);
+                messages.Add(oldSummary);
+                if (historyLines != null) historyLines.PreviousSummary = oldSummary;
             }
+            AddSessionHistory(persona,start,pairs,messages,historyLines,timeline,scope);
             if (timeline != null) input = timeline.Current(input);
             var latestLetter = forwarded ? null : FollowupLetter(persona, scope);
             if (latestLetter != null)
@@ -882,7 +905,7 @@ namespace ZhihuPet
 
         private static async Task<string> RequestReply(Uri endpoint, string model, string key,
             List<Dictionary<string,string>> messages, CancellationToken cancellation, int? maxTokens = null, ChatImageAttachment image = null,
-            bool jsonReply = false, string thinkingMode="off")
+            bool jsonReply = false, string thinkingMode="off", Action<int> onPromptTokens=null)
         {
             if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
             {
@@ -906,6 +929,7 @@ namespace ZhihuPet
             if (maxTokens.HasValue) payload.Add("max_tokens", maxTokens.Value);
             DeepSeekThinking.Apply(payload,endpoint,model,thinkingMode,maxTokens);
             string response=await SendCompletionAsync(endpoint,model,key,payload,image!=null,cancellation).ConfigureAwait(false);
+            ReportPromptTokens(response,onPromptTokens);
             return ReadAnswer(response,jsonReply);
         }
 
@@ -925,12 +949,13 @@ namespace ZhihuPet
                     using (HttpResponseMessage response = await Client.SendAsync(request, cancellation).ConfigureAwait(false))
                     {
                         int status = (int)response.StatusCode;
-                        if (payload.ContainsKey("tools") && (status==400 || status==422 || status==501)) {
+                        if (status==400 || status==422 || status==501) {
                             string reason=await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                            if (payload.ContainsKey("response_format") && UnsupportedChatToolsException.Matches(reason) &&
+                            if (ModelWindowExceededException.Matches(reason)) throw new ModelWindowExceededException();
+                            if (payload.ContainsKey("tools") && payload.ContainsKey("response_format") && UnsupportedChatToolsException.Matches(reason) &&
                                 (reason.IndexOf("response_format",StringComparison.OrdinalIgnoreCase)>=0 ||
                                 reason.IndexOf("json_object",StringComparison.OrdinalIgnoreCase)>=0)) throw new IncompatibleToolResponseFormatException();
-                            if (UnsupportedChatToolsException.Matches(reason)) throw new UnsupportedChatToolsException();
+                            if (payload.ContainsKey("tools") && UnsupportedChatToolsException.Matches(reason)) throw new UnsupportedChatToolsException();
                         }
                         if (image && (status == 400 || status == 415 || status == 422 || status == 413))
                             throw new UnsupportedChatImageException(status==413 ? "接口认为图片太大，请裁剪或缩小后再发。" :
@@ -1126,6 +1151,7 @@ namespace ZhihuPet
                         try { SaveState(statePath, state); }
                         catch { if (newPicture != null) RemoveChatPicture(pictureTurn.PictureId); throw; }
                         if (cleanPictures) SweepChatPictures(state);
+                        NotifyContextUsage();
                     }
                     return result;
                 }

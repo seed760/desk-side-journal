@@ -322,7 +322,7 @@ internal static class ChatToolConversationTests
 
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
-            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"browse_public_web","fetch_image","read_zhihu_profile","search_history","search_images","search_public","send_image"}) &&
+            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"browse_public_web","fetch_image","read_chat_context","read_zhihu_profile","search_chat_history","search_history","search_images","search_public","send_image"}) &&
                 (string)p["reasoning_effort"]=="high" && ((string)Messages(p).Last()["content"]).Contains("搜搜柯南"),
                 "Mixed colloquial message and the available tools reach the default official model");
             return Calls(Call("go","search_public",new {query="柯南",source="web"}));
@@ -444,10 +444,10 @@ internal static class ChatToolConversationTests
         api.Next(Speech("嗯，古河渚。"));
         await send("上次那张是小鸟游六花，我想看的是古河渚。");
         const string imageQuery="古河渚 (Nagisa Furukawa) CLANNAD";
-        string[] imageNames={"fetch_image","search_images","send_image"};
+        string[] imageNames={"fetch_image","read_chat_context","search_chat_history","search_images","send_image"};
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
-            Check(names.OrderBy(n=>n).SequenceEqual(imageNames),"Independent switches can offer only pictures");
+            Check(names.OrderBy(n=>n).SequenceEqual(imageNames),"Pictures are the only external tools; local history remains available");
             Check(Messages(p).Any(m=>m["role"].Equals("user") && (m["content"] as string??"").Contains("我想看的是古河渚")),
                 "The user's correction survives in the following turn");
             return Calls(Call("pics","search_images",new{query=imageQuery,library="openverse"}));
@@ -494,7 +494,8 @@ internal static class ChatToolConversationTests
             new DesktopPreferences{ModelImages=false,ModelSearch=!profileOnly,ModelProfile=profileOnly,AllowPublicBrowsing=false}.Save(dir);
             api.Expected.Enqueue(p=>{
                 var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]).ToArray();
-                Check(names.SequenceEqual(profileOnly ? new[]{"read_zhihu_profile"} : new[]{"search_public","search_history"}),"Only user-enabled schemas are advertised");
+                Check(names.SequenceEqual((profileOnly ? new[]{"read_zhihu_profile"} : new[]{"search_public","search_history"})
+                    .Concat(new[]{"search_chat_history","read_chat_context"})),"Only local history and user-enabled external schemas are advertised");
                 return Calls(Call("unavailable","send_image",new{id="portrait"}));
             });
             api.Expected.Enqueue(p=>{
@@ -517,6 +518,145 @@ internal static class ChatToolConversationTests
             "The text-only Zhihu provider cannot silently replace an autonomous search"); }
     }
 
+    private static Dictionary<string,object>[] ArchiveMessages(Dictionary<string,object> payload)
+    {
+        var receipt=(Dictionary<string,object>)Json.DeserializeObject((string)Messages(payload).Last()["content"]);
+        var page=(Dictionary<string,object>)receipt["page"];
+        return ((object[])page["messages"]).Cast<Dictionary<string,object>>().ToArray();
+    }
+
+    private static async Task SearchOriginals(string dir,ChatApi api)
+    {
+        var pet=new CompanionService("档案",dir);
+        pet.StopMemoryLearning();
+        var profile=pet.ActiveProfile;
+        pet.SaveProfile(profile.Id,profile.Name,profile.BaseUrl,profile.Model,"ARCHIVE-FIXTURE",true);
+        string otherId=pet.SavePersona(null,"另一位","另一位同桌");
+        var originalId=pet.Personas.First(p=>p.Id!=otherId).Id;
+        pet.SelectPersona(originalId);
+        new DesktopPreferences {SearchGrade=UsageGrade.Off,ImageGrade=UsageGrade.Off,ModelProfile=false,
+            ModelBond=false,AllowPublicBrowsing=false}.Save(dir);
+        string path=Path.Combine(dir,"companion.json");
+        var state=CompanionService.ReadState(path);
+        var owner=state.Character(originalId);
+        var then=new DateTime(2025,7,22,16,5,2,DateTimeKind.Utc);
+        const string clue="瓶中纸条", user="那张瓶中纸条是淡绿色的。", letter="湖边的风停了。";
+        owner.Turns.Add(new ChatEntry{Role="user",Content=user,ForwardedQuote=true,SentAtUtc=then});
+        owner.Turns.Add(new ChatEntry{Role="assistant",Content="我看到了隐藏的后续。",SentAtUtc=then.AddSeconds(3)});
+        owner.Turns.Add(new ChatEntry{Role="user",Content=clue+"被遗忘",ExcludeFromContext=true,PreviousVisibleLengths=new[]{4},SentAtUtc=then});
+        owner.Turns.Add(new ChatEntry{Role="assistant",Content="旧事实。",SentAtUtc=then});
+        owner.Turns.Add(new ChatEntry{Role="user",Content=clue+"无权访问",SentAtUtc=then});
+        owner.Turns.Add(new ChatEntry{Role="assistant",Content="旧收藏。",ProfilePermissions=new[]{"favorites"},SentAtUtc=then});
+        string scopedId=Guid.NewGuid().ToString("N");
+        owner.Memories.Add(new MemoryNode {Id=scopedId,Kind=MemoryKind.Shared,Text="旧账号来源",Source="旧资料",Binding="old-archive-account",Pinned=true,UpdatedUtc=then});
+        owner.Turns.Add(new ChatEntry{Role="user",Content=clue+"只有提问上标记了旧账号",MemoryIds=new List<string>{scopedId},SentAtUtc=then});
+        owner.Turns.Add(new ChatEntry{Role="assistant",Content="旧账号的结果。",SentAtUtc=then});
+        owner.CompletedRounds=4;
+        owner.Letters=new List<ChatLetter>{
+            new ChatLetter{Body=letter,Receipt="thought:1",AfterRound=0,SentAtUtc=then.AddSeconds(1)},
+            new ChatLetter{Body="局部渲染的信息",Receipt="occasion:weather:"+new string('f',64),AfterRound=0,SentAtUtc=then.AddSeconds(2)}};
+        var other=state.Character(otherId);
+        other.Turns.Add(new ChatEntry{Role="user",Content=clue+"属于另一人设",SentAtUtc=then});
+        other.Turns.Add(new ChatEntry{Role="assistant",Content="另一份手记。",SentAtUtc=then});
+        File.WriteAllText(path,Json.Serialize(state));
+        var restart=new CompanionService("档案",dir);
+        restart.StopMemoryLearning();
+        api.Expected.Enqueue(p=>{
+            var schemas=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>((Dictionary<string,object>)d["function"])["name"]).ToArray();
+            Check(schemas.SequenceEqual(new[]{"search_chat_history","read_chat_context"}),"History works with all external capabilities off");
+            return Calls(Call("locate","search_chat_history",new{query=clue,date="2025-07-23",role="user"}));
+        });
+        string id=null;
+        api.Expected.Enqueue(p=>{
+            var match=ArchiveMessages(p).Single();
+            Check(Equals(match["text"],user) && Equals(match["beijing_time"],"2025-07-23 00:05:02") &&
+                Equals(match["forwarded_quote"],true),"The exact speaker, quoted source and Beijing date survive a restart; hidden matches never reach the model");
+            id=(string)match["id"];
+            return Calls(Call("around","read_chat_context",new{id=id}));
+        });
+        api.Expected.Enqueue(p=>{
+            var around=ArchiveMessages(p);
+            Check(around.Select(m=>(string)m["role"]).SequenceEqual(new[]{"user","letter","assistant"}) &&
+                Equals(around[1]["text"],letter) && Equals(around[2]["text"],"我看到了"),
+                "A letter arriving during generation is in order; unrevealed text, private and forgotten neighbors are absent");
+            return Speech("那天你转述的是「淡绿色」。");
+        });
+        var reply=await restart.SendTurnAsync("我们当时具体是怎么说的？",None,DateTime.UtcNow,null);
+        Check(reply.Content.Contains("淡绿色"),"Recovered words return through the ordinary chat entry");
+        restart.ClearHistory();
+        api.Next(Calls(Call("stale","read_chat_context",new{id=id})));
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains("请先搜索原话"),"A new turn cannot dereference an old receipt");
+            return Calls(Call("empty","search_chat_history",new{query=clue}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(ArchiveMessages(p).Length==0,"Clearing this persona removes searchable originals");
+            return Speech("这份手记里找不到了。");
+        });
+        await restart.SendTurnAsync("还能翻到以前的原话吗？",None,DateTime.UtcNow,null);
+    }
+
+    private static async Task FitToolResults(string dir,ChatApi api)
+    {
+        var pet=new CompanionService("工具窗口",dir);
+        pet.StopMemoryLearning();
+        var profile=pet.ActiveProfile;
+        const int capacity=16384;
+        pet.SaveProfileWithThinking(profile.Id,profile.Name,profile.BaseUrl,profile.Model,"SIZE-FIXTURE",true,"high",capacity);
+        new DesktopPreferences{SearchGrade=UsageGrade.Off,ImageGrade=UsageGrade.Off,AllowPublicBrowsing=false,
+            ModelProfile=false,ModelBond=false}.Save(dir);
+        string path=Path.Combine(dir,"companion.json");
+        var state=CompanionService.ReadState(path);
+        var owner=state.Character(state.PersonaId);
+        for (int i=0;i<5;i++) {
+            owner.Turns.Add(new ChatEntry{Role="user",Content="溪石"+i+new string('绿',500)});
+            owner.Turns.Add(new ChatEntry{Role="assistant",Content="长段记录"+i+new string('白',1100)});
+        }
+        owner.CompletedRounds=5;
+        owner.Continuity=new ConversationContinuity{CoveredTurns=10,Text="以前提过溪石。"};
+        File.WriteAllText(path,Json.Serialize(state));
+        Func<string,Task<ChatEntry>> send=t=>pet.SendTurnAsync(t,None,DateTime.UtcNow,null);
+        api.Next(Calls(Call("find","search_chat_history",new{query="溪石"})));
+        api.Expected.Enqueue(p=>{
+            string id=(string)ArchiveMessages(p)[2]["id"];
+            return Calls(Call("read","read_chat_context",new{id=id}));
+        });
+        string reasoning=null;
+        api.Expected.Enqueue(p=>{
+            var msgs=Messages(p);
+            int cost=3+ContextWindowBudget.Estimate(Json.Serialize(p["tools"]));
+            foreach(var m in msgs)
+                cost+=6+(m.ContainsKey("tool_calls") || Equals(m["role"],"tool") ? ContextWindowBudget.Estimate(Json.Serialize(m)) :
+                    ContextWindowBudget.Estimate((string)m["content"]));
+            int needed=capacity*85/100-cost+1200;
+            reasoning=new string('读',Math.Max(40,needed*4/5));
+            return Message(new {role="assistant",content=(string)null,reasoning_content=reasoning,
+                tool_calls=new[]{Call("latest","read_chat_context",new{id="missing"})}});
+        });
+        api.Expected.Enqueue(p=>{
+            var msgs=Messages(p);
+            var ids=msgs.Where(m=>Equals(m["role"],"tool")).Select(m=>(string)m["tool_call_id"]);
+            Check(ids.SequenceEqual(new[]{"find","read","latest"}) &&
+                msgs.Any(m=>m.ContainsKey("reasoning_content") && Equals(m["reasoning_content"],reasoning)) &&
+                msgs.Any(m=>Equals(m["role"],"tool") && ((string)m["content"]).Contains("earlier_observation_excerpt")) &&
+                ((string)msgs.Last()["content"]).Contains("请先搜索原话"),
+                "Older evidence can shrink without dropping a call, its reasoning, or the newest actual receipt");
+            return Speech("那段原话翻到了。");
+        });
+        await send("翻翻以前我们说过的细节。");
+        int count=pet.History.Count;
+        api.Next(Message(new {role="assistant",content=(string)null,reasoning_content=new string('界',capacity),
+            tool_calls=new[]{Call("oversized","search_chat_history",new{query="溪石"})}}));
+        try { await send("还有什么细节？"); throw new Exception("Oversized tool reasoning must not be posted"); }
+        catch (InvalidOperationException e) { Check(e.Message.Contains("超过当前模型窗口") && pet.History.Count==count,
+            "An impossible tool hop ends before transport and cannot write a false chat reply"); }
+        api.Next(Calls(Call("fits","search_chat_history",new{query="溪石"})));
+        api.Next(Body(HttpStatusCode.BadRequest,"{\"error\":{\"code\":\"context_length_exceeded\"}}"));
+        try { await send("帮我再翻一翻。"); throw new Exception("The provider's smaller window must be reported"); }
+        catch (InvalidOperationException e) { Check(e.Message.Contains("接口报告") && pet.History.Count==count,
+            "A provider context overflow after a tool result does not turn evidence into a recorded reply"); }
+    }
+
     public static void Main()
     {
         var dir=Path.Combine(Path.GetTempPath(),"Deskpet-chat-tools-"+Guid.NewGuid().ToString("N"));
@@ -525,6 +665,8 @@ internal static class ChatToolConversationTests
         try { using(var api=new ChatApi()) using(var http=new HttpClient(api)) using(var index=new PublicIndex()) using(var web=new HttpClient(index)) {
             field.SetValue(null,http); Run(dir,api,index,web).GetAwaiter().GetResult();
             Browse(Path.Combine(dir,"public-browser"),api).GetAwaiter().GetResult();
+            SearchOriginals(Path.Combine(dir,"originals"),api).GetAwaiter().GetResult();
+            FitToolResults(Path.Combine(dir,"tool-window"),api).GetAwaiter().GetResult();
             Console.WriteLine("Normal chat tool protocol, source/receipt persistence, scope revocation, retries, fallback and quick mode passed.");
         }} finally { field.SetValue(null,original); if(Directory.Exists(dir)) Directory.Delete(dir,true); }
     }

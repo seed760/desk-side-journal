@@ -173,6 +173,8 @@ namespace ZhihuPet
             var name = SettingField(form, "配置名称", pick == null ? "" : pick.Name, 64);
             var endpoint = SettingField(form, "服务地址（Base URL）", pick == null ? "" : pick.BaseUrl, 2048);
             var model = SettingField(form, "模型名称", pick == null ? "" : pick.Model, 160);
+            var windowSize = SettingField(form, "上下文窗口（token，可留空）", pick == null || pick.ContextWindowTokens==0 ? "" : pick.ContextWindowTokens.ToString(), 8);
+            form.Children.Add(Paper.Text("自动按官方 DeepSeek 的 100 万计算；其他接口默认按 32,768 估算，可填服务商公布的窗口。",12,Paper.Soft));
             var thinkingRow=new StackPanel();
             var modes=new[]{"off","low","high","max"};
             var thinking=Paper.Choice();
@@ -251,8 +253,11 @@ namespace ZhihuPet
             Func<string> inputKey = () => forget.IsChecked == true ? "" : key.Password.Length == 0 ? null : key.Password;
             var save = Paper.Button("保存并使用", delegate {
                 SettingAction(delegate {
+                    int capacity=0;
+                    if (!String.IsNullOrWhiteSpace(windowSize.Text) && !Int32.TryParse(windowSize.Text.Trim(),out capacity))
+                        throw new ArgumentException("上下文窗口请填写整数，或留空自动选择。");
                     selectedApi = service.SaveProfileWithThinking(pick == null ? null : pick.Id, name.Text, endpoint.Text, model.Text, inputKey(), true,
-                        thinkingRow.Visibility==Visibility.Visible ? modes[thinking.SelectedIndex] : null);
+                        thinkingRow.Visibility==Visibility.Visible ? modes[thinking.SelectedIndex] : null,capacity);
                     newApi = false;
                 }, "接口配置已保存，下一条消息将发往 " + (destination == null ? "" : destination.Authority) + "。");
             }, true);
@@ -409,9 +414,7 @@ namespace ZhihuPet
             }, OpenZhihuBrowser));
             var journal = Paper.Text("聊天记录", 17, Paper.Ink, true);
             journal.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(journal);
-            var detail = Paper.Text("本机长期保存了 " + (history.Count / 2) + " 轮问答。每次聊天最多带上最近 " +
-                CompanionService.MaxContextRounds + " 轮、合计 " +
-                CompanionService.MaxContextCharacters.ToString("N0") + " 字符的前文。", 12, Paper.Soft);
+            var detail = Paper.Text("这份人设在本机保存了 " + (history.Count / 2) + " 轮问答。聊天会从上次接着走，窗口快满时整理较早的内容，原话仍可在手记中查到。", 12, Paper.Soft);
             detail.Margin = new Thickness(0, 8, 0, 14); form.Children.Add(detail);
             var actions = Paper.Buttons(Paper.Button("查看聊天", delegate { Navigate("chat"); }));
             var clear = Paper.Button("清除聊天记录", delegate {

@@ -265,6 +265,19 @@ namespace ZhihuPet
         // The transcript is still available to its owner. Stop replaying turns that captured or used a superseded fact.
         private static void RetireFromContext(StoredPersona owner, MemoryNode node)
         {
+            // A model may have paraphrased the retired fact. Rebuild from the remaining
+            // permitted turns on the next long chat instead of trying a literal substitution.
+            owner.Continuity = null;
+            // A personal letter inspired by this star got a separate memory when delivered.
+            // Retire that wording and its dependants too, while keeping the user's transcript intact.
+            if (owner.Letters != null) {
+                var derived = new HashSet<string>(owner.Letters.Where(l => l.Receipt == "quiet:" + node.Id)
+                    .Select(l => l.MemoryId));
+                foreach (var star in owner.Memories.Where(n => n != node && n.Kind == MemoryKind.Letter && derived.Contains(n.Id)).ToList()) {
+                    owner.Memories.Remove(star);
+                    RetireFromContext(owner,star);
+                }
+            }
             var affected = RelationshipPages(owner).Where(m => m.MemoryId == node.Id || m.Detail == node.Text ||
                 (node.Evidence!=null && node.Evidence.Contains(m.Detail))).ToList();
             foreach (var moment in affected) owner.SharedMoments.Remove(moment);
