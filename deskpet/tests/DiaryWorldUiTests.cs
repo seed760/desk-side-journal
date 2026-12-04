@@ -33,6 +33,12 @@ namespace ZhihuPet
         }
         private static bool Has(Window w,string words)
         { return Find<TextBlock>(w).Any(x=>x.IsVisible && x.Text.Contains(words)); }
+        private static void OpenPage(Window w,string title)
+        {
+            Click(w,"查找日记");
+            Find<TextBox>(w).Single(t=>AutomationProperties.GetName(t)=="查找日记").Text=title;
+            Pump(w); Click(w,"翻开日记 · "+title);
+        }
         private static void Save(Window w,string name)
         {
             string dir=Environment.GetEnvironmentVariable("ZHIHUDESKPET_DIARY_PREVIEW");
@@ -114,13 +120,16 @@ namespace ZhihuPet
                 Check(!field.ShowLabels && field.ActualWidth>sky.ActualWidth*.97 && !Has(sky,"日记簿"),"Default sky fills the window with names and book closed.");
                 Save(sky,"diary-universe");
                 Click(sky,"显示星名"); Check(field.ShowLabels,"Eye switch reveals labels."); Click(sky,"隐藏星名");
-                Check(!field.ShowLabels && Find<Button>(sky).Count(b=>(b.Tag as string??"").StartsWith("fixture-"))==36,
-                    "Stars beyond the first dozen remain in the orbit.");
+                Check(!field.ShowLabels && Enumerable.Range(0,36).All(i=>!Double.IsNaN(field.ProjectedPosition("fixture-"+i).X)),
+                    "Every page has its own projected point, beyond the first dozen.");
                 Click(sky,"查找日记"); Check(Has(sky,"37 篇笔记"),"Live directory includes legacy notes and new diaries.");
+                var sunButton=Find<Button>(sky).Single(b=>AutomationProperties.GetName(b)=="人设恒星");
                 Click(sky,"下一页"); Check(Has(sky,"2 / 4"),"Only the searchable directory paginates."); Click(sky,"上一页");
+                Check(ReferenceEquals(sunButton,Find<Button>(sky).Single(b=>AutomationProperties.GetName(b)=="人设恒星")),
+                    "Paging the book leaves the same sky controls in place.");
                 var lookup=Find<TextBox>(sky).Single(t=>AutomationProperties.GetName(t)=="查找日记");
                 lookup.Text="往事"; Pump(sky);
-                Check(Find<Button>(sky).Count(b=>(b.Tag as string??"").StartsWith("fixture-"))>=35,
+                Check(Has(sky,"35 篇笔记") || Has(sky,"36 篇笔记") || Has(sky,"37 篇笔记"),
                     "The user can browse beyond the thirty results a model tool call is allowed to see.");
                 lookup.Text="贝壳"; Pump(sky);
                 var original=service.GetDiaryLibrary(owner).Pages.Single(p=>p.NotebookSource!=null);
@@ -132,32 +141,32 @@ namespace ZhihuPet
                 Check(palette["fixture-0"]==palette["fixture-7"],"Connected memories share a colour.");
                 Check(DiarySky.Band(70)=="中圈" && DiarySky.Band(50)=="中圈" && DiarySky.Band(49)=="外圈" &&
                     DiarySky.Intensity(49)<DiarySky.Intensity(92),"Band boundaries and brightness.");
-                Click(sky,"等你的第一场雪 · 92%"); Check(Has(sky,"那我等你的消息。"),"Both parties' original visible lines can be read.");
+                OpenPage(sky,"等你的第一场雪"); Check(Has(sky,"那我等你的消息。"),"Both parties' original visible lines can be read.");
                 Save(sky,"diary-universe-page");
                 Click(sky,"↗  海边的夜航"); Check(Has(sky,"为什么相连") && Has(sky,"连线的出处"),"A real edge opens its own reason and sources.");
                 Click(sky,"‹  日记簿");
                 var search=Find<TextBox>(sky).Single(t=>AutomationProperties.GetName(t)=="查找日记");
                 search.Text="留学"; Pump(sky);
                 var expected=service.SearchDiaryWorld(owner,"留学",30);
-                Check(expected[0].Id=="fixture-0" && Has(sky,expected.Count+" 篇笔记") && expected.All(p=>Find<Button>(sky).Any(x=>Equals(x.Tag,p.Id))),
+                Check(expected[0].Id=="fixture-0" && Has(sky,expected.Count+" 篇笔记") && expected.All(p=>!Double.IsNaN(field.ProjectedPosition(p.Id).X)),
                     "User and model share the alias and connection search.");
                 search.Clear(); Pump(sky);
                 var date=Find<DatePicker>(sky).Single(); date.SelectedDate=new DateTime(2026,11,26); Pump(sky);
                 Check(Has(sky,"没有找到这条线索"),"Calendar filters on Beijing date."); date.SelectedDate=null; Pump(sky);
                 sky.Width=420; Pump(sky); Click(sky,"收起日记");
-                Check(field.ActualWidth>sky.ActualWidth*.97,"Narrow sky keeps the full viewport."); Click(sky,"等你的第一场雪 · 92%");
+                Check(field.ActualWidth>sky.ActualWidth*.97,"Narrow sky keeps the full viewport."); OpenPage(sky,"等你的第一场雪");
                 Check(Has(sky,"当时的聊天") && Find<ScrollViewer>(sky).Where(v=>v.IsVisible).All(v=>v.ScrollableWidth==0),"Narrow book is fully readable.");
                 Click(sky,"回到原话 · 那我等你的消息。"); Pump(panel);
                 Check(!panel.OwnedWindows.OfType<DiaryWorldWindow>().Any() && Find<DockPanel>(panel).Any(x=>Equals(x.Tag,"fixture-0-a") && x.IsVisible),
                     "Returning to an old reply goes through real 80-bubble paging.");
                 Click(panel,"打开她的世界"); sky=panel.OwnedWindows.OfType<DiaryWorldWindow>().Single(); Pump(sky);
-                Click(sky,"一枚月亮邮票 · 47%"); Click(sky,"忘记这一页"); Click(sky,"保留"); Check(Has(sky,"最近探访"),"Cancelling preserves a dark star.");
+                OpenPage(sky,"一枚月亮邮票"); Click(sky,"忘记这一页"); Click(sky,"保留"); Check(Has(sky,"最近探访"),"Cancelling preserves a dark star.");
                 Click(sky,"更正这一页"); var editor=Find<TextBox>(sky).Single(t=>AutomationProperties.GetName(t)=="日记正文");
                 Check(editor.MaxLength==1600 && Find<TextBox>(sky).Single(t=>AutomationProperties.GetName(t)=="日记标题").MaxLength==120,"Edit limits match persistence.");
                 editor.Text="我记得邮票上印的是弯月。"; Click(sky,"保存更正");
                 Check(Has(sky,"手记更正") && !Find<Button>(sky).Any(b=>AutomationProperties.GetName(b).StartsWith("回到原话 · ")),
                     "A handwritten correction is not presented as a chat message.");
-                Click(sky,"忘记这一页"); Click(sky,"确认忘记"); Check(!Find<Button>(sky).Any(x=>Equals(x.Tag,"fixture-2")),"Forgotten star vanishes in the open world.");
+                Click(sky,"忘记这一页"); Click(sky,"确认忘记"); Click(sky,"查找日记"); Check(Has(sky,"36 篇笔记"),"Forgotten star vanishes in the open world.");
                 sky.Close(); CheckPresentation(panel,dir,owner);
                 Console.WriteLine("Diary universe UI passed: immersed sky, search, labels, retained legacy notes, evidence, paging, narrow layout and forgetting.");
                 return 0;

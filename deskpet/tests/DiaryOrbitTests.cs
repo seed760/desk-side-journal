@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -26,6 +27,28 @@ namespace ZhihuPet
             var png=new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(image));
             using(var output=File.Create(Path.Combine(path,name+".png"))) png.Save(output);
         }
+        private static void MeasureDrag(Window window,DiarySky sky,List<DiaryPage> pages,List<DiaryLink> edges,int count)
+        {
+            while(pages.Count<count) {
+                int i=pages.Count;
+                pages.Add(new DiaryPage {Id="field-"+i,Title="记忆 "+i,Strength=i%101});
+                if(i>0 && i%3==0) edges.Add(new DiaryLink {FromId=pages[i-1].Id,ToId=pages[i].Id});
+            }
+            sky.Project(pages,edges,DiarySky.ColorGroups(pages,edges),null,null);
+            sky.ShowLabels=false; Layout(window);
+            var captured=new RenderTargetBitmap((int)sky.ActualWidth,(int)sky.ActualHeight,96,96,PixelFormats.Pbgra32);
+            var times=new List<double>(); var watch=new Stopwatch();
+            Point start=new Point(35,60); sky.BeginTrack(start);
+            for(int frame=0;frame<34;frame++) {
+                watch.Restart(); sky.Track(start+new Vector(8*frame,3*frame));
+                window.UpdateLayout(); captured.Render(sky); // Includes the actual software raster and WPF composition.
+                watch.Stop(); if(frame>=4) times.Add(watch.Elapsed.TotalMilliseconds);
+            }
+            sky.EndTrack(start+new Vector(264,99)); times.Sort();
+            Console.WriteLine("Software capture, {0} notes, {1}×{2} DIP: median {3:F1} ms, p95 {4:F1} ms.",
+                count,(int)sky.ActualWidth,(int)sky.ActualHeight,times[times.Count/2],times[(int)Math.Ceiling(.95*times.Count)-1]);
+            if(count==130 || count==1600) Preview(sky,"cloud-"+count);
+        }
         [STAThread] public static int Main()
         {
             var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown }; Window window=null;
@@ -41,6 +64,9 @@ namespace ZhihuPet
                 Check(new DiaryOrbit("outer",35).Radius>new DiaryOrbit("inner",95).Radius,"Recollection strength defines physical distance.");
                 var pinned=Enumerable.Range(0,100).Select(i=>new DiaryOrbit("old-"+i,100).Radius).ToArray();
                 Check(pinned.Max()-pinned.Min()>.10,"Older notes pinned at the same strength occupy different orbital lanes.");
+                var volume=Enumerable.Range(0,1000).Select(i=>new DiaryOrbit("sample-"+i,i%101).At(0)).ToArray();
+                var variances=new[]{volume.Average(v=>v.X*v.X),volume.Average(v=>v.Y*v.Y),volume.Average(v=>v.Z*v.Z)};
+                Check(variances.Min()>.83*variances.Max(),"The point cloud fills all three dimensions, rather than an inclined disk.");
                 string opened=null; DiaryLink selectedLink=null;
                 var sky=new DiarySky(id=>opened=id,e=>selectedLink=e);
                 window=new Window {Content=sky,Width=960,Height=620,ShowActivated=false,ShowInTaskbar=false,
@@ -62,6 +88,10 @@ namespace ZhihuPet
                     pages.Where(y=>y!=x).Min(y=>(sky.ProjectedPosition(x.Id)-sky.ProjectedPosition(y.Id)).LengthSquared)).First();
                 var point=sky.ProjectedPosition(page.Id); sky.BeginTrack(point); sky.EndTrack(point);
                 Check(opened==page.Id,"A click picks the notebook that was actually drawn.");
+                var painted=new RenderTargetBitmap((int)sky.ActualWidth,(int)sky.ActualHeight,96,96,PixelFormats.Pbgra32);
+                painted.Render(sky);
+                byte[] core=new byte[4]; painted.CopyPixels(new Int32Rect((int)Math.Round(point.X),(int)Math.Round(point.Y),1,1),core,4,0);
+                Check(core.Take(3).Max()>100,"The chosen point has a luminous core at its actual projected position.");
                 opened=null; sky.BeginTrack(point); sky.Track(point+new Vector(65,40)); sky.EndTrack(point+new Vector(65,40));
                 Check(opened==null && (sky.ProjectedPosition(page.Id)-point).Length>3,"Dragging from a star rotates and does not open it.");
                 var before=sky.ProjectedPosition(page.Id); sky.ZoomBy(1.3); var after=sky.ProjectedPosition(page.Id);
@@ -76,11 +106,11 @@ namespace ZhihuPet
                 var a=sky.ProjectedPosition(onlyLink.FromId); var b=sky.ProjectedPosition(onlyLink.ToId);
                 sky.ActivateAt(a+(b-a)*.45);
                 Check(selectedLink==onlyLink,"Projected connection opens its own evidence.");
-                for(int i=24;i<1600;i++) pages.Add(new DiaryPage {Id="orbital-"+i,Title="星 "+i,Strength=i%100});
-                sky.Project(pages,links,DiarySky.ColorGroups(pages,links),null,null); Layout(window);
-                var last=sky.ProjectedPosition("orbital-1599");
-                Check(!Double.IsNaN(last.X) && ((Canvas)sky.Children[sky.Children.Count-1]).Children.Count<=128,
-                    "A large universe retains every orbit without creating thousands of buttons.");
+                MeasureDrag(window,sky,pages,links,130); MeasureDrag(window,sky,pages,links,1600);
+                Check(!Double.IsNaN(sky.ProjectedPosition("field-1599").X) && ((Canvas)sky.Children[sky.Children.Count-1]).Children.Count==1,
+                    "All stars retain their own position with one control for the sun.");
+                if(!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ZHIHUDESKPET_ORBIT_PREVIEW")))
+                    MeasureDrag(window,sky,pages,links,10000);
                 sky.Visibility=Visibility.Hidden; Layout(window); Check(!sky.Animating,"A hidden universe releases the animation timer.");
                 sky.Visibility=Visibility.Visible; Layout(window); window.Close(); Check(!sky.Animating,"Closing releases the animation timer.");
                 Console.WriteLine("Orbital sky passed: stable 3D coordinates, parallax, motion, click/drag, zoom, identity, edge, captions, large world and timer lifetime.");

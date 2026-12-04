@@ -186,7 +186,7 @@ namespace ZhihuPet
             int index=history.FindIndex(t=>t.DiaryMessageId==id);
             if (index<0) return false;
             Navigate("chat"); chatPagePersona=owner;
-            chatPageEnd=Math.Min(history.Count,index+ChatPageSize/2+1); FillConversation();
+            chatPageFirst=null; chatPageEnd=Math.Min(history.Count,index+ChatPageSize/2+1); FillConversation(index);
             var target=conversationList.Children.OfType<DockPanel>().FirstOrDefault(row=>Equals(row.Tag,id));
             if(target==null) return false;
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle,new Action(delegate {
@@ -202,7 +202,7 @@ namespace ZhihuPet
         {
             bool mine = turn.Role == "user";
             var side = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-            var row = new DockPanel { Margin = new Thickness(mine ? 20 : 0, 1, mine ? 0 : 20, 11), Tag=turn.DiaryMessageId };
+            var row = new DockPanel { Margin = new Thickness(mine ? 20 : 0, 1, mine ? 0 : 20, 11), Tag=turn.DiaryMessageId, DataContext=turn };
             row.ToolTip = turn.SentAtUtc.HasValue ? "发送于北京时间 " + BeijingTime.FromUtc(turn.SentAtUtc.Value)
                 .ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) : "旧手记没有记录发送时间";
             FrameworkElement avatar = Portrait(mine ? UserPortrait() : Art.Portrait, 32, mine ? "我的头像" : persona.Name + "头像");

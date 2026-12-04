@@ -123,6 +123,20 @@ namespace ZhihuPet
             // An unverified grant is invisible to CanUseProfileEntry; unrelated chat can continue after a sign-out.
         }
 
+        internal bool JournalNeedsWebsiteIdentity()
+        {
+            string grant=Zhihu.WebsitePermission;
+            if (!Zhihu.WebsiteBrowsingEnabled || Zhihu.ProfileAccess(grant)) return false;
+            return Access(s => {
+                var owner=s.Character(s.PersonaId);
+                if (owner.Turns.Any(t=>t.ProfilePermissions!=null && t.ProfilePermissions.Contains(grant))) return true;
+                Func<ReadingAccess,bool> requiresGrant=a=>a!=null && a.Sources!=null && a.Sources.Contains(grant);
+                if (owner.Letters!=null && owner.Letters.Any(l=>l.Body!=null && requiresGrant(l.ReadAccess))) return true;
+                var linked=new HashSet<string>(owner.Turns.Where(t=>t.MemoryIds!=null).SelectMany(t=>t.MemoryIds));
+                return linked.Count!=0 && NotebookNotes(owner).Any(n=>linked.Contains(n.Id) && requiresGrant(n.ReadAccess));
+            });
+        }
+
         internal async Task<WebsiteToolResult> RunWebsiteToolAsync(Dictionary<string,object> args,int revision,CancellationToken token)
         {
             object raw;

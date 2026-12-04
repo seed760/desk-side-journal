@@ -5,157 +5,140 @@ using System.Windows.Media.Imaging;
 
 namespace ZhihuPet
 {
-    internal static class DiarySkyArt
+    // A whole cloud is one WPF image. All frames reuse the same background, point kernels and pixel buffer.
+    internal sealed class DiarySkyArt
     {
-        internal static readonly string[] Palette={"#9FDFFA","#C2B7FF","#FFBE99","#A0BFFF","#F9ACCA","#94E2CA"};
-        private static readonly Brush[,] bodies=new Brush[Palette.Length,6];
-        internal static readonly Brush Sun;
-        internal static readonly Brush Ship;
-        internal static readonly Brush[] Dust={Solid("#5575A4"),Solid("#9E8BB3"),Solid("#C1A193"),Solid("#A0C7D8")};
-        internal static readonly Brush[] Dots=new Brush[Palette.Length];
-        internal static readonly Pen[] Threads=new Pen[Palette.Length],BrightThreads=new Pen[Palette.Length];
-        internal static readonly Pen Focus=Stroke(Solid("#E7F7FF"),1);
-        internal static readonly Pen Guide=Stroke(Solid("#426886A2"),.72);
-        private static BitmapSource clouds;
+        internal static readonly Color[] Palette={
+            Color.FromRgb(102,226,235), Color.FromRgb(114,173,254), Color.FromRgb(246,154,197),
+            Color.FromRgb(137,240,204), Color.FromRgb(184,161,251), Color.FromRgb(244,192,151)
+        };
+        private const int LightLevels=6, Sizes=4;
+        private static readonly PixelLight[,,] lights=new PixelLight[Palette.Length,LightLevels,Sizes];
+        private static readonly PixelLight sun=new PixelLight(Color.FromRgb(255,205,147),1.15,3.45,16);
 
         static DiarySkyArt()
         {
-            for (int i=0;i<Palette.Length;i++) {
-                var color=(Color)ColorConverter.ConvertFromString(Palette[i]);
-                Dots[i]=Solid(color);
-                Threads[i]=Stroke(Solid(Color.FromArgb(75,color.R,color.G,color.B)),.82);
-                BrightThreads[i]=Stroke(Solid(Color.FromArgb(203,color.R,color.G,color.B)),1.25);
-                for(int kind=0;kind<6;kind++) bodies[i,kind]=MakeBody(color,kind);
-            }
-            Sun=MakeSun();
-            var drawing=new DrawingGroup();
-            using(var d=drawing.Open()) {
-                d.DrawGeometry(Solid("#A6E8F7"),null,Geometry.Parse("M-2,-1 L-13,-2 -7,1 -14,3 -2,2Z"));
-                d.DrawGeometry(Solid("#E2F5FF"),Stroke(Solid("#98B2D4"),.55),Geometry.Parse("M-3,-4 L8,0 -5,5 -2,.7Z"));
-                d.DrawGeometry(Solid("#7395BC"),null,Geometry.Parse("M8,0 L-5,5 -2,.7Z"));
-            }
-            Ship=Sprite(drawing,new Rect(-14,-7,24,14));
+            for(int c=0;c<Palette.Length;c++)
+                for(int level=0;level<LightLevels;level++)
+                    for(int s=0;s<Sizes;s++)
+                        lights[c,level,s]=new PixelLight(Palette[c],.38+.20*level,.88+.43*s,4+s*2);
         }
 
-        private static SolidColorBrush Solid(Color c) { var b=new SolidColorBrush(c); b.Freeze(); return b; }
-        internal static SolidColorBrush Solid(string value) { return Solid((Color)ColorConverter.ConvertFromString(value)); }
-        private static Pen Stroke(Brush b,double size) { var p=new Pen(b,size); p.Freeze(); return p; }
-        private static Color Blend(Color a,Color b,double t)
-        { return Color.FromRgb((byte)(a.R+(b.R-a.R)*t),(byte)(a.G+(b.G-a.G)*t),(byte)(a.B+(b.B-a.B)*t)); }
-        private static Color Alpha(Color c,byte a) { return Color.FromArgb(a,c.R,c.G,c.B); }
-        private static Brush Halo(Color color,byte alpha)
+        private sealed class PixelLight
         {
-            var b=new RadialGradientBrush();
-            b.GradientStops.Add(new GradientStop(Alpha(color,alpha),0));
-            b.GradientStops.Add(new GradientStop(Alpha(color,(byte)(alpha*.44)),.32));
-            b.GradientStops.Add(new GradientStop(Alpha(color,(byte)(alpha*.09)),.68));
-            b.GradientStops.Add(new GradientStop(Alpha(color,0),1)); b.Freeze(); return b;
-        }
-        private static Brush Sprite(DrawingGroup art,Rect bounds)
-        {
-            art.Freeze(); var b=new DrawingBrush(art) {ViewboxUnits=BrushMappingMode.Absolute,Viewbox=bounds,Stretch=Stretch.Fill};
-            b.Freeze(); return b;
-        }
-        internal static int KindIndex(string kind)
-        {
-            switch(kind) { case "promise":return 1; case "preference":return 2; case "interest":return 3;
-                case "plan":return 4; case "reflection":return 5; default:return 0; }
-        }
-        internal static Brush Body(int color,int kind) { return bodies[color,kind]; }
-        private static Brush Sphere(Color color)
-        {
-            var b=new RadialGradientBrush {GradientOrigin=new Point(.32,.21),Center=new Point(.45,.35),RadiusX=.69,RadiusY=.75};
-            b.GradientStops.Add(new GradientStop(Blend(color,Colors.White,.93),0));
-            b.GradientStops.Add(new GradientStop(Blend(color,Colors.White,.46),.24));
-            b.GradientStops.Add(new GradientStop(color,.55));
-            b.GradientStops.Add(new GradientStop(Blend(color,Color.FromRgb(27,38,69),.76),1));
-            b.Freeze(); return b;
-        }
-        private static Brush MakeBody(Color c,int kind)
-        {
-            var art=new DrawingGroup(); var origin=new Point(); var bright=Solid(Blend(c,Colors.White,.57));
-            using(var d=art.Open()) {
-                d.DrawEllipse(Halo(c,138),null,origin,3.8,3.8);
-                if(kind==2 || kind==3) {
-                    d.PushTransform(new RotateTransform(-23));
-                    d.DrawEllipse(null,Stroke(Solid(Alpha(c,166)),.15),origin,1.9,.56); d.Pop();
-                }
-                if(kind==1 || kind==5) {
-                    d.DrawGeometry(Solid(Alpha(c,140)),null,Geometry.Parse("M0,-2.4 Q.15,-.3 1.95,0 Q.22,.17 0,2.35 Q-.16,.29 -1.95,0 Q-.2,-.22 0,-2.4Z"));
-                }
-                d.DrawEllipse(Sphere(c),Stroke(Solid(Alpha(c,191)),.08),origin,1,1);
-                if(kind==2 || kind==3) {
-                    d.PushTransform(new RotateTransform(-23));
-                    d.DrawGeometry(null,Stroke(bright,.14),Geometry.Parse("M-1.88,0 C-1.75,.72 1.68,.77 1.9,0"));
-                    d.Pop();
-                }
-                if(kind==4) d.DrawEllipse(bright,null,new Point(1.39,-.82),.23,.23);
-            }
-            return Sprite(art,new Rect(-3.8,-3.8,7.6,7.6));
-        }
-        private static Brush MakeSun()
-        {
-            var art=new DrawingGroup(); var amber=Color.FromRgb(255,185,110); var origin=new Point();
-            using(var d=art.Open()) {
-                d.DrawEllipse(Halo(amber,139),null,origin,6,6);
-                d.DrawEllipse(Halo(Color.FromRgb(255,213,156),173),null,origin,2.55,2.55);
-                var flare=Solid("#72FFE4BB");
-                d.PushTransform(new RotateTransform(-14));
-                d.DrawEllipse(Halo(amber,112),null,origin,5.3,.72);
-                d.DrawGeometry(flare,null,Geometry.Parse("M-4.7,0 C-.65,-.08 -.12,-.28 0,-2.82 C.1,-.34 .48,-.1 4.7,0 C.56,.1 .09,.26 0,2.82 C-.1,.33 -.58,.08 -4.7,0Z")); d.Pop();
-                var surface=new RadialGradientBrush { GradientOrigin=new Point(.31,.31) };
-                surface.GradientStops.Add(new GradientStop(Colors.White,0));
-                surface.GradientStops.Add(new GradientStop(Color.FromRgb(255,247,209),.54));
-                surface.GradientStops.Add(new GradientStop(Color.FromRgb(255,210,137),.9));
-                surface.GradientStops.Add(new GradientStop(Color.FromRgb(255,187,114),1));
-                d.DrawEllipse(surface,Stroke(Solid("#FAFFF2CA"),.055),origin,1,1);
-                d.DrawEllipse(null,Stroke(Solid("#8AFFCE8F"),.035),origin,1.19,1.19);
-                var rng=new Random(124);
-                for(int i=0;i<55;i++) {
-                    double a=rng.NextDouble()*Math.PI*2,r=Math.Sqrt(rng.NextDouble())*.93;
-                    d.DrawEllipse(Solid(i%2==0 ? "#24DB945A" : "#39FFFDEA"),null,
-                        new Point(Math.Cos(a)*r,Math.Sin(a)*r),.025+rng.NextDouble()*.035,.017+rng.NextDouble()*.025);
+            internal readonly int Radius,Size;
+            internal readonly int[] Values;
+            internal PixelLight(Color color,double gain,double core,int radius)
+            {
+                Radius=radius; Size=radius*2+1; Values=new int[Size*Size];
+                for(int y=-radius;y<=radius;y++) for(int x=-radius;x<=radius;x++) {
+                    double d=x*x+y*y;
+                    double center=Math.Exp(-d/(core*core*.95));
+                    double halo=.33*Math.Exp(-d/(core*core*4.2))+.075*Math.Exp(-d/(core*core*15));
+                    double tinted=gain*(center*.85+halo), white=gain*center*.25;
+                    int r=(int)Math.Min(255,tinted*color.R+white*255);
+                    int g=(int)Math.Min(255,tinted*color.G+white*255);
+                    int b=(int)Math.Min(255,tinted*color.B+white*255);
+                    Values[(y+radius)*Size+x+radius]=(r<<16)|(g<<8)|b;
                 }
             }
-            return Sprite(art,new Rect(-6,-6,12,12));
         }
-        internal static void Stamp(DrawingContext dc,Brush sprite,Point p,double radius)
-        { dc.DrawRectangle(sprite,null,new Rect(p.X-radius,p.Y-radius,radius*2,radius*2)); }
+        private int[] background, pixels;
+        private int width,height;
+        private double scaleX,scaleY;
+        internal WriteableBitmap Image { get; private set; }
 
-        // Build the distant interstellar dust once. No external images or runtime downloads.
-        private static double Noise(int x,int y)
+        internal void Begin(double viewWidth,double viewHeight)
         {
-            unchecked { uint h=(uint)x*374761393u+(uint)y*668265263u+39097089u;
-                h=(h^(h>>13))*1274126177u; return (h^(h>>16))*(1.0/UInt32.MaxValue); }
-        }
-        private static double Grain(double x,double y)
-        {
-            int i=(int)Math.Floor(x),j=(int)Math.Floor(y);
-            double u=x-i,v=y-j; u=u*u*(3-2*u); v=v*v*(3-2*v);
-            double a=Noise(i,j)*(1-u)+Noise(i+1,j)*u,b=Noise(i,j+1)*(1-u)+Noise(i+1,j+1)*u;
-            return a+(b-a)*v;
-        }
-        internal static BitmapSource Nebula()
-        {
-            if(clouds!=null) return clouds;
-            const int w=840,h=520; var pixels=new byte[w*h*4];
-            for(int y=0,k=0;y<h;y++) for(int x=0;x<w;x++,k+=4) {
-                double u=x/(double)w,v=y/(double)h;
-                double coarse=Grain(u*5+13,v*4+25),mid=Grain(u*16+coarse*3,v*11+8-coarse*3);
-                double fine=Grain(u*44+mid*3,v*31-mid*4),detail=Grain(u*102+3,v*72);
-                double offset=v-(.90-.78*u+.075*Math.Sin(u*7+1))+.25*(coarse-.5)+.074*(mid-.5);
-                double band=Math.Exp(-offset*offset*29),ridge=Math.Exp(-Math.Pow((offset-.08)*15,2));
-                double cloud=band*(.18+coarse*.41+mid*.26+fine*.15);
-                double gas=Math.Max(0,(coarse*.38+mid*.33+fine*.2+detail*.09-.39))*band;
-                double lane=Math.Exp(-Math.Pow((offset+.005+.054*(fine-.5))*37,2))*(.2+.8*mid);
-                double lavender=.2+.8*u,edge=1-.31*Math.Min(1,Math.Pow((u-.52)*1.6,2)+Math.Pow((v-.5)*1.4,2));
-                double r=(5+cloud*(10+lavender*25)+gas*66+ridge*mid*6)*(1-lane*.55);
-                double g=(10+cloud*(30-lavender*7)+gas*57+ridge*mid*9)*(1-lane*.48);
-                double b=(25+cloud*(37+lavender*13)+gas*78+ridge*mid*11)*(1-lane*.39);
-                double dither=(Noise(x,y)-.5)*2;
-                pixels[k]=(byte)(b*edge+dither);pixels[k+1]=(byte)(g*edge+dither);pixels[k+2]=(byte)(r*edge+dither);pixels[k+3]=255;
+            // One working pixel per DIP at a normal window size; cap the buffer on very large monitors.
+            double density=Math.Min(1,Math.Min(1200/viewWidth,900/viewHeight));
+            int w=Math.Max(1,(int)Math.Round(viewWidth*density)),h=Math.Max(1,(int)Math.Round(viewHeight*density));
+            scaleX=w/viewWidth; scaleY=h/viewHeight;
+            if(width!=w || height!=h) {
+                width=w; height=h; pixels=new int[w*h]; background=new int[w*h];
+                Image=new WriteableBitmap(w,h,96,96,PixelFormats.Bgr32,null);
+                MakeNight();
             }
-            clouds=BitmapSource.Create(w,h,96,96,PixelFormats.Bgra32,null,pixels,w*4);clouds.Freeze();return clouds;
+            Array.Copy(background,pixels,pixels.Length);
         }
+        private void MakeNight()
+        {
+            int seed=2136281;
+            for(int y=0,k=0;y<height;y++) {
+                double dy=(y-height*.5)/Math.Min(width,height);
+                for(int x=0;x<width;x++,k++) {
+                    double dx=(x-width*.5)/Math.Min(width,height);
+                    double bloom=Math.Max(0,1-4.1*(dx*dx+dy*dy));
+                    bloom=bloom*bloom;
+                    seed=unchecked(seed*1664525+1013904223);
+                    double grain=((uint)seed>>30)*.29;
+                    int r=(int)(7+5*bloom+grain),g=(int)(8+7*bloom+grain),b=(int)(22+16*bloom+grain);
+                    background[k]=(r<<16)|(g<<8)|b;
+                }
+            }
+            var random=new Random(62452);
+            for(int i=0;i<width*height/2700;i++) {
+                int pixel=random.Next(background.Length),brightness=random.Next(10,28);
+                background[pixel]+=brightness*0x010101;
+            }
+        }
+        private static int Add(int destination,int light)
+        {
+            int r=Math.Min(255,(destination>>16)+(light>>16));
+            int g=Math.Min(255,((destination>>8)&255)+((light>>8)&255));
+            int b=Math.Min(255,(destination&255)+(light&255));
+            return (r<<16)|(g<<8)|b;
+        }
+        private void Stamp(Point p,PixelLight light)
+        {
+            int left=(int)Math.Round(p.X*scaleX)-light.Radius,top=(int)Math.Round(p.Y*scaleY)-light.Radius;
+            int x0=Math.Max(0,-left),x1=Math.Min(light.Size,width-left);
+            int y0=Math.Max(0,-top),y1=Math.Min(light.Size,height-top);
+            if(x1<=x0) return;
+            for(int y=y0;y<y1;y++) {
+                int target=(top+y)*width+left+x0,source=y*light.Size+x0;
+                for(int x=x0;x<x1;x++,source++,target++) {
+                    int color=light.Values[source];
+                    if(color!=0) pixels[target]=Add(pixels[target],color);
+                }
+            }
+        }
+        internal void Dot(Point p,int color,int level,int size)
+        { Stamp(p,lights[color,level,size]); }
+        internal void Sun(Point p) { Stamp(p,sun); }
+        internal void Dust(Point p,int light)
+        {
+            int x=(int)(p.X*scaleX), y=(int)(p.Y*scaleY);
+            if((uint)x<(uint)width && (uint)y<(uint)height) pixels[y*width+x]=Add(pixels[y*width+x],light);
+        }
+        internal void Thread(Point from,Point to,int color,bool emphasis)
+        {
+            double x=from.X*scaleX,y=from.Y*scaleY,dx=to.X*scaleX-x,dy=to.Y*scaleY-y;
+            double start=0,end=1;
+            if(!Clip(-dx,x,ref start,ref end)||!Clip(dx,width-1-x,ref start,ref end)||
+               !Clip(-dy,y,ref start,ref end)||!Clip(dy,height-1-y,ref start,ref end)) return;
+            int steps=(int)Math.Ceiling(Math.Max(Math.Abs(dx),Math.Abs(dy))*(end-start));
+            if(steps<1) return;
+            x+=dx*start; y+=dy*start; dx*= (end-start)/steps; dy*= (end-start)/steps;
+            int weight=emphasis ? 3 : 11;
+            var c=Palette[color]; int ink=((c.R/weight)<<16)|((c.G/weight)<<8)|(c.B/weight);
+            for(int i=0;i<=steps;i++) {
+                int ix=(int)(x+.5),iy=(int)(y+.5);
+                if((uint)ix<(uint)width && (uint)iy<(uint)height) {
+                    int at=iy*width+ix;
+                    pixels[at]=Add(pixels[at],ink);
+                }
+                x+=dx; y+=dy;
+            }
+        }
+        private static bool Clip(double p,double q,ref double start,ref double end)
+        {
+            if(p==0) return q>=0;
+            double r=q/p;
+            if(p<0) start=Math.Max(r,start); else end=Math.Min(r,end);
+            return start<=end;
+        }
+        internal void Finish()
+        { Image.WritePixels(new Int32Rect(0,0,width,height),pixels,width*4,0); }
     }
 }

@@ -47,11 +47,16 @@ namespace ZhihuPet
         private TextBox composer;
         private ScrollViewer chatScroll;
         private TextBlock chatStatus;
+        private ScrollViewer positionedChat;
+        private CancellationTokenSource journalCheck;
+        private string journalAccessStatus="";
+        private Button journalRetry;
         private Button voiceButton;
         private bool listening;
         private StackPanel conversationList;
         private const int ChatPageSize = 80;
-        private int? chatPageEnd;
+        private int? chatPageFirst, chatPageEnd;
+        private int chatRender;
         private string chatPagePersona;
         public event Action<string> CompanionNotice, ActivityChanged, ReplyReceived;
         internal event Action<string> ReplyBubbleReceived;
@@ -156,6 +161,8 @@ namespace ZhihuPet
         private void RefreshStage()
         {
             if (diaryWindow != null && diaryWindow.PersonaId != service.ActivePersona.Id) diaryWindow.Close();
+            CancelJournalCheck();
+            positionedChat=null;
             ResetContextMeter();
             stage.Children.Clear(); composer = null; chatScroll = null; conversationList = null; chatStatus = null;
             focusDisplay = null; focusToggle = null; focusTask = null; focusLength = null;
@@ -191,6 +198,7 @@ namespace ZhihuPet
         {
             if (quitting) return;
             quitting = true;
+            CancelJournalCheck();
             StopReplyPresentation();
             ZhihuAccount.Changed -= OnReadingBindingChanged;
             ZhihuAccount.Changed -= RefreshChatTimeline;
@@ -221,10 +229,20 @@ namespace ZhihuPet
             conversationList = new StackPanel { Margin = new Thickness(6, 4, 7, 2) };
             AutomationProperties.SetName(conversationList, "聊天记录");
             chatScroll = Paper.Scroll(conversationList);
+            var journalScroll=chatScroll;
+            journalScroll.IsVisibleChanged += delegate {
+                if (journalScroll!=chatScroll) return;
+                if (!journalScroll.IsVisible) { CancelJournalCheck(); return; }
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(delegate { OpenTranscript(journalScroll); }));
+            };
             Paper.Put(grid, chatScroll, 1);
             var foot = new StackPanel { Margin = new Thickness(0, 9, 0, 0) };
             chatStatus = Paper.Text("", 12, Paper.Soft); chatStatus.Margin = new Thickness(2, 0, 0, 6);
-            foot.Children.Add(chatStatus); foot.Children.Add(CreateDictationActions());
+            var statusLine=new DockPanel();
+            journalRetry=Paper.Button("重新核对",delegate { OpenTranscript(journalScroll); });
+            journalRetry.Visibility=Visibility.Collapsed; journalRetry.Padding=new Thickness(7,1,7,1);
+            DockPanel.SetDock(journalRetry,Dock.Right); statusLine.Children.Add(journalRetry);
+            statusLine.Children.Add(chatStatus); foot.Children.Add(statusLine); foot.Children.Add(CreateDictationActions());
             var entry = new Grid();
             entry.RowDefinitions.Add(Paper.Row()); entry.RowDefinitions.Add(Paper.Row());
             composer = MakeChatEditor();
@@ -262,6 +280,60 @@ namespace ZhihuPet
         private void OnChatLetterDelivered(string id)
         { RefreshChatTimeline(); }
 
+        private void CancelJournalCheck()
+        {
+            var pending=journalCheck; journalCheck=null;
+            if (pending!=null) pending.Cancel();
+            journalAccessStatus="";
+            if (journalRetry!=null) journalRetry.Visibility=Visibility.Collapsed;
+        }
+
+        private async void OpenTranscript(ScrollViewer scroll)
+        {
+            if (quitting || scroll!=chatScroll || !scroll.IsVisible || journalCheck!=null) return;
+            // The journal can be constructed while its window is hidden, before it has a viewport.
+            if (positionedChat!=scroll) {
+                scroll.UpdateLayout();
+                if (chatPageEnd.HasValue) scroll.ScrollToTop(); else scroll.ScrollToEnd();
+                scroll.UpdateLayout();
+                positionedChat=scroll;
+            }
+            journalRetry.Visibility=Visibility.Collapsed; journalAccessStatus=""; ShowChatStatus();
+            if (sending!=null || !service.JournalNeedsWebsiteIdentity()) return;
+            string persona=chatPagePersona;
+            var check=new CancellationTokenSource(); journalCheck=check;
+            bool failed=false;
+            try {
+                journalAccessStatus="正在核对知乎登录账号，稍后补上相关对话…"; ShowChatStatus();
+                await ZhihuAccount.VerifyWebsiteOwnerAsync(ZhihuAccount.Revision,check.Token);
+            } catch (OperationCanceledException) {
+                // Closing the view and changing the browser grant both cancel this lookup.
+            } catch (Exception error) {
+                if (!(error is InvalidOperationException || error is TimeoutException || error is System.IO.IOException ||
+                    error is UnauthorizedAccessException || error is System.Runtime.InteropServices.COMException ||
+                    error is System.ComponentModel.Win32Exception || error is DllNotFoundException)) throw;
+                failed=true;
+            } finally {
+                if (journalCheck==check) {
+                    journalCheck=null;
+                    if (!quitting && scroll==chatScroll && persona==service.ActivePersona.Id) {
+                        journalAccessStatus=failed ? "部分对话需要核对知乎账号。请检查网络和「一起看知乎」的登录状态。" : "";
+                        journalRetry.Visibility=failed ? Visibility.Visible : Visibility.Collapsed;
+                        if (failed) ShowChatStatus(); else FillConversation();
+                    }
+                }
+                check.Dispose();
+            }
+        }
+
+        private void ShowChatStatus()
+        {
+            chatStatus.Text = listening ? "正在听，请说话…" : chatError.Length > 0 ? chatError :
+                sending != null ? "正在等回复…" : journalAccessStatus;
+            chatStatus.Visibility = chatStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            chatStatus.Foreground = chatError.Length > 0 ? Paper.Coral : Paper.Soft;
+        }
+
         private void RefreshChatTimeline()
         {
             if (Dispatcher.HasShutdownStarted) return;
@@ -275,23 +347,39 @@ namespace ZhihuPet
             }));
         }
 
-        private void FillConversation()
+        private void FillConversation(int revealIndex = -1, bool atTop = true)
         {
             if (miniMode) { UpdateMiniStatus(); return; }
             var list = conversationList; var scroll = chatScroll;
             if (list == null) return;
+            if (!scroll.IsVisible) positionedChat=null;
+            int render=++chatRender;
+            // Keep the same visible bubble on an in-place update (letter arrival or account verification).
+            ChatEntry anchor=null;
+            double anchorY=0;
+            if (revealIndex<0 && positionedChat==scroll && scroll.IsVisible && scroll.ViewportHeight>0 &&
+                (chatPageEnd.HasValue || scroll.VerticalOffset+2 < scroll.ScrollableHeight)) {
+                foreach (var row in list.Children.OfType<DockPanel>()) {
+                    double y=row.TranslatePoint(new Point(),scroll).Y;
+                    if (y+row.ActualHeight<=0) continue;
+                    anchor=row.DataContext as ChatEntry; anchorY=y; break;
+                }
+            }
             list.Children.Clear();
             var history = service.Transcript; var activePersona = service.ActivePersona;
             ApplyReplyPresentation(history, activePersona.Id);
             string persona = activePersona.Name;
             if (pendingMessage != null && pendingPersona == activePersona.Id)
                 IncludePendingMessage(history, pendingMessage);
-            if (chatPagePersona != activePersona.Id || chatPageEnd >= history.Count)
-                chatPageEnd = null;
+            if (chatPagePersona != activePersona.Id) { chatPageFirst=chatPageEnd=null; anchor=null; }
+            if (chatPageEnd >= history.Count) chatPageEnd = null;
             chatPagePersona = activePersona.Id;
             int end = chatPageEnd ?? history.Count;
-            int first = Math.Max(0, end - ChatPageSize);
-            if (first > 0) AddChatPageButton(list, "更早的消息", first);
+            int first = Math.Max(0,Math.Max(end-2*ChatPageSize,Math.Min(chatPageFirst ?? end-ChatPageSize,end-1)));
+            if (first > 0) AddChatPageButton(list,"更早的消息", delegate {
+                chatPageFirst=Math.Max(0,first-ChatPageSize); chatPageEnd=Math.Min(end,first+ChatPageSize);
+                FillConversation(first-1,true);
+            });
             if (history.Count == 0)
             {
                 var blank = new StackPanel { Margin = new Thickness(10, 30, 10, 22), HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 320 };
@@ -303,6 +391,7 @@ namespace ZhihuPet
                 var tip = Paper.Text("从今天想聊的一件小事开始。", 13, Paper.Soft);
                 tip.TextAlignment = TextAlignment.Center; blank.Children.Add(tip); list.Children.Add(blank);
             }
+            FrameworkElement target=null;
             DateTime? previousUtc = null;
             conversationDate = BeijingTime.Today;
             for (int index = first; index < end; index++)
@@ -317,25 +406,38 @@ namespace ZhihuPet
                     list.Children.Add(stamp);
                 }
                 AddChatBubble(list, turn, activePersona);
+                if (index==revealIndex || (anchor!=null && target==null && SameDisplayedBubble(anchor,turn)))
+                    target=(FrameworkElement)list.Children[list.Children.Count-1];
                 previousUtc = turn.SentAtUtc;
             }
             if (end < history.Count)
-                AddChatPageButton(list, "较新的消息", end + Math.Min(ChatPageSize, history.Count - end));
+                AddChatPageButton(list,"较新的消息", delegate {
+                    chatPageFirst=Math.Max(first,end-ChatPageSize); chatPageEnd=Math.Min(history.Count,end+ChatPageSize);
+                    FillConversation(end,false);
+                });
             SeeDiaryInJournal(history,first,end);
             RefreshDictationActions();
-            chatStatus.Text = listening ? "正在听，请说话…" : chatError.Length > 0 ? chatError :
-                sending != null ? "正在等回复…" : "";
-            chatStatus.Visibility = chatStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            chatStatus.Foreground = chatError.Length > 0 ? Paper.Coral : Paper.Soft;
+            ShowChatStatus();
             if (history.Count > 0 || sending != null)
                 Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate {
-                    if (scroll != chatScroll) return;
-                    if (chatPageEnd.HasValue) scroll.ScrollToTop(); else scroll.ScrollToEnd();
+                    if (scroll!=chatScroll || render!=chatRender || !scroll.IsVisible) return;
+                    scroll.UpdateLayout();
+                    positionedChat=scroll;
+                    if(target!=null) {
+                        double y=target.TranslatePoint(new Point(),scroll).Y;
+                        double requested=revealIndex<0 ? anchorY : atTop ? 0 : Math.Max(0,scroll.ViewportHeight-target.ActualHeight);
+                        scroll.ScrollToVerticalOffset(scroll.VerticalOffset+y-requested);
+                    } else if (chatPageEnd.HasValue) scroll.ScrollToTop(); else scroll.ScrollToEnd();
                 }));
         }
-        private void AddChatPageButton(StackPanel list, string label, int end)
+        private static bool SameDisplayedBubble(ChatEntry a,ChatEntry b)
         {
-            var button = Paper.Button(label, delegate { chatPageEnd = end; FillConversation(); });
+            return a.Role==b.Role && a.SentAtUtc==b.SentAtUtc && a.DiaryMessageId==b.DiaryMessageId && a.Content==b.Content;
+        }
+
+        private void AddChatPageButton(StackPanel list, string label, Action read)
+        {
+            var button = Paper.Button(label,read);
             button.HorizontalAlignment = HorizontalAlignment.Center;
             button.Margin = new Thickness(0, 5, 0, 8);
             AutomationProperties.SetName(button, label);
@@ -498,7 +600,7 @@ namespace ZhihuPet
             { chatError = "请先在「设置 → 接口」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); SetSending(cts);
             var exposure = InterruptReplyPresentation();
-            chatPageEnd = null;
+            chatPageFirst = chatPageEnd = null;
             pendingPersona = senderId;
             DateTime sentAtUtc = DateTime.UtcNow;
             pendingMessage = new ChatEntry { Role = "user", Content = image == null ? text : ChatImageAttachment.TranscriptText(text), SentAtUtc = sentAtUtc };

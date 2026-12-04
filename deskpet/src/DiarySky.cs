@@ -15,42 +15,43 @@ namespace ZhihuPet
 {
     internal sealed class DiarySky : Grid
     {
-        internal const int PageSize=12; // Only the diary list is paged.
         internal const string SunId="@persona";
         private const double DefaultPitch=.40, DefaultYaw=-.33;
         private readonly Action<string> select;
         private readonly Action<DiaryLink> openLink;
         private readonly Canvas controls=new Canvas { ClipToBounds=true };
-        private readonly Layer sky, disk, night;
+        private readonly Layer sky;
+        private readonly DiarySkyArt raster=new DiarySkyArt();
+        private readonly Point3D[] dust=BuildDust();
         private readonly DispatcherTimer clock;
         private readonly Stopwatch elapsed=new Stopwatch();
         private readonly Dictionary<string,Star> byId=new Dictionary<string,Star>();
         private readonly List<Star> stars=new List<Star>();
-        private Star[] depthOrder=new Star[0];
+        private bool projectionDirty=true;
         private Edge[] edges=new Edge[0];
         private Window window;
-        private double yaw=DefaultYaw,pitch=DefaultPitch,zoom=1,seconds;
+        private double yaw=DefaultYaw,pitch=DefaultPitch,zoom=1,seconds,positionsAt=Double.NaN;
         private bool labels,dragging,pressed;
         private Point pointerStart,lastPointer;
         private string selected,hovered,keyboard,visit;
-        private int[] cells=new int[0];
+        private int[] cells=new int[0], occupiedBy=new int[0];
         private int generation;
         private TranslateTransform sunControl;
         private static readonly Typeface LabelFace=new Typeface(Paper.TitleFace,FontStyles.Normal,FontWeights.Normal,FontStretches.Normal);
-        private static readonly Brush LabelInk=DiarySkyArt.Solid("#E2ECFF");
-        private static readonly Brush LabelShade=DiarySkyArt.Solid("#BC0A1328");
-        private static readonly Pen SunRing=new Pen(DiarySkyArt.Solid("#AAFFE6B7"),.85);
-        private static readonly Pen ShipTrail=new Pen(DiarySkyArt.Solid("#A2B5EDFF"),.75);
+        private static readonly Brush LabelInk=Brushes.AliceBlue;
+        private static readonly Brush LabelShade=new SolidColorBrush(Color.FromArgb(190,10,13,30));
+        private static readonly Pen FocusRing=new Pen(new SolidColorBrush(Color.FromRgb(165,212,225)),.8);
+        private static readonly Pen ShipPen=new Pen(new SolidColorBrush(Color.FromRgb(157,177,211)),.85);
 
         private sealed class Star
         {
             internal DiaryPage Page;
             internal DiaryOrbit Orbit;
+            internal Point3D Position;
             internal DiaryProjection View;
-            internal int Color,Kind;
+            internal int Color,Level,LightSize;
             internal double Size;
             internal bool OnScreen,Resolved;
-            internal TranslateTransform ButtonLocation;
             internal FormattedText Label;
         }
         private sealed class Edge
@@ -72,19 +73,18 @@ namespace ZhihuPet
             Cursor=Cursors.SizeAll;
             AutomationProperties.SetName(this,"三维记忆星空");
             AutomationProperties.SetHelpText(this,"拖动或按方向键旋转，滚轮或加减键缩放。PageUp 和 PageDown 选星，回车翻开。Home 复位。");
-            night=new Layer(DrawNight); Children.Add(night);
-            disk=new Layer(DrawDisk); Children.Add(disk);
+            RenderOptions.SetBitmapScalingMode(this,BitmapScalingMode.LowQuality);
             sky=new Layer(DrawStars); Children.Add(sky); Children.Add(controls);
             clock=new DispatcherTimer(DispatcherPriority.Background) { Interval=TimeSpan.FromMilliseconds(50) };
             clock.Tick+=delegate {
                 double delta=elapsed.Elapsed.TotalSeconds; elapsed.Restart();
-                if(pressed) return;
-                seconds+=Math.Min(delta,.18); UpdateProjection();
+                if(pressed || hovered!=null) return;
+                seconds+=Math.Min(delta,.2); UpdateView();
             };
             Loaded+=delegate { window=Window.GetWindow(this); if(window!=null) window.StateChanged+=WindowStateChanged; AnimationState(); };
             Unloaded+=delegate { if(window!=null) window.StateChanged-=WindowStateChanged; window=null; clock.Stop(); elapsed.Reset(); };
             IsVisibleChanged+=delegate { AnimationState(); };
-            SizeChanged+=delegate { night.InvalidateVisual(); UpdateView(); };
+            SizeChanged+=delegate { UpdateView(); };
             LostMouseCapture+=delegate { pressed=dragging=false; };
             MouseLeave+=delegate { if(!pressed) SetHovered(null); };
             LostKeyboardFocus+=delegate { if(!IsKeyboardFocusWithin) { keyboard=null; sky.InvalidateVisual(); } };
@@ -128,19 +128,19 @@ namespace ZhihuPet
             }
             return colors;
         }
+        internal void SelectStar(string id)
+        { if(selected!=id) { selected=id; UpdateView(); } }
         internal void Project(IList<DiaryPage> pages,IList<DiaryLink> paths,IDictionary<string,int> groups,string selectedId,string recentVisit)
         {
             selected=selectedId; visit=recentVisit; hovered=keyboard=null;
-            controls.Children.Clear(); byId.Clear(); stars.Clear(); sunControl=Target(SunId,"人设恒星",36);
+            byId.Clear(); stars.Clear(); positionsAt=Double.NaN;
+            if(sunControl==null) sunControl=Target(SunId,"人设恒星",36);
             foreach(var p in pages) {
                 int color; groups.TryGetValue(p.Id,out color);
-                var star=new Star { Page=p,Orbit=new DiaryOrbit(p.Id,p.Strength),Color=color%DiarySkyArt.Palette.Length,
-                    Kind=DiarySkyArt.KindIndex(p.Kind) };
-                if(pages.Count<=128) star.ButtonLocation=Target(p.Id,p.Title+" · "+p.Strength+"%",26);
+                var star=new Star { Page=p,Orbit=new DiaryOrbit(p.Id,p.Strength),Color=color%DiarySkyArt.Palette.Length };
                 stars.Add(star); byId.Add(p.Id,star);
             }
             faint=stars.Where(s=>s.Page.Strength<50).OrderBy(s=>s.Page.Strength).FirstOrDefault();
-            depthOrder=stars.ToArray();
             edges=paths.Where(e=>byId.ContainsKey(e.FromId) && byId.ContainsKey(e.ToId))
                 .Select(e=>new Edge { A=byId[e.FromId],B=byId[e.ToId],Link=e }).ToArray();
             clock.Interval=TimeSpan.FromMilliseconds(pages.Count>2000 ? 100 : 50);
@@ -148,8 +148,7 @@ namespace ZhihuPet
         }
         private TranslateTransform Target(string id,string label,double size)
         {
-            // A compact sky exposes each projected position to keyboard and screen readers. Larger
-            // skies use one keyboard navigator and the searchable, paged diary rather than thousands of controls.
+            // The searchable diary and arrow-key navigation expose individual notes at every density.
             var move=new TranslateTransform();
             var b=DiaryWorldWindow.PlainButton(null,label,delegate { select(id); });
             b.Tag=id; b.Height=b.Width=size; b.RenderTransform=move; b.Opacity=0;
@@ -159,138 +158,116 @@ namespace ZhihuPet
         private Size Viewport { get { return new Size(ActualWidth,ActualHeight); } }
         private DiaryCamera Camera { get { return new DiaryCamera(Viewport,yaw,pitch,zoom); } }
         private Point SunPosition { get { return new Point(ActualWidth*.5,ActualHeight*.5); } }
-        private double SunRadius { get { return Math.Max(8,Math.Min(17,Math.Min(ActualWidth,ActualHeight)*.026))*Math.Sqrt(zoom); } }
-        private void UpdateView() { disk.InvalidateVisual(); UpdateProjection(); }
+        private double SunRadius { get { return 6; } }
+        private void UpdateView()
+        { projectionDirty=true; sky.InvalidateVisual(); }
+
         internal void Rotate(double dx,double dy)
         {
-            yaw=(yaw+dx)%(Math.PI*2); pitch=Math.Max(-Math.PI*.494,Math.Min(Math.PI*.494,pitch+dy)); UpdateView();
+            yaw=(yaw+dx)%(Math.PI*2); pitch=Math.Max(-Math.PI*.498,Math.Min(Math.PI*.498,pitch+dy));
+            UpdateView();
         }
         internal void ZoomBy(double multiplier)
         { zoom=Math.Max(.48,Math.Min(3.2,zoom*multiplier)); UpdateView(); }
         private void UpdateProjection()
         {
-            if(ActualWidth<=0 || ActualHeight<=0) return;
+            if(!projectionDirty || ActualWidth<1 || ActualHeight<1) return;
+            projectionDirty=false;
             var camera=Camera;
             if(sunControl!=null) { sunControl.X=SunPosition.X-18; sunControl.Y=SunPosition.Y-18; }
-            bool dense=stars.Count>420; int cols=Math.Max(1,(int)Math.Ceiling(ActualWidth/5));
-            int count=cols*Math.Max(1,(int)Math.Ceiling(ActualHeight/5));
-            if(dense && cells.Length<count) cells=new int[count];
+            bool dense=stars.Count>1400; int cols=Math.Max(1,(int)Math.Ceiling(ActualWidth/4));
+            int count=cols*Math.Max(1,(int)Math.Ceiling(ActualHeight/4));
+            if(dense && cells.Length<count) { cells=new int[count]; occupiedBy=new int[count]; }
             generation++; if(generation==0) { Array.Clear(cells,0,cells.Length); generation=1; }
-            foreach(var star in stars) {
-                star.View=camera.Project(star.Orbit.At(seconds));
-                var p=star.View.Pixel;
+            bool moved=positionsAt!=seconds; positionsAt=seconds;
+            for(int i=0;i<stars.Count;i++) {
+                var star=stars[i];
+                if(moved) star.Position=star.Orbit.At(seconds);
+                star.View=camera.Project(star.Position); var p=star.View.Pixel;
                 star.OnScreen=p.X>=0 && p.Y>=0 && p.X<ActualWidth && p.Y<ActualHeight;
                 star.Resolved=star.OnScreen;
-                star.Size=(2.4+4.2*Intensity(star.Page.Strength))*star.View.Perspective*Math.Sqrt(zoom);
-                if(stars.Count>60) star.Size*=.81;
-                if(star.ButtonLocation!=null) { star.ButtonLocation.X=p.X-13; star.ButtonLocation.Y=p.Y-13; }
+                if(!star.OnScreen) continue;
+                double depth=Math.Max(0,Math.Min(1,(star.View.Depth+1)*.5));
+                double light=depth*3.8+.9*Intensity(star.Page.Strength);
+                star.Level=Math.Min(5,(int)(light+.55));
+                star.LightSize=Math.Max(0,Math.Min(3,(int)(depth*2+star.Page.Strength*.007+(stars.Count<220 ? .45 : -.25)+(zoom-1)*.6)));
+                star.Size=2+star.LightSize;
+                if(!dense) continue;
+                int cell=(int)(p.Y/4)*cols+(int)(p.X/4);
+                if(cells[cell]==generation) {
+                    var old=stars[occupiedBy[cell]];
+                    if(star.View.Depth<=old.View.Depth) { star.Resolved=Important(star); continue; }
+                    old.Resolved=Important(old);
+                }
+                occupiedBy[cell]=i; cells[cell]=generation;
             }
-            Array.Sort(depthOrder,CompareDepth);
-            if(dense) for(int i=depthOrder.Length-1;i>=0;i--) {
-                var s=depthOrder[i]; if(!s.OnScreen) continue;
-                int cell=(int)(s.View.Pixel.Y/5)*cols+(int)(s.View.Pixel.X/5);
-                s.Resolved=cells[cell]!=generation || Important(s); cells[cell]=generation;
-            }
-            sky.InvalidateVisual();
         }
-        private static int CompareDepth(Star a,Star b) { return a.View.Depth.CompareTo(b.View.Depth); }
         private bool Important(Star s) { return s.Page.Id==selected || s.Page.Id==hovered || s.Page.Id==keyboard; }
         internal Point ProjectedPosition(string id)
-        { return id==SunId ? SunPosition : byId[id].View.Pixel; }
+        { UpdateProjection(); return id==SunId ? SunPosition : byId[id].View.Pixel; }
 
-        private void DrawNight(DrawingContext dc)
+        private static Point3D[] BuildDust()
         {
-            double w=ActualWidth,h=ActualHeight;
-            if(w<1 || h<1) return;
-            dc.DrawImage(DiarySkyArt.Nebula(),new Rect(0,0,w,h));
-            var rng=new Random(4129);
-            int count=(int)Math.Max(180,Math.Min(1300,w*h/810));
-            for(int i=0;i<count;i++) {
-                var p=new Point(rng.NextDouble()*w,rng.NextDouble()*h);
-                double k=rng.NextDouble(); double size=.32+k*k*.69;
-                dc.PushOpacity(.27+k*.55);
-                dc.DrawEllipse(DiarySkyArt.Dust[i%4],null,p,size,size);
-                if(k>.96 && i%4==0) {
-                    dc.DrawLine(DiarySkyArt.Guide,new Point(p.X-2.5,p.Y),new Point(p.X+2.5,p.Y));
-                    dc.DrawLine(DiarySkyArt.Guide,new Point(p.X,p.Y-3.6),new Point(p.X,p.Y+3.6));
-                }
-                dc.Pop();
+            var points=new Point3D[800]; var rng=new Random(12791);
+            for(int i=0;i<points.Length;i++) {
+                double y=2*rng.NextDouble()-1,a=rng.NextDouble()*Math.PI*2,plane=Math.Sqrt(1-y*y);
+                double r=.09+Math.Pow(rng.NextDouble(),.49)*.87;
+                points[i]=new Point3D(r*plane*Math.Cos(a),r*y,r*plane*Math.Sin(a));
             }
-        }
-        private void DrawDisk(DrawingContext dc)
-        {
-            if(ActualWidth<2 || ActualHeight<2) return;
-            var camera=Camera;
-            // Loose dust follows two spiral arms. Its sub-pixel grains remain visibly distinct from diary planets.
-            var rng=new Random(81121);
-            for(int i=0;i<1050;i++) {
-                double r=.14+.86*Math.Pow(rng.NextDouble(),.76);
-                double a=r*6.4+(i%2)*Math.PI+(rng.NextDouble()-.5)*2.2;
-                var q=camera.Project(new Point3D(Math.Cos(a)*r,(rng.NextDouble()-.5)*(.025+r*.06),Math.Sin(a)*r));
-                double k=rng.NextDouble(),size=(.26+k*.36)*q.Perspective*Math.Sqrt(zoom);
-                dc.PushOpacity(.11+.48*k);
-                dc.DrawEllipse(DiarySkyArt.Dust[(i%7==0 ? 2 : i%4)],null,q.Pixel,size,size);
-                dc.Pop();
-            }
-            foreach(double r in new[]{.37,.66,.95}) {
-                var ring=new StreamGeometry(); using(var g=ring.Open()) {
-                    for(int i=0;i<=120;i++) {
-                        double a=i*Math.PI/60; var p=camera.Project(new Point3D(r*Math.Cos(a),0,r*Math.Sin(a))).Pixel;
-                        if(i==0) g.BeginFigure(p,false,false); else g.LineTo(p,true,true);
-                    }
-                }
-                ring.Freeze(); dc.DrawGeometry(null,DiarySkyArt.Guide,ring);
-            }
+            return points;
         }
         private void DrawStars(DrawingContext dc)
         {
-            if(ActualWidth<2 || ActualHeight<2) return;
-            int shown=0; int skip=Math.Max(1,(edges.Length+47)/48);
-            foreach(var edge in edges) {
-                bool important=Important(edge.A) || Important(edge.B);
-                edge.Visible=edge.A.OnScreen && edge.B.OnScreen && (important || shown%skip==0);
-                shown++; if(!edge.Visible) continue;
-                dc.DrawLine(important ? DiarySkyArt.BrightThreads[edge.A.Color] : DiarySkyArt.Threads[edge.A.Color],
-                    edge.A.View.Pixel,edge.B.View.Pixel);
+            if(ActualWidth<1 || ActualHeight<1) return;
+            UpdateProjection();
+            raster.Begin(ActualWidth,ActualHeight);
+            var camera=Camera;
+            // Fine, noninteractive dust gives the volume depth. Only saved pages get a luminous core.
+            int grains=Math.Min(dust.Length,stars.Count*4);
+            for(int i=0;i<grains;i++) {
+                var grain=camera.Project(dust[i]);
+                int value=(int)(12+(grain.Depth+1)*9)+(i%11);
+                raster.Dust(grain.Pixel,(value<<16)|((value+5)<<8)|(value+14));
             }
-            bool sunDrawn=false;
-            foreach(var s in depthOrder) {
-                if(!sunDrawn && s.View.Depth>=0) { DrawSun(dc); sunDrawn=true; }
-                if(!s.Resolved) continue;
-                var point=s.View.Pixel; bool important=Important(s);
-                if(stars.Count>420 && !important && (s.View.Depth<0 || stars.Count>1200)) {
-                    double r=s.Size*.33;
-                    dc.DrawEllipse(DiarySkyArt.Dots[s.Color],null,point,r,r); continue;
-                }
-                dc.PushOpacity(important ? 1 : (.59+.41*Intensity(s.Page.Strength))*(.9+.09*s.View.Depth));
-                DiarySkyArt.Stamp(dc,DiarySkyArt.Body(s.Color,s.Kind),point,s.Size*3.8); dc.Pop();
-                if(important) dc.DrawEllipse(null,DiarySkyArt.Focus,point,s.Size+4,s.Size+4);
+            int skip=Math.Max(1,(edges.Length+149)/150);
+            for(int i=0;i<edges.Length;i++) {
+                var edge=edges[i]; bool important=Important(edge.A) || Important(edge.B);
+                edge.Visible=(important || i%skip==0) && (edge.A.OnScreen || edge.B.OnScreen);
+                if(edge.Visible) raster.Thread(edge.A.View.Pixel,edge.B.View.Pixel,edge.A.Color,important);
             }
-            if(!sunDrawn) DrawSun(dc);
-            DrawShip(dc);
+            foreach(var star in stars) if(star.Resolved)
+                raster.Dot(star.View.Pixel,star.Color,star.Level,star.LightSize);
+            raster.Sun(SunPosition);
+            raster.Finish(); dc.DrawImage(raster.Image,new Rect(Viewport));
             if(labels) DrawLabels(dc);
+            FocusStar(dc,selected); FocusStar(dc,hovered); FocusStar(dc,keyboard);
+            DrawShip(dc);
         }
-        private void DrawSun(DrawingContext dc)
+        private void FocusStar(DrawingContext dc,string id)
         {
-            var center=SunPosition; double r=SunRadius;
-            DiarySkyArt.Stamp(dc,DiarySkyArt.Sun,center,r*6);
-            if(selected==SunId || keyboard==SunId || hovered==SunId) dc.DrawEllipse(null,SunRing,center,r+6,r+6);
+            if(id==null) return;
+            Star s;
+            if(id==SunId) dc.DrawEllipse(null,FocusRing,SunPosition,9,9);
+            else if(byId.TryGetValue(id,out s) && s.Resolved)
+                dc.DrawEllipse(null,FocusRing,s.View.Pixel,s.Size+4,s.Size+4);
         }
         private void DrawShip(DrawingContext dc)
         {
+            if(stars.Count==0) return;
             Star destination=null;
             if(visit!=null) byId.TryGetValue(visit,out destination);
             if(destination==null) destination=faint;
             var camera=Camera;
-            var p=camera.Project(ShipPosition(seconds,destination)).Pixel;
-            var prev=camera.Project(ShipPosition(seconds-.12,destination)).Pixel;
-            double heading=Math.Atan2(p.Y-prev.Y,p.X-prev.X)*180/Math.PI;
-            dc.PushTransform(new RotateTransform(heading,p.X,p.Y));
-            dc.DrawLine(ShipTrail,new Point(p.X-15,p.Y),new Point(p.X-9,p.Y));
-            dc.DrawRectangle(DiarySkyArt.Ship,null,new Rect(p.X-12,p.Y-6,21,12));
-            dc.Pop();
+            Point p=camera.Project(ShipPosition(seconds,destination)).Pixel;
+            Vector axis=p-camera.Project(ShipPosition(seconds-.12,destination)).Pixel;
+            if(axis.LengthSquared<.000001) return;
+            axis.Normalize(); Vector side=new Vector(-axis.Y,axis.X);
+            dc.DrawLine(ShipPen,p+axis*4,p-axis*3+side*2.2);
+            dc.DrawLine(ShipPen,p+axis*4,p-axis*3-side*2.2);
+            dc.DrawLine(ShipPen,p-axis*4,p-axis*7);
         }
         private Star faint;
+        private readonly List<Rect> labelBounds=new List<Rect>(40);
         private static Point3D ShipPosition(double time,Star destination)
         {
             double angle=time*.039+2.8;
@@ -303,30 +280,44 @@ namespace ZhihuPet
         }
         private void DrawLabels(DrawingContext dc)
         {
-            var occupied=new List<Rect>();
-            foreach(var s in stars.Where(Important).Concat(depthOrder.Reverse().Where(x=>!Important(x)))) {
-                if(!s.Resolved) continue;
-                if(s.Label==null) {
-                    var label=s.Page.Title??"";
-                    if(label.Length>13) label=label.Substring(0,12)+"…";
-                    s.Label=new FormattedText(label,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,LabelFace,11,LabelInk,VisualTreeHelper.GetDpi(this).PixelsPerDip);
-                }
-                var p=s.View.Pixel; var text=s.Label;
-                var box=new Rect(p.X-text.Width*.5-4,p.Y+s.Size+4,text.Width+8,text.Height+2);
-                if(box.X<0 || box.Y<0 || box.Right>ActualWidth || box.Bottom>ActualHeight || occupied.Any(r=>r.IntersectsWith(box))) continue;
-                dc.DrawRoundedRectangle(LabelShade,null,box,4,4); dc.DrawText(text,new Point(box.X+4,box.Y+1)); occupied.Add(box);
-                if(occupied.Count>=Math.Max(10,Math.Min(65,ActualWidth*ActualHeight/6500))) break;
+            labelBounds.Clear();
+            Star current;
+            if(selected!=null && byId.TryGetValue(selected,out current)) DrawTitle(dc,current);
+            if(keyboard!=null && keyboard!=selected && byId.TryGetValue(keyboard,out current)) DrawTitle(dc,current);
+            if(hovered!=null && hovered!=selected && hovered!=keyboard && byId.TryGetValue(hovered,out current)) DrawTitle(dc,current);
+            // Labels need screen space. Bound text shaping even when thousands of notes project close together.
+            int stride=Math.Max(1,(stars.Count+239)/240);
+            int budget=(int)Math.Max(10,Math.Min(40,ActualWidth*ActualHeight/9000));
+            for(int i=0;i<stars.Count && labelBounds.Count<budget;i+=stride) {
+                var s=stars[i];
+                if(!Important(s)) DrawTitle(dc,s);
             }
+        }
+        private void DrawTitle(DrawingContext dc,Star s)
+        {
+            if(!s.Resolved) return;
+            if(s.Label==null) {
+                string label=s.Page.Title??"";
+                if(label.Length>13) label=label.Substring(0,12)+"…";
+                s.Label=new FormattedText(label,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,LabelFace,11,LabelInk,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            }
+            Point p=s.View.Pixel; var text=s.Label;
+            var box=new Rect(p.X-text.Width*.5-4,p.Y+s.Size+4,text.Width+8,text.Height+2);
+            if(box.X<0 || box.Y<0 || box.Right>ActualWidth || box.Bottom>ActualHeight) return;
+            foreach(var occupied in labelBounds) if(occupied.IntersectsWith(box)) return;
+            dc.DrawRoundedRectangle(LabelShade,null,box,4,4);
+            dc.DrawText(text,new Point(box.X+4,box.Y+1)); labelBounds.Add(box);
         }
         private string HitStar(Point p)
         {
-            double best=Double.MaxValue; string id=null;
+            UpdateProjection();
+            double best=Double.MaxValue, nearestDepth=Double.MinValue; string id=null;
             double sunDistance=(p-SunPosition).Length, sunRadius=SunRadius;
-            foreach(var s in depthOrder) {
+            foreach(var s in stars) {
                 if(!s.Resolved || (sunDistance<sunRadius && s.View.Depth<0)) continue;
                 double distance=(p-s.View.Pixel).Length;
                 double target=stars.Count>120 ? Math.Max(5,s.Size+3) : Math.Max(12,s.Size+3);
-                if(distance<=target && distance<=best) { best=distance; id=s.Page.Id; }
+                if(distance<=target && (distance<best || distance==best && s.View.Depth>nearestDepth)) { best=distance; nearestDepth=s.View.Depth; id=s.Page.Id; }
             }
             if(sunDistance<=sunRadius+5 && sunDistance<best) return SunId;
             return id;

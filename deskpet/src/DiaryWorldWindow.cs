@@ -30,7 +30,7 @@ namespace ZhihuPet
         private readonly Button searchToggle, labelToggle, backToList;
         private DiaryWorldSnapshot world;
         private DiaryWorldSnapshot searchedWorld;
-        private List<DiaryPage> matched;
+        private List<DiaryPage> matched, projected;
         private string searchedText;
         private DateTime? searchedDate;
         private Dictionary<string,int> colors;
@@ -146,8 +146,10 @@ namespace ZhihuPet
             bool listing=panelOpen && selected==null && relation==null;
             searchToggle.Background=Ink(listing ? "#344665":"#A317243B");
             string label=sky.ShowLabels ? "隐藏星名":"显示星名";
-            NameFor(labelToggle,label); labelToggle.ToolTip=label; labelToggle.Background=Ink(sky.ShowLabels ? "#344665":"#A317243B");
-            labelToggle.Content=Glyph(sky.ShowLabels ? Eye:EyeOff,17,"#DDE9FA",1.35);
+            if (!Equals(labelToggle.ToolTip,label)) {
+                NameFor(labelToggle,label); labelToggle.ToolTip=label; labelToggle.Background=Ink(sky.ShowLabels ? "#344665":"#A317243B");
+                labelToggle.Content=Glyph(sky.ShowLabels ? Eye:EyeOff,17,"#DDE9FA",1.35);
+            }
         }
         private void LayoutDrawer()
         {
@@ -296,7 +298,10 @@ namespace ZhihuPet
             var item=world.Pages.FirstOrDefault(p=>p.Id==selected);
             if(item==null && selected!="@persona") selected=null;
             if(relation!=null) relation=world.Links.FirstOrDefault(e=>e.FromId==relation.FromId && e.ToId==relation.ToId && e.Kind==relation.Kind);
-            sky.Project(hits,world.Links,colors,selected,visiting);
+            if (projected!=hits) {
+                sky.Project(hits,world.Links,colors,selected,visiting);
+                projected=hits;
+            } else sky.SelectStar(selected);
             paper.Visibility=panelOpen ? Visibility.Visible : Visibility.Collapsed;
             bool listing=selected==null && relation==null;
             filters.Visibility=listing ? Visibility.Visible : Visibility.Collapsed;
@@ -332,7 +337,8 @@ namespace ZhihuPet
             if(id!=null) {
                 int pos=Matches().FindIndex(p=>p.Id==id);
                 if(pos<0 && id!="@persona") {
-                    search.Clear(); datePicker.SelectedDate=null; selected=id; pos=Matches().FindIndex(p=>p.Id==id);
+                    resettingFilters=true; search.Clear(); datePicker.SelectedDate=null; resettingFilters=false;
+                    pos=Matches().FindIndex(p=>p.Id==id);
                 }
                 if(pos>=0) page=pos/ListPageSize;
             }
