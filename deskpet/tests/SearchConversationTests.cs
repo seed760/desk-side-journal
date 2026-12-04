@@ -72,6 +72,7 @@ namespace ZhihuPet
             }));
             official.ConnectAsync("fake-public-search",token).GetAwaiter().GetResult();
             var pet=new CompanionService("测试用虚构伙伴",dir,official);
+            new DesktopPreferences { SearchGrade=UsageGrade.Quick,ModelProfile=false }.Save(dir);
             Func<string,ChatEntry> send=s=>pet.SendTurnAsync(s,token,DateTime.UtcNow,null).GetAwaiter().GetResult();
             var first=send(First);
             Check(queries.OrderBy(s=>s).SequenceEqual(new[]{"site|久留美","web|久留美"}) && first.SearchAttempts.Count==2 &&

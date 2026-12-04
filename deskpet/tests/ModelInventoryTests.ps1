@@ -8,7 +8,7 @@ $version = [regex]::Match($settings, 'const string Version = "(\d+\.\d+\.\d+)"')
 if (!$version -or !($report -match ('(?m)^<!-- release: v' + [regex]::Escape($version) + ' -->\r?$'))) {
     throw 'Review docs/model-usage.md for this release and update its version marker.'
 }
-foreach ($name in @('model-usage.md', 'companion-roadmap.md')) {
+foreach ($name in @('model-usage.md', 'companion-roadmap.md', 'memory-and-recall.md')) {
     $path = Join-Path (Split-Path $doc) $name
     $markdown = [IO.File]::ReadAllText($path)
     foreach ($match in [regex]::Matches($markdown, '\]\((?![a-zA-Z][a-zA-Z0-9+.-]*:|#)([^)#]+)(?:#[^)]*)?\)')) {
@@ -16,4 +16,4 @@ foreach ($name in @('model-usage.md', 'companion-roadmap.md')) {
         if (!(Test-Path -LiteralPath $target -PathType Leaf)) { throw ('Missing link from ' + $name + ': ' + $target) }
     }
 }
-Write-Output "Model usage inventory matches v$version. Inventory and roadmap links resolve."
+Write-Output "Model usage inventory matches v$version. Inventory, roadmap and memory guide links resolve."

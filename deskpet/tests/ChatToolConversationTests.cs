@@ -161,7 +161,18 @@ internal static class ChatToolConversationTests
             File.Exists(pet.ChatPicturePath(reply.PictureId)) && new CompanionService("访客",dir).History.Last().PictureId==reply.PictureId,
             "Normal sent turn persists the actual external-page image and its clickable origin");
 
-        prefs.ImageGrade=UsageGrade.Off; prefs.Save(dir);
+        prefs.SearchGrade=UsageGrade.Quick; prefs.Save(dir);
+        pages=new Pages();
+        api.Expected.Enqueue(p=>{
+            var tools=Json.Serialize(p["tools"]);
+            Check(tools.Contains("browse_public_web") && tools.Contains("search_images") && !tools.Contains("search_public"),
+                "A named website and image task offers exactly the enabled autonomous tools");
+            return Calls(Call("named-site","browse_public_web",new{url=Pages.Next}));
+        });
+        api.Next(Speech("找到了，我先看看这页。"));
+        await send("联网搜一下之前的网站，在站里挑张云雀的图片给我");
+        Check(pages.Reads.SequenceEqual(new[]{Pages.Next}),"A combined named-site and picture request reaches the model instead of the fast keyword provider");
+        prefs.SearchGrade=UsageGrade.Off; prefs.ImageGrade=UsageGrade.Off; prefs.Save(dir);
         int requests=api.Requests;
         Check((await send("联网搜柯南")).Content.Contains("搜索已关闭") && (await send("给我韦布的照片")).Content.Contains("图片已关闭") &&
             requests==api.Requests,"Off blocks both legacy network shortcuts");
@@ -374,14 +385,26 @@ internal static class ChatToolConversationTests
         account.SetProfileAccess("favorites",false);
         Check(!pet.Transcript.Any(t=>t.Content.Contains("纸雕灯")),"Revoking access removes model-written private answers from the visible conversation");
 
-        api.Next(Body(HttpStatusCode.BadRequest,"{\"error\":{\"message\":\"Unknown parameter: tools\"}}"));
-        var compat=await send("联网搜柯南");
-        Check(compat.Content.Contains("没有接受工具调用") && index.Queries.Count==3 && compat.Sources.Count==1,"Explicit lack of tool support falls back once");
         int historyCount=pet.History.Count;
+        int beforeUnsupported=api.Requests;
+        api.Next(Body(HttpStatusCode.BadRequest,"{\"error\":{\"message\":\"Unknown parameter: tools\"}}"));
+        try { await send("联网搜柯南"); throw new Exception("Unsupported tool request should surface"); }
+        catch (InvalidOperationException ex) { Check(ex.Message.Contains("没有接受工具调用") && ex.Message.Contains("手动"),"Explain how to resolve a rejected tool request"); }
+        Check(index.Queries.Count==2 && api.Requests==beforeUnsupported+1 && pet.History.Count==historyCount,
+            "A rejected autonomous request produces no local lookup, retry, partial transcript or synthetic source");
+        api.Next(Body(HttpStatusCode.BadRequest,"{\"error\":{\"message\":\"Unknown parameter: tools\"}}"));
+        api.Expected.Enqueue(p=>{
+            Check(!p.ContainsKey("tools") && Json.Serialize(p["messages"]).Contains("工具没有执行"),
+                "Text-only retry accurately describes the unavailable tools");
+            return Speech("那天我们也聊过。");
+        });
+        await send("雨声让我想起小学了。");
+        historyCount=pet.History.Count;
+        Check(index.Queries.Count==2,"Ordinary chat on a text-only gateway never invokes a direct search");
         api.Next(Body(HttpStatusCode.Unauthorized,"invalid key"));
         try { await send("联网搜柯南"); throw new Exception("Expected auth failure"); }
         catch (InvalidOperationException ex) { Check(ex.Message.Contains("401"),"Ordinary authentication errors stay visible"); }
-        Check(index.Queries.Count==3 && pet.History.Count==historyCount,"No direct fallback or partial turn for authentication failure");
+        Check(index.Queries.Count==2 && pet.History.Count==historyCount,"No direct fallback or partial turn for authentication failure");
 
         using(var cancel=new CancellationTokenSource()) {
             api.Next(Calls(Call("cancel","search_public",new {query="柯南",source="web"})));
@@ -395,7 +418,7 @@ internal static class ChatToolConversationTests
         api.Next(Body(HttpStatusCode.ServiceUnavailable,"timeout"));
         var degraded=await send("搜搜柯南");
         Check(degraded.Content.Contains("没有完成回复") && degraded.SearchAttempts.Single().Outcome=="found" &&
-            degraded.Sources.Count==1 && index.Queries.Count==5,"A failed final model call retains the factual result without re-executing");
+            degraded.Sources.Count==1 && index.Queries.Count==4,"A failed final model call retains the factual result without re-executing");
         api.Expected.Enqueue(p=>{
             var guide=(string)Messages(p).First()["content"];
             Check(guide.Contains("search_images") && !guide.Contains("[[web_search]]"),"An appearance question can select the public image tool");
@@ -411,11 +434,11 @@ internal static class ChatToolConversationTests
             return Speech("这轮不重复查了。");
         });
         await send("帮我核对刚刚的查询。");
-        Check(api.Requests==beforeLoop+5 && index.Queries.Count==5,"Even a looping model gets a bounded final pass");
+        Check(api.Requests==beforeLoop+5 && index.Queries.Count==4,"Even a looping model gets a bounded final pass");
         new DesktopPreferences{QuickChatLookup=true,AllowPublicBrowsing=false}.Save(dir);
         int before=api.Requests;
         var fast=await send("联网搜柯南");
-        Check(api.Requests==before && fast.Sources.Count==1 && index.Queries.Count==6 && api.Expected.Count==0,
+        Check(api.Requests==before && fast.Sources.Count==1 && index.Queries.Count==5 && api.Expected.Count==0,
             "User-selected fast mode does the explicit search from the same send path with zero model calls");
         index.HasPhotos=true;
         api.Next(Speech("嗯，古河渚。"));
@@ -451,6 +474,10 @@ internal static class ChatToolConversationTests
         Check(photo.Content=="给你。" && downloads==1 && File.Exists(pet.ChatPicturePath(photo.PictureId)) && photo.Sources.Single().ImageCredit.Contains("B") &&
             photo.Sources.Single().Url.EndsWith("/second") && photo.WasImageSearch &&
             new CompanionService("测试",dir).History.Last().PictureId==photo.PictureId,"An empty caption after send_image retains the selected photo and credit with no internal receipts");
+        api.Next(Speech("我记得那张是刚才帮你找的。"));
+        int beforeReference=api.Requests;
+        await send("刚才你搜来的那张图片发给我");
+        Check(api.Requests==beforeReference+1,"Referencing a model-found image does not forward an unrelated personal attachment");
         api.Next(Calls(Call("browse","search_images",new{query="Orion Nebula",library="openverse"})));
         api.Next(Calls(Call("view","fetch_image",new{id="img2"})));
         api.Next(Speech(""));
@@ -484,6 +511,10 @@ internal static class ChatToolConversationTests
             return Speech("收到了。");
         });
         await send("第一次练习");
+        api.Next(Body(HttpStatusCode.BadRequest,"{\"error\":{\"message\":\"Unknown parameter: tools\"}}"));
+        try { await send("联网搜柯南"); throw new Exception("Official endpoint must not force quick lookup"); }
+        catch (InvalidOperationException ex) { Check(ex.Message.Contains("没有接受工具调用") && index.Queries.Count==5,
+            "The text-only Zhihu provider cannot silently replace an autonomous search"); }
     }
 
     public static void Main()

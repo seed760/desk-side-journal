@@ -100,6 +100,7 @@ namespace ZhihuPet
             });
             var acc = new ZhihuAccountService(dir,api);
             var pet = new CompanionService("伙伴",dir,acc);
+            new DesktopPreferences { ModelProfile=false }.Save(dir);
             Func<string,Task<ChatEntry>> send = input => pet.SendTurnAsync(input,ct,DateTime.UtcNow,null);
             Check((await send(question)).Content.Contains("还没有连接"),"Offline is distinguished from a closed section");
             await acc.ConnectAsync("profile-chat-fixture",ct);

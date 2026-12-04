@@ -407,18 +407,18 @@ namespace ZhihuPet
                 selectedPersona = who.Id; newPersona = false; settingsPart = "persona";
                 settingsMessage = ""; RefreshStage();
             }, OpenZhihuBrowser));
-            var journal = Paper.Text("近期聊天", 17, Paper.Ink, true);
+            var journal = Paper.Text("聊天记录", 17, Paper.Ink, true);
             journal.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(journal);
-            var detail = Paper.Text("本机保存了 " + (history.Count / 2) + " 轮问答。聊天时可带上最近 " +
-                CompanionService.MaxContextRounds + " 轮问答，历史文字合计上限 " +
-                CompanionService.MaxContextCharacters.ToString("N0") + " 字符。", 12, Paper.Soft);
+            var detail = Paper.Text("本机长期保存了 " + (history.Count / 2) + " 轮问答。每次聊天最多带上最近 " +
+                CompanionService.MaxContextRounds + " 轮、合计 " +
+                CompanionService.MaxContextCharacters.ToString("N0") + " 字符的前文。", 12, Paper.Soft);
             detail.Margin = new Thickness(0, 8, 0, 14); form.Children.Add(detail);
             var actions = Paper.Buttons(Paper.Button("查看聊天", delegate { Navigate("chat"); }));
             var clear = Paper.Button("清除聊天记录", delegate {
                 if (Confirm("清除「" + who.Name + "」在这台电脑上的全部聊天记录？清除后无法恢复。"))
                     SettingAction(delegate { service.ClearHistory(); DiscardChatDraft(who.Id); }, "这份人设的聊天记录已清除。");
             });
-            clear.Foreground = Paper.Coral; clear.IsEnabled = service.Transcript.Count > 0; actions.Children.Add(clear); form.Children.Add(actions);
+            clear.Foreground = Paper.Coral; clear.IsEnabled = service.HasStoredConversation; actions.Children.Add(clear); form.Children.Add(actions);
         }
     }
 }

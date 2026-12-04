@@ -130,6 +130,7 @@ namespace ZhihuPet
             DeskPanel panel=null;
             try {
                 var service=new CompanionService("测试",dir);
+                new DesktopPreferences { QuickChatLookup=true,ImageGrade=UsageGrade.Quick,AllowPublicBrowsing=false }.Save(dir);
                 var statePath=Path.Combine(dir,"companion.json");
                 var state=CompanionService.ReadState(statePath);
                 var person=state.Character(service.ActivePersona.Id);

@@ -157,8 +157,6 @@ namespace ZhihuPet
         internal const string DeepSeekBaseUrl = "https://api.deepseek.com";
         internal const string DeepSeekModel = "deepseek-flash";
         internal const string DeepSeekName = "DeepSeek 官方";
-        private const int MaxLocalMessages = 160;
-        private const int MaxLocalCharacters = 100000;
         internal const int MaxContextRounds = 12;
         internal const int MaxContextCharacters = 12000;
         private static readonly HttpClient Client = CreateClient();
@@ -202,6 +200,13 @@ namespace ZhihuPet
         public ApiProfile ActiveProfile { get { return Access(s => s.Api(s.ApiId).Snapshot()); } }
         public PersonaProfile ActivePersona { get { return Access(s => s.Character(s.PersonaId).Snapshot()); } }
         public List<ChatEntry> History { get { return Access(s => s.Character(s.PersonaId).Turns); } }
+        internal bool HasStoredConversation
+        {
+            get { return Access(s => {
+                var owner = s.Character(s.PersonaId);
+                return owner.Turns.Count > 0 || owner.Letters != null && owner.Letters.Any(letter => letter.Body != null);
+            }); }
+        }
 
         internal bool IsLatestReply(string persona, DateTime? stamp, string content)
         {
@@ -363,27 +368,16 @@ namespace ZhihuPet
             {
                 CompanionState atStart = Access(s => s);
                 int accountRevision=expectedAccount??Zhihu.Revision;
-                // Zhihu's official dialogue endpoint documents model/messages/stream, not function calls.
-                bool quick=CompletionEndpoint(atStart.Api(atStart.ApiId).BaseUrl).Host.Equals("developer.zhihu.com",StringComparison.OrdinalIgnoreCase);
                 await RecheckWebsiteHistoryAsync(atStart.Character(atStart.PersonaId),accountRevision,cancellation).ConfigureAwait(false);
-                try {
-                    return await CompleteChatTurnAsync(atStart,message,userText,sentAtUtc,image,discussion,accountRevision,exposure,expectedPersona,
-                        quick,false,cancellation).ConfigureAwait(false);
-                } catch (UnsupportedChatToolsException) {
-                    // No tool ran. Retry the same draft with the established direct lookup path, under the same send gate.
-                    CheckZhihuAccount(accountRevision,cancellation);
-                    if (Access(s=>s.ConversationRevision)!=atStart.ConversationRevision)
-                        throw new OperationCanceledException("会话已发生变化，请重新发送。");
-                }
                 return await CompleteChatTurnAsync(atStart,message,userText,sentAtUtc,image,discussion,accountRevision,exposure,expectedPersona,
-                    true,true,cancellation).ConfigureAwait(false);
+                    cancellation).ConfigureAwait(false);
             }
             finally { sendGate.Release(); }
         }
 
         private async Task<ChatEntry> CompleteChatTurnAsync(CompanionState atStart,string message,string userText,DateTime sentAtUtc,
             ChatImageAttachment image,ZhihuPost discussion,int accountRevision,ReplyExposure exposure,string expectedPersona,
-            bool quick,bool unsupported,CancellationToken cancellation)
+            CancellationToken cancellation)
         {
                 StoredApi api = atStart.Api(atStart.ApiId);
                 StoredPersona persona = atStart.Character(atStart.PersonaId);
@@ -397,12 +391,15 @@ namespace ZhihuPet
                 bool forwarded = image == null && discussion == null && FollowsQuoteAnnouncement(persona,userText,scope);
                 question.ForwardedQuote = forwarded;
                 var usage=DesktopPreferences.Load(DataDirectory);
-                bool canUseTools=!quick && (api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl)));
-                bool modelImages=canUseTools && usage.ImageGrade==UsageGrade.Autonomous;
-                bool modelBrowser=canUseTools && usage.AllowPublicBrowsing;
+                bool canUseTools=api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl));
+                bool modelImages=usage.ImageGrade==UsageGrade.Autonomous;
+                bool modelBrowser=usage.AllowPublicBrowsing;
+                bool plainChat = !forwarded && image == null && discussion == null;
+                bool pageRequest = plainChat && modelBrowser && WebChatRequest.RequestsBrowser(userText);
+                bool imageRequest = plainChat && modelImages && WebChatRequest.RequestsImages(userText);
                 if (!forwarded && discussion == null) {
                     var share = LocalMediaShare.Parse(userText,image!=null);
-                    if (share!=null && (!modelImages || share.Link || image!=null || share.UserPicture))
+                    if (share!=null && (!modelImages || image!=null || share.Link || share.UserPicture && !pageRequest))
                         return StoreLocalMediaShare(share,atStart,question,image,accountRevision,cancellation);
                 }
                 if (!forwarded && image == null && discussion == null && ReplyExposure.Closing(persona, userText,
@@ -434,7 +431,6 @@ namespace ZhihuPet
                         return receipt;
                     }, true, cleanPictures: true);
                 }
-                bool plainChat = !forwarded && image == null && discussion == null;
                 bool timeInHistory = plainChat && PreviousChatTime.IsQuestion(userText,persona,question.SentAtUtc.Value);
                 string clockReply = plainChat && !timeInHistory ? ChatClock.Answer(userText,question.SentAtUtc.Value) : null;
                 var localReply = clockReply == null ? null : new ChatEntry { Content = clockReply };
@@ -457,15 +453,13 @@ namespace ZhihuPet
                     }, true);
                 }
                 // Model mode offers the same tools to every ordinary text conversation, including mixed or colloquial requests.
-                bool modelSearch=canUseTools && usage.SearchGrade==UsageGrade.Autonomous, modelProfile=canUseTools && usage.ModelProfile;
-                bool toolChat = plainChat && (modelSearch || modelProfile || modelImages || modelBrowser);
+                bool modelSearch=usage.SearchGrade==UsageGrade.Autonomous, modelProfile=usage.ModelProfile;
                 ChatEntry mediaReply = plainChat ? IncomingLinkReceipt.Answer(userText,modelBrowser) ?? (modelImages ? null : AssistantMedia.LocalPhoto(userText)) ??
                     (modelSearch || modelBrowser ? null : SharePreviousLinks(userText,persona,scope)) : null;
-                // An explicit page can be opened with browsing alone, including "查一下 <URL>".
-                bool useQuickParser = plainChat && !(modelBrowser && IncomingLinkReceipt.HasAddress(userText));
+                bool useQuickParser = plainChat && !pageRequest && !imageRequest;
                 var search = useQuickParser && !modelSearch ? ParseSearchConversation(userText,persona,scope) : null;
                 var lookup = useQuickParser && (!modelSearch || !modelProfile) && search==null ? ZhihuChatRequest.Parse(userText, persona.Turns, Zhihu.IsConnected, scope, Zhihu.ProfileWebOwner) : null;
-                if (lookup!=null && (lookup.Action==ZhihuChatAction.Search ? modelSearch : modelProfile)) lookup=null;
+                if (lookup!=null && (lookup.Action==ZhihuChatAction.Profile || lookup.Action==ZhihuChatAction.Favorites ? modelProfile : modelSearch)) lookup=null;
                 var web = useQuickParser && search==null && lookup == null && mediaReply == null ? ParseWebRequest(userText,persona,scope) : null;
                 if (web!=null && (web.Images ? modelImages : modelSearch)) web=null;
                 bool directSearch=search!=null && !search.Status && !search.Withheld || web!=null && !web.Images || lookup!=null && lookup.Action==ZhihuChatAction.Search;
@@ -481,17 +475,23 @@ namespace ZhihuPet
                 FeelingReceipt moodReceipt = null;
                 BondChange bondReceipt = null;
                 int joyAtSend = 0;
-                using (var tools=toolChat ? new ChatToolConversation(this,atStart,persona,accountRevision,usage) : null) {
+                Func<bool> requestedTool = () => pageRequest || imageRequest || ParseWebRequest(userText,persona,scope)!=null ||
+                    ParseSearchConversation(userText,persona,scope)!=null ||
+                    ZhihuChatRequest.Parse(userText,persona.Turns,Zhihu.IsConnected,scope,Zhihu.ProfileWebOwner)!=null;
+                bool toolChat = plainChat && canUseTools && (modelSearch || modelProfile || modelImages || modelBrowser);
+                bool officialTextChat = toolChat && CompletionEndpoint(api.BaseUrl).Host.Equals("developer.zhihu.com",StringComparison.OrdinalIgnoreCase) &&
+                    !requestedTool();
+                using (var tools=toolChat && !officialTextChat ? new ChatToolConversation(this,atStart,persona,accountRevision,usage) : null) {
                 ChatEntry answer;
                 if (search!=null)
-                    answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation,quick || !usage.ModelSearch).ConfigureAwait(false);
+                    answer = await ReplyToSearchConversationAsync(search,api,accountRevision,cancellation,true).ConfigureAwait(false);
                 else if (mediaReply != null)
                     answer = mediaReply;
                 else if (web != null)
-                    answer = await LookupWebAsync(web,api,cancellation,quick || !usage.ModelSearch).ConfigureAwait(false);
+                    answer = await LookupWebAsync(web,api,cancellation,true).ConfigureAwait(false);
                 else if (lookup != null)
                 {
-                    answer = await LookupZhihuAsync(lookup, api, accountRevision, cancellation,quick || !(lookup.Action==ZhihuChatAction.Search ? usage.ModelSearch : usage.ModelProfile)).ConfigureAwait(false);
+                    answer = await LookupZhihuAsync(lookup, api, accountRevision, cancellation,true).ConfigureAwait(false);
                     if (!modelProfile && lookup.Action==ZhihuChatAction.Profile &&
                         (lookup.Query==ZhihuChatRequest.Overview || lookup.Query==ZhihuChatRequest.ChooseProfileSection)) {
                         answer.ZhihuRead=ZhihuReadOutcome.Columns;
@@ -527,9 +527,8 @@ namespace ZhihuPet
                     bool personalChat = !forwarded && image == null && discussion == null;
                     string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
                     context[0]["content"] += timeline.Describe(userText,personalChat,letterStatus);
-                    if (toolChat) {
-                        context[0]["content"] += tools.Guide;
-                    }
+                    if (tools!=null) context[0]["content"] += tools.Guide;
+                    else if (officialTextChat) context[0]["content"] += ChatToolConversation.TextOnlyGuide;
                     if (plainChat && !modelProfile)
                         context[0]["content"] += canUseTools ? "\n本轮「设置 → 用量 → 知乎主页与网页」已关闭。需要你查本人知乎头像、昵称或主页 ID 时，可说明如何在用量页启用。" :
                             "\n当前快速查询模式不能向聊天模型提供本人知乎头像。查看头像需要支持工具调用和图片输入的聊天接口。";
@@ -565,7 +564,7 @@ namespace ZhihuPet
                     string reply;
                     string conversationSystem = context[0]["content"];
                     Func<bool,Task<string>> write=json=>tools!=null
-                        ? tools.ReplyAsync(endpoint,api,key,context,json,cancellation)
+                        ? tools.ReplyAsync(endpoint,api,key,context,json,requestedTool,cancellation)
                         : RequestReply(endpoint,api.Model,key,context,cancellation,image:image,jsonReply:json,thinkingMode:api.ThinkingMode);
                     if (inChat) {
                         var spoken = await RequestSpokenReactionAsync(json => {
@@ -624,11 +623,6 @@ namespace ZhihuPet
                     if (offerBond && moodReceipt!=null && moodReceipt.Bond!=null && (inChat || moodReceipt.Bond.Change!=0))
                         bondReceipt=moodReceipt.Bond;
                     if (!offerFeeling) moodReceipt=null;
-                }
-                if (unsupported) {
-                    string[] parts=ChatReplyBubbles.Read(answer);
-                    parts[parts.Length-1]+="\n这份模型接口没有接受工具调用，本轮已使用快速查询模式。";
-                    ChatReplyBubbles.Store(answer,parts);
                 }
                 if (web != null && web.Images && answer.Sources != null) {
                     CheckDirectUsage(directSearch,directImage,cancellation);
@@ -689,7 +683,7 @@ namespace ZhihuPet
             if (!search && !image) return;
             var prefs=DesktopPreferences.Read(DataDirectory);
             token.ThrowIfCancellationRequested();
-            if (prefs==null || search && prefs.SearchGrade==UsageGrade.Off || image && prefs.ImageGrade==UsageGrade.Off)
+            if (prefs==null || search && prefs.SearchGrade!=UsageGrade.Quick || image && prefs.ImageGrade!=UsageGrade.Quick)
                 throw new OperationCanceledException("用量设置已变化，这次查询已停止。");
         }
 
@@ -701,12 +695,6 @@ namespace ZhihuPet
             owner.CompletedRounds = Math.Max(owner.CompletedRounds, history.Count / 2) + 1;
             assistant.SentAtUtc = DateTime.UtcNow;
             history.Add(user); history.Add(assistant);
-            int count = history.Sum(entry => entry.Content.Length);
-            while (history.Count > MaxLocalMessages || count > MaxLocalCharacters)
-            {
-                count -= history[0].Content.Length + history[1].Content.Length;
-                history.RemoveRange(0, 2);
-            }
         }
 
         public Task<string> TestConnectionAsync(string id, string baseUrl, string model, string inputKey, CancellationToken cancellation)
@@ -1093,9 +1081,9 @@ namespace ZhihuPet
             catch (CryptographicException) { throw new InvalidOperationException("本机账户无法解密此密钥，请到设置中重新填写。"); }
         }
 
-        private static JavaScriptSerializer Serializer()
+        private static JavaScriptSerializer Serializer(int maxCharacters = 32 * 1024 * 1024)
         {
-            return new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024, RecursionLimit = 32 };
+            return new JavaScriptSerializer { MaxJsonLength = maxCharacters, RecursionLimit = 32 };
         }
 
         private T Access<T>(Func<CompanionState, T> action, bool persist = false, Func<T,bool> persistIf = null,
@@ -1204,7 +1192,7 @@ namespace ZhihuPet
                 throw new IOException("无法读取桌宠配置，请在文件属性的「安全」页恢复当前用户的读取权限：" + statePath, ex);
             }
             CompanionState state;
-            try { state = Serializer().Deserialize<CompanionState>(json); }
+            try { state = Serializer(Int32.MaxValue).Deserialize<CompanionState>(json); }
             catch (ArgumentException) { state = null; }
             catch (InvalidOperationException) { state = null; }
             if (state == null || state.Version != 1 || state.Apis == null || state.Characters == null
@@ -1224,7 +1212,7 @@ namespace ZhihuPet
 
         private void SaveState(string statePath, CompanionState state)
         {
-            byte[] json = Encoding.UTF8.GetBytes(Serializer().Serialize(state));
+            byte[] json = Encoding.UTF8.GetBytes(Serializer(Int32.MaxValue).Serialize(state));
             try { Persist(statePath, json); return; }
             catch (IOException ex) { if (!WriteDenied(ex.HResult & 0xffff)) throw; }
             catch (UnauthorizedAccessException) { }

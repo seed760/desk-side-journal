@@ -115,6 +115,7 @@ namespace ZhihuPet
                     Items = new List<ZhihuPost> { new ZhihuPost { Title = "测试赞同", Url = "https://www.zhihu.com/question/50/answer/75" } } });
             };
             var pet = new CompanionService("伙伴",directory,account);
+            new DesktopPreferences { QuickChatLookup=true,AllowPublicBrowsing=false }.Save(directory);
             Func<string,ChatEntry> send = input => pet.SendTurnAsync(input,ct,DateTime.UtcNow,null).GetAwaiter().GetResult();
             Check(send(ambiguous).Content.Contains("连接账号") && official == 0 && web == 0,"Offline ambiguous access question stays local");
             account.ConnectAsync(TestKey,ct).GetAwaiter().GetResult();
@@ -245,6 +246,7 @@ namespace ZhihuPet
                 return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
             }));
             var service = new CompanionService("伙伴",directory,account);
+            new DesktopPreferences { QuickChatLookup=true,AllowPublicBrowsing=false }.Save(directory);
             account.ConnectAsync(TestKey,CancellationToken.None).GetAwaiter().GetResult();
             account.SetAllProfileAccess(false);
             account.SetProfileAccess("votes",true);
@@ -529,8 +531,10 @@ namespace ZhihuPet
                     return Task.FromResult(Feed(uri, key, cancel));
                 }));
                 var pet = new CompanionService("PRIVATE-PERSONA", data, account);
+                new DesktopPreferences { QuickChatLookup=true,AllowPublicBrowsing=false }.Save(data);
                 var none = CancellationToken.None;
                 var linkPet = new CompanionService("收件测试",Path.Combine(data,"link-receipts"),account);
+                new DesktopPreferences { AllowPublicBrowsing=false }.Save(linkPet.DataDirectory);
                 Check(linkPet.SendAsync("不是你的问题 是我的通道没写好 这次我直接给你链接 能看到吗",none).GetAwaiter().GetResult().Contains("没看到网址") &&
                     linkPet.SendAsync("我给你链接：https://example.org/post，你能看见吗？",none).GetAwaiter().GetResult().Contains("正文我还没读到") &&
                     linkPet.History.Count == 4 && recentReads == 0 && searches == 0,

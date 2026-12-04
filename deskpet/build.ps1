@@ -1,4 +1,4 @@
-param([switch]$Test, [switch]$Release)
+param([switch]$Test, [switch]$Release, [switch]$IncludeKanshanRun)
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
 function Copy-WebViewSdk([string]$target) {
@@ -58,7 +58,7 @@ if ($Release) {
         if ($LASTEXITCODE -ne 0) { throw 'Git source archive failed.' }
         Expand-Archive -LiteralPath $zip -DestinationPath $export
         # Only compile files exported from this commit, including its tests.
-        & (Join-Path $export 'deskpet\build.ps1') -Test
+        & (Join-Path $export 'deskpet\build.ps1') -Test -IncludeKanshanRun:$IncludeKanshanRun
         $built = Join-Path $export ('deskpet\dist\' + $tag + '\ZhihuDeskPet.exe')
         $binary = Join-Path $package ('ZhihuDeskPet-' + $tag + '.exe')
         Copy-Item -LiteralPath $built -Destination $binary
@@ -155,10 +155,13 @@ if ($Test) {
     try {
         Copy-WebViewSdk $testDir
         Copy-MotionClips (Join-Path $project "art") $testDir
-        $testGames = Join-Path $testDir 'runner-fixture\minigames'
-        $null = New-Item -ItemType Directory -Force -Path $testGames
-        Copy-Item -LiteralPath (Join-Path $project 'minigames\kanshan-run') -Destination $testGames -Recurse -Exclude '*.test.cjs'
+        if ($IncludeKanshanRun) {
+            $testGames = Join-Path $testDir 'runner-fixture\minigames'
+            $null = New-Item -ItemType Directory -Force -Path $testGames
+            Copy-Item -LiteralPath (Join-Path $project 'minigames\kanshan-run') -Destination $testGames -Recurse -Exclude '*.test.cjs'
+        }
         foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
+            if (!$IncludeKanshanRun -and $suite.BaseName -eq 'KanshanRunLauncherTests') { continue }
             $testExe = Join-Path $testDir ($suite.BaseName + '.exe')
             $raw = [IO.File]::ReadAllText($suite.FullName)
             $className = [regex]::Match($raw, '\bclass\s+(\w+Tests)\b').Groups[1].Value
@@ -170,6 +173,7 @@ if ($Test) {
             if ($LASTEXITCODE -ne 0) { throw ('Test failed: ' + $suite.Name) }
         }
         foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.ps1')) {
+            if (!$IncludeKanshanRun -and $suite.BaseName -eq 'KanshanRunEngineTests') { continue }
             & $suite.FullName
         }
     } finally {

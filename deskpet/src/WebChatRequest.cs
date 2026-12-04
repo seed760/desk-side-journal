@@ -37,6 +37,19 @@ namespace ZhihuPet
         }
         internal static bool WantsLinks(string text) { return LinkSelection(text) >= 0; }
 
+        // A quick text lookup should only own its own operation. Named sites and image requests
+        // may also start with "联网搜"; these cues give the selected browser/image tool priority.
+        internal static bool RequestsBrowser(string text)
+        {
+            return IncomingLinkReceipt.HasAddress(text) || Regex.IsMatch(text,
+                @"浏览器|(?:这|那|上次的|之前的)(?:个)?(?:网站|站点)|(?:网站|页面)(?:里|上|中)|(?:打开|访问|点开).{0,20}(?:网页|网站|网址|链接)|(?:去|用|到).{1,36}(?:网站|站点|站里|站内).{0,12}(?:找|搜|挑|翻|看)");
+        }
+
+        internal static bool RequestsImages(string text)
+        {
+            return Regex.IsMatch(text,@"(?:搜|找|挑|选|发|给我|想看|来一张).{0,50}(?:图片|照片|相片|配图|图像|张图|的图|搜图|找图)|(?:搜|找|挑)图");
+        }
+
         internal static WebChatRequest Parse(string input, List<ChatEntry> turns)
         {
             if (String.IsNullOrWhiteSpace(input) || input.Length > 800 || Declines.IsMatch(input)) return null;

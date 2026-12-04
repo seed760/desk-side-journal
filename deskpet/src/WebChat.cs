@@ -44,8 +44,18 @@ namespace ZhihuPet
         {
             return Access(s => {
                 var owner=s.Character(s.PersonaId);
-                return !FollowsQuoteAnnouncement(owner,text,Zhihu.ReadingScope) &&
-                    (ParseSearchConversation(text,owner,Zhihu.ReadingScope)!=null || IncomingLinkReceipt.Answer(text)!=null || AssistantMedia.LocalPhoto(text)!=null || WebChatRequest.WantsLinks(text) || ParseWebRequest(text,owner,Zhihu.ReadingScope)!=null);
+                string scope=Zhihu.ReadingScope;
+                if (FollowsQuoteAnnouncement(owner,text,scope)) return false;
+                var usage=DesktopPreferences.Load(DataDirectory);
+                bool modelSearch=usage.SearchGrade==UsageGrade.Autonomous, modelImages=usage.ImageGrade==UsageGrade.Autonomous;
+                if (IncomingLinkReceipt.Answer(text,usage.AllowPublicBrowsing)!=null || !modelImages && AssistantMedia.LocalPhoto(text)!=null ||
+                    !modelSearch && !usage.AllowPublicBrowsing && WebChatRequest.WantsLinks(text)) return true;
+                if (usage.AllowPublicBrowsing && WebChatRequest.RequestsBrowser(text) || modelImages && WebChatRequest.RequestsImages(text)) return false;
+                if (!modelSearch && ParseSearchConversation(text,owner,scope)!=null) return true;
+                var lookup=ZhihuChatRequest.Parse(text,owner.Turns,Zhihu.IsConnected,scope,Zhihu.ProfileWebOwner);
+                if (lookup!=null) return lookup.Action==ZhihuChatAction.Profile || lookup.Action==ZhihuChatAction.Favorites ? !usage.ModelProfile : !modelSearch;
+                var web=ParseWebRequest(text,owner,scope);
+                return web!=null && (web.Images ? !modelImages : !modelSearch);
             });
         }
 

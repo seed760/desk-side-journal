@@ -119,6 +119,7 @@ namespace ZhihuPet
             }));
             var service = new CompanionService("人设", dir, account);
             await account.ConnectAsync("overlap-fixture", CancellationToken.None);
+            new DesktopPreferences { SearchGrade=UsageGrade.Quick }.Save(dir);
             DateTime sent = DateTime.UtcNow.Date.AddHours(-1);
             var pending = service.SendAsync("搜知乎 阅读", CancellationToken.None, sent);
             Check(requested.Task == await Task.WhenAny(requested.Task, pending, Task.Delay(5000)), "A real lookup is pending");

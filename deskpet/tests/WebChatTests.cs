@@ -83,6 +83,11 @@ internal static class WebChatTests
         using (var http = new HttpClient(index)) {
             pet.WebSearch = new WebSearchClient(null,http);
             Func<string,Task<ChatEntry>> send = text => pet.SendTurnAsync(text,CancellationToken.None,DateTime.UtcNow,null);
+            Check(!pet.CanSearchWithoutModel("联网查光谱"),"Autonomous search with no key cannot enter a quick lookup from the journal");
+            try { await send("联网查光谱"); throw new Exception("Expected missing key"); }
+            catch (InvalidOperationException ex) { Check(ex.Message.Contains("API Key") && index.Queries.Count==0 && pet.History.Count==0,
+                "No credential means no autonomous request, local substitute or partial transcript"); }
+            new DesktopPreferences { QuickChatLookup=true,ImageGrade=UsageGrade.Quick,AllowPublicBrowsing=false }.Save(directory);
             Check(pet.CanSearchWithoutModel("联网查光谱"),"Search works from UI with no model key");
             var hit = await send("联网查光谱，看看有无返回值");
             Check(index.Queries.Single()=="光谱" && hit.Sources.Count==2 && hit.Content.Contains(Snippet),"Normal Send uses actual data");

@@ -101,7 +101,7 @@ namespace ZhihuPet
         {
             if (owner.OccasionAttempts != null && (owner.OccasionAttempts.Count > 256 ||
                 owner.OccasionAttempts.Any(a => a == null || a.Key == null || !(DesktopOccasion.Receipt.IsMatch(a.Key) || RecentLetterConversation.ValidReceipt(a.Key)) || a.AtUtc == default(DateTime)))) return false;
-            return owner.Letters == null || owner.Letters.Count <= 256 && owner.Letters.All(ValidLetter);
+            return owner.Letters == null || owner.Letters.All(ValidLetter);
         }
 
         private static bool ValidLetter(ChatLetter letter)
@@ -365,7 +365,6 @@ namespace ZhihuPet
                 owner.Letters.Add(new ChatLetter { Binding = binding, ReadAccess = access, Receipt = deliveryId, Title = post == null ? null : post.Title,
                     Body = text.Trim(), Unread = true, HasSegments = text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
                     AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) });
-                if (owner.Letters.Count > 256) owner.Letters.RemoveAt(0);
                 return LetterDelivery.Added;
             }, true, result => result == LetterDelivery.Added);
             if (delivered == LetterDelivery.Added)

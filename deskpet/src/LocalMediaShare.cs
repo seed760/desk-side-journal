@@ -18,7 +18,7 @@ namespace ZhihuPet
         private static readonly Regex LinkWord = new Regex(@"链接|网址|地址|URL",RegexOptions.IgnoreCase);
         private static readonly Regex Resend = new Regex(Send + @"|(?:重发|再发|发回|回发)|(?:发|传|给)(?:一?张|[这那]张)");
         private static readonly Regex UserPhoto = new Regex(
-            @"(?:我(?:之前|刚才|刚刚|刚|上次)?(?:给你(?:发|传)?|(?:发|传)(?:过|来)?(?:给你)?|上传)(?:过|来)?的(?:[那这]张)?|[这那上]一?张(?:我给你的)?|原)" + Photo);
+            @"(?:我(?:之前|刚才|刚刚|刚|上次)?(?:给你(?:发|传)?|(?:发|传)(?:过|来)?(?:给你)?|上传)(?:过|来)?的(?:[那这]张)?|[这那上]一?张我给你的|原)" + Photo);
         private static readonly Regex AnyPhoto = new Regex(
             @"(?:随便|任意|随手)(?:给我|帮我)?(?:发|传|来|挑|选|找)?(?:给我)?(?:一?张)?(?:你有的)?" + Photo +
             @"|^(?:你|请|可以|能不能|给我|帮我|麻烦你|再|\s)*(?:发|来|给)(?:给我)?(?:一张|张)(?:你有的)?" + Photo + @"(?:给我|看看|吧|吗|呗|呀|啦|\s|[。！？，?!])*$");
@@ -40,7 +40,7 @@ namespace ZhihuPet
                     Title=local ? Uri.UnescapeDataString(uri.Segments.Last()) : uri.DnsSafeHost });
                 return " ";
             }).Trim();
-            if (hasAddress && !attached && Regex.IsMatch(words,@"网页上|页面[里上的]|链接[里中]|第二页|下一页|正文|配图|点开|翻页|打开.{0,10}(网页|链接|网址)")) return null;
+            if (hasAddress && !attached && Regex.IsMatch(words,@"网页上|页面[里上的]|链接[里中]|第二页|下一页|正文|配图|点开|翻页|打开.{0,10}(网页|链接|网址)|搜|查找|查一下|挑|提取|找.{0,20}(?:图片|照片|链接)")) return null;
             if (!Resend.IsMatch(words) || Refusal.IsMatch(words) ||
                 Regex.IsMatch(words, @"[「」“”]|(?:他说|她说|引用|转述|示例|这句话)|发给(?:别人|他|她|朋友|同事)|(?:发|传)(?:了|一张|张)(?:图片|照片)(?:发)?给你")) return null;
             request.Link = hasAddress && LinkWord.IsMatch(words);

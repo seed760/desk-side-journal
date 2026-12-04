@@ -50,6 +50,9 @@ namespace ZhihuPet
         private Button voiceButton;
         private bool listening;
         private StackPanel conversationList;
+        private const int ChatPageSize = 80;
+        private int? chatPageEnd;
+        private string chatPagePersona;
         public event Action<string> CompanionNotice, ActivityChanged, ReplyReceived;
         internal event Action<string> ReplyBubbleReceived;
         internal event Action<PetAction> ReplyExpressionRequested;
@@ -273,6 +276,12 @@ namespace ZhihuPet
             string persona = activePersona.Name;
             if (pendingMessage != null && pendingPersona == activePersona.Id)
                 IncludePendingMessage(history, pendingMessage);
+            if (chatPagePersona != activePersona.Id || chatPageEnd >= history.Count)
+                chatPageEnd = null;
+            chatPagePersona = activePersona.Id;
+            int end = chatPageEnd ?? history.Count;
+            int first = Math.Max(0, end - ChatPageSize);
+            if (first > 0) AddChatPageButton(list, "更早的消息", first);
             if (history.Count == 0)
             {
                 var blank = new StackPanel { Margin = new Thickness(10, 30, 10, 22), HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 320 };
@@ -286,8 +295,9 @@ namespace ZhihuPet
             }
             DateTime? previousUtc = null;
             conversationDate = BeijingTime.Today;
-            foreach (var turn in history)
+            for (int index = first; index < end; index++)
             {
+                var turn = history[index];
                 string time = GroupTimeLabel(previousUtc, turn.SentAtUtc, conversationDate);
                 if (time != null)
                 {
@@ -299,13 +309,26 @@ namespace ZhihuPet
                 AddChatBubble(list, turn, activePersona);
                 previousUtc = turn.SentAtUtc;
             }
+            if (end < history.Count)
+                AddChatPageButton(list, "较新的消息", end + Math.Min(ChatPageSize, history.Count - end));
             RefreshDictationActions();
             chatStatus.Text = listening ? "正在听，请说话…" : chatError.Length > 0 ? chatError :
                 sending != null ? "正在等回复…" : "";
             chatStatus.Visibility = chatStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             chatStatus.Foreground = chatError.Length > 0 ? Paper.Coral : Paper.Soft;
             if (history.Count > 0 || sending != null)
-                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { if (scroll == chatScroll) scroll.ScrollToEnd(); }));
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate {
+                    if (scroll != chatScroll) return;
+                    if (chatPageEnd.HasValue) scroll.ScrollToTop(); else scroll.ScrollToEnd();
+                }));
+        }
+        private void AddChatPageButton(StackPanel list, string label, int end)
+        {
+            var button = Paper.Button(label, delegate { chatPageEnd = end; FillConversation(); });
+            button.HorizontalAlignment = HorizontalAlignment.Center;
+            button.Margin = new Thickness(0, 5, 0, 8);
+            AutomationProperties.SetName(button, label);
+            list.Children.Add(button);
         }
         internal static void IncludePendingMessage(List<ChatEntry> history, ChatEntry pending)
         {
@@ -460,11 +483,11 @@ namespace ZhihuPet
             var active = service.ActiveProfile;
             bool localShare = post == null && LocalMediaShare.Parse(text,image != null) != null;
             if (!active.HasKey && !IsLoopback(active.BaseUrl) && !localShare && (post != null || image != null ||
-                (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) && !service.IsLocalFactQuestion(text) && !service.CanSearchWithoutModel(text) &&
-                 ZhihuChatRequest.Parse(text, service.History, service.Zhihu.IsConnected, service.Zhihu.ReadingScope, service.Zhihu.ProfileWebOwner) == null)))
+                (ChatMemoryCommand.Parse(text) == null && !service.IsClosingAcknowledgment(text) && !service.IsLocalFactQuestion(text) && !service.CanSearchWithoutModel(text))))
             { chatError = "请先在「设置 → 接口」中填写 " + active.Name + " 的密钥。"; FillConversation(); return; }
             var cts = new CancellationTokenSource(); SetSending(cts);
             var exposure = InterruptReplyPresentation();
+            chatPageEnd = null;
             pendingPersona = senderId;
             DateTime sentAtUtc = DateTime.UtcNow;
             pendingMessage = new ChatEntry { Role = "user", Content = image == null ? text : ChatImageAttachment.TranscriptText(text), SentAtUtc = sentAtUtc };
