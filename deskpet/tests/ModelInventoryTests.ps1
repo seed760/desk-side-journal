@@ -25,4 +25,15 @@ $sections = @([regex]::Matches($roadmap, '(?m)^##[ \t]+([0-9]+)[^\S\r\n]+') | Fo
 if (!$listed.Count -or ($listed -join ',') -ne ($sections -join ',') -or (@($listed | Select-Object -Unique).Count -ne $listed.Count)) {
     throw 'Roadmap task numbers in the index must match unique numbered sections.'
 }
+
+$diaryTask = [regex]::Match($roadmap, '(?ms)^##[ \t]+11[^\S\r\n]+.*?(?=^##[ \t]+|\z)').Value
+$comparison = [IO.File]::ReadAllText((Join-Path (Split-Path $doc) 'memory-plugin-comparison.md'))
+$fragments = @([regex]::Matches($diaryTask, '\]\(memory-plugin-comparison\.md#(diary-[^\s)]+)\)') | ForEach-Object { $_.Groups[1].Value })
+foreach ($anchor in @('diary-writing', 'diary-recall', 'diary-revision')) {
+    if ($fragments -cnotcontains $anchor) { throw "Roadmap task 11 needs its link to $anchor." }
+}
+foreach ($anchor in ($fragments | Select-Object -Unique)) {
+    $declaration = '<a\s+(?:id|name)=["'']' + [regex]::Escape($anchor) + '["''][^>]*>'
+    if ([regex]::Matches($comparison, $declaration).Count -ne 1) { throw "Expected one diary section anchor: $anchor" }
+}
 Write-Output "Model usage inventory matches v$version. Document links and $($listed.Count) roadmap task numbers resolve."
