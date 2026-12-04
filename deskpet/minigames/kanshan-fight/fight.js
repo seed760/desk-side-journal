@@ -13,8 +13,9 @@
     const wallet = new FightWallet(storage, tournamentId());
     const arena = new FightArena($("world"));
     let ready = false, artFailed = false, paused = false;
-    let previousFrame = 0, soundOn = true, audio = null;
-    try { soundOn = storage.getItem("kanshan-fight.sound") !== "off"; } catch (_) { }
+    let previousFrame = 0;
+    const audio = new FightAudio();
+    try { audio.setEnabled(storage.getItem("kanshan-fight.sound") !== "off"); } catch (_) { }
     const controls = bindFightControls($("world"), document.querySelectorAll("[data-key]"),
         () => game.phase === "fighting" && !paused && !$("guide").open,
         () => $("arena").focus({ preventScroll: true }));
@@ -42,34 +43,11 @@
     window.addEventListener("storage", () => { wallet.refresh(); updateWallet(); });
 
     function updateSound() {
-        const label = soundOn ? "关闭音效" : "开启音效";
-        $("sound").setAttribute("aria-pressed", String(soundOn));
+        const label = audio.enabled ? "关闭音效" : "开启音效";
+        $("sound").setAttribute("aria-pressed", String(audio.enabled));
         $("sound").setAttribute("aria-label", label);
         $("sound").title = label;
-        $("sound").querySelector("use").setAttribute("href", soundOn ? "#audio" : "#silent");
-    }
-
-    function enableAudio() {
-        if (!soundOn) return;
-        try {
-            if (!audio) audio = new AudioContext();
-            if (audio.state === "suspended") audio.resume().catch(() => {});
-        } catch (_) { }
-    }
-
-    function tone(from, to, length, type = "sine", delay = 0) {
-        if (!soundOn || !audio || audio.state !== "running") return;
-        const start = audio.currentTime + delay;
-        const osc = audio.createOscillator(), gain = audio.createGain();
-        osc.type = type;
-        osc.frequency.setValueAtTime(from, start);
-        osc.frequency.exponentialRampToValueAtTime(to, start + length);
-        gain.gain.setValueAtTime(.0001, start);
-        gain.gain.exponentialRampToValueAtTime(.075, start + .008);
-        gain.gain.exponentialRampToValueAtTime(.0001, start + length);
-        osc.connect(gain); gain.connect(audio.destination);
-        osc.start(start); osc.stop(start + length + .01);
-        osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+        $("sound").querySelector("use").setAttribute("href", audio.enabled ? "#audio" : "#silent");
     }
 
     function syncHud() {
@@ -140,43 +118,45 @@
     }
 
     function setPause(value) {
+        if (value) audio.stop();
         if (game.phase !== "fighting" || paused === value) return;
         paused = value; controls.clear(); previousFrame = 0;
         syncPanel();
-        if (!paused) $("arena").focus({ preventScroll: true });
+        if (!paused) {
+            audio.unlock();
+            $("arena").focus({ preventScroll: true });
+        }
     }
     function advance() {
         if (artFailed) { loadArt(); return; }
         if (!ready || $("guide").open) return;
-        enableAudio(); controls.clear();
+        controls.clear();
         if (paused) { setPause(false); return; }
         if (game.phase === "finished") {
             game = new KanshanFight.Game();
             wallet.startMatch(tournamentId()); updateWallet();
         }
         if (!game.startRound()) return;
-        tone(380, 620, .13, "triangle");
+        audio.stop();
+        audio.unlock();
+        audio.tone(380, 620, .13, "triangle");
         $("announce").textContent = rounds[game.round - 1] + "，开打";
         syncPanel(); previousFrame = 0;
         $("arena").focus({ preventScroll: true });
     }
 
     function onEvents(events) {
+        audio.playEvents(events);
         for (const e of events) {
-            if (e.type === "swing") tone(184, 72, .085, "triangle");
-            if (e.type === "wave") tone(520, 150, .13, "sine");
-            if (e.type === "hit") tone(124, 43, .10, "triangle");
-            if (e.type === "block") tone(720, 480, .09, "sine");
             if (e.type === "stagger") {
-                tone(280, 85, .28, "triangle");
                 $("announce").textContent = (e.target === "player" ? "刘看山" : "赤衣师兄") + "失衡 1.5 秒";
             }
             if (e.type === "roundEnd") {
                 wallet.record(e.round, e.outcome);
                 wallet.refresh(); updateWallet();
                 const win = e.outcome === "win";
-                tone(win ? 410 : 290, win ? 500 : 220, .15, "triangle");
-                tone(win ? 630 : 200, win ? 780 : 130, .23, "triangle", .15);
+                audio.tone(win ? 410 : 290, win ? 500 : 220, .15, "triangle");
+                audio.tone(win ? 630 : 200, win ? 780 : 130, .23, "triangle", .15);
                 controls.clear(); syncPanel();
             }
         }
@@ -198,9 +178,9 @@
     $("action").addEventListener("click", advance);
     $("pause").addEventListener("click", () => setPause(true));
     $("sound").addEventListener("click", () => {
-        soundOn = !soundOn;
-        try { storage.setItem("kanshan-fight.sound", soundOn ? "on" : "off"); } catch (_) { }
-        updateSound(); enableAudio(); tone(460, 600, .13);
+        audio.setEnabled(!audio.enabled);
+        try { storage.setItem("kanshan-fight.sound", audio.enabled ? "on" : "off"); } catch (_) { }
+        updateSound(); audio.unlock(); audio.tone(460, 600, .13);
     });
     $("help").addEventListener("click", () => {
         setPause(true);

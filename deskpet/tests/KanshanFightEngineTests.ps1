@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $game = Join-Path (Split-Path $PSScriptRoot) 'minigames\kanshan-fight'
-& node --test (Join-Path $game 'engine.test.cjs') (Join-Path $game 'wallet.test.cjs') (Join-Path $game 'arena.test.cjs') (Join-Path $game 'controls.test.cjs')
+$suites = 'engine.test.cjs', 'wallet.test.cjs', 'arena.test.cjs', 'controls.test.cjs', 'audio.test.cjs'
+$testFiles = $suites | ForEach-Object { Join-Path $game $_ }
+& node --test @testFiles
 if ($LASTEXITCODE -ne 0) { throw 'Kanshan Fight tests failed.' }
