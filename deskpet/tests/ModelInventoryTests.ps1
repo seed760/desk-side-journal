@@ -27,13 +27,20 @@ if (!$listed.Count -or ($listed -join ',') -ne ($sections -join ',') -or (@($lis
 }
 
 $diaryTask = [regex]::Match($roadmap, '(?ms)^##[ \t]+11[^\S\r\n]+.*?(?=^##[ \t]+|\z)').Value
-$comparison = [IO.File]::ReadAllText((Join-Path (Split-Path $doc) 'memory-plugin-comparison.md'))
-$fragments = @([regex]::Matches($diaryTask, '\]\(memory-plugin-comparison\.md#(diary-[^\s)]+)\)') | ForEach-Object { $_.Groups[1].Value })
-foreach ($anchor in @('diary-writing', 'diary-recall', 'diary-revision')) {
-    if ($fragments -cnotcontains $anchor) { throw "Roadmap task 11 needs its link to $anchor." }
+$diarySections = @{
+    'memory-plugin-comparison.md' = @('diary-writing', 'diary-recall', 'diary-revision', 'diary-screening', 'diary-forgetting')
+    'memory-and-recall.md' = @('current-compaction')
 }
-foreach ($anchor in ($fragments | Select-Object -Unique)) {
-    $declaration = '<a\s+(?:id|name)=["'']' + [regex]::Escape($anchor) + '["''][^>]*>'
-    if ([regex]::Matches($comparison, $declaration).Count -ne 1) { throw "Expected one diary section anchor: $anchor" }
+foreach ($name in $diarySections.Keys) {
+    $markdown = [IO.File]::ReadAllText((Join-Path (Split-Path $doc) $name))
+    $linkPattern = '\]\(' + [regex]::Escape($name) + '#((?:diary-|current-)[^\s)]+)\)'
+    $fragments = @([regex]::Matches($diaryTask, $linkPattern) | ForEach-Object { $_.Groups[1].Value })
+    foreach ($anchor in $diarySections[$name]) {
+        if ($fragments -cnotcontains $anchor) { throw "Roadmap task 11 needs its link to $name#$anchor." }
+    }
+    foreach ($anchor in ($fragments | Select-Object -Unique)) {
+        $declaration = '<a\s+(?:id|name)=["'']' + [regex]::Escape($anchor) + '["''][^>]*>'
+        if ([regex]::Matches($markdown, $declaration).Count -ne 1) { throw "Expected one section anchor: $name#$anchor" }
+    }
 }
 Write-Output "Model usage inventory matches v$version. Document links and $($listed.Count) roadmap task numbers resolve."
