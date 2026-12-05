@@ -56,13 +56,13 @@ namespace ZhihuPet
                 var entry = change;
                 var date = BeijingTime.FromUtc(entry.AtUtc).ToString("MM.dd HH:mm");
                 var amount = (entry.Change/10m).ToString("+0.#;-0.#");
-                var row = new Expander {Header=date+"　"+(entry.Change>0 ? "聊得亲近了一点　" : "这句话伤到了她　")+amount,
+                var row = new Expander {Header=date+"　"+(entry.WaitingEvidence ? "等待时觉得疏远了些　" : entry.Change>0 ? "聊得亲近了一点　" : "这句话伤到了她　")+amount,
                     Margin=new Thickness(0,4,0,2)};
                 var inside = new StackPanel {Margin=new Thickness(16,3,0,6)};
-                inside.Children.Add(Paper.Text("你的原话　"+entry.Quote,14,Paper.Ink));
+                inside.Children.Add(Paper.Text((entry.WaitingEvidence ? "等待记录　" : "你的原话　")+entry.Quote,14,Paper.Ink));
                 if (entry.Change>0) inside.Children.Add(Paper.Text("这句话发来时，她的愉快值是 "+entry.Joy+"。",12,Paper.Soft));
                 var remove = Paper.Button("撤销这次判断",delegate {
-                    if (confirm("撤销这句话带来的亲密度变化？")) Change(delegate { service.ForgetBondChange(persona,entry.TurnId); });
+                    if (confirm("撤销这次亲密度变化？")) Change(delegate { service.ForgetBondChange(persona,entry.TurnId); });
                 });
                 remove.HorizontalAlignment=HorizontalAlignment.Left; inside.Children.Add(remove);
                 row.Content=inside; body.Children.Add(row);

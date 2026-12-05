@@ -156,8 +156,9 @@ namespace ZhihuPet
                 s.Now=new DateTime(2026,4,2,4,15,0,DateTimeKind.Utc);
                 Check(DesktopOccasion.FromDesk(s.Pet,s.Now.AddMinutes(-15)).Single().Fact.Contains("正好十二点"),
                     "12:00 is noon exactly in Beijing");
-                s.Draft="沉默"; Check(s.Offer()==null && s.Calls==2,"The persona can decline even a valid time opportunity");
-                s.Now=s.Now.AddMinutes(11); Check(s.Offer()==null && s.Calls==2,"No repeat charge after silence");
+                s.Respond=(system,input)=>system.Contains("【沉默后的感受】") ? "{\"mood\":null,\"rapport\":null}" : "沉默";
+                Check(s.Offer()==null && s.Calls==3,"The persona can decline even a valid time opportunity and consider her feeling");
+                s.Now=s.Now.AddMinutes(11); Check(s.Offer()==null && s.Calls==3,"No repeat charge after silence");
                 var fact=DesktopOccasion.FromDesk(s.Pet,s.Now).Single();
                 Check(fact.Render("现在肯定凌晨一点半。") == null && fact.Render("【这一处】\n你怎么还没睡？")==null &&
                     fact.Render("【这一处】【这一处】")==null,"Malformed markers and invented clocks/routines fail closed");

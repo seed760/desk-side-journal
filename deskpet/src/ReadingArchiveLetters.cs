@@ -119,7 +119,12 @@ namespace ZhihuPet
             token.ThrowIfCancellationRequested();
             var answer=ReadArchiveRequest(draft,json);
             string body=answer==null ? null : CompanionService.LetterDraft(answer.text);
-            if (body==null) { plan.Decision="{\"choice\":\"quiet\"}"; return plan; }
+            if (body==null) {
+                if (RejectedDraft(draft)==LetterOutcome.Declined || answer!=null && (answer.choice=="quiet" ||
+                    answer.text!=null && (String.IsNullOrWhiteSpace(answer.text) || RejectedDraft(answer.text)==LetterOutcome.Declined)))
+                    plan.Decision="{\"choice\":\"quiet\"}";
+                return plan;
+            }
             plan.Offer=new ReadingShare {Entry=opened,Visit=visit,ChoiceStamp=stamp,Text=body,IsLetter=true,FromArchive=true,
                 InitiativeRevision=revision,SelfFeeling=OwnSpeechFeeling.Read(answer.self,body)};
             return plan;

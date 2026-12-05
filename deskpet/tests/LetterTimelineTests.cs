@@ -144,9 +144,14 @@ namespace ZhihuPet
             string persona = service.ActivePersona.Id;
             DateTime now = DateTime.UtcNow.Date.AddDays(1).AddHours(10);
             int calls = 0;
+            int silentReviews = 0;
             string output = "沉默";
             Dictionary<string,object> inputSeen = null;
             Func<ModelTaskProfile,string,string,int,CancellationToken,Task<string>> model = (profile, system, input, budget, ct) => {
+                if (system.Contains("【沉默后的感受】")) {
+                    silentReviews++;
+                    return Task.FromResult("{\"mood\":null,\"rapport\":null}");
+                }
                 calls++;
                 inputSeen = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(input);
                 Check(profile.PersonaId == persona && system.Contains("按你自己的人设") &&
@@ -164,10 +169,10 @@ namespace ZhihuPet
                 now = now.AddMinutes(10);
                 Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 0, "A way of talking alone cannot become a letter topic");
                 await service.SendAsync("记住：我们周末一起看海", token);
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 &&
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 && silentReviews == 1 &&
                     Equals(inputSeen["chat_memory"],"我们周末一起看海"), "With a real shared detail the model may still choose silence");
                 now = now.AddMinutes(10).AddTicks(-1);
-                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1, "A declined attempt cannot charge again inside the cooldown");
+                Check(await reader.PrepareQuietLetterAsync(token) == null && calls == 1 && silentReviews == 1, "A declined attempt cannot charge again inside the cooldown");
                 now = now.AddTicks(1);
                 var original = service.GetMemoryNodes(persona).Single(n => n.Text == "我们周末一起看海");
                 output = "还记得上次你说的海。那种蓝，我也想看看。";

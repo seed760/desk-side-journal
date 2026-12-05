@@ -70,10 +70,13 @@ namespace ZhihuPet
         public string ReviewId {get;set;}
         public string InitialFeeling {get;set;}
         public bool Closed {get;set;}
+        public bool UnansweredBondRecorded {get;set;}
     }
 
     internal sealed class WaitReview
     {
+        public string Id {get;set;}
+        public bool IndependentSilence {get;set;}
         public string SourceId {get;set;}
         public string[] EvidenceIds {get;set;}
         public string Feeling {get;set;}
@@ -87,7 +90,9 @@ namespace ZhihuPet
     internal sealed class WaitingAssessment
     {
         internal readonly string Id=Guid.NewGuid().ToString("N");
-        internal string SourceId,PreviousId,Binding,Context,Text,Choice,Response,Reason;
+        internal string SourceId,PreviousId,PreviousReviewId,Binding,Context,Text,Choice,Response,Reason;
+        internal QuietLetterSeed QuietSeed;
+        internal string LatestLetterId,LatestChatId;
         internal bool? Unread;
         internal bool Keep,BondEnabled,AlreadyChecked;
         internal string SourceWords;
@@ -97,6 +102,7 @@ namespace ZhihuPet
         internal ReadingAccess Access;
         internal ReadingPersonaSnapshot Persona;
         internal ModelTaskProfile Model;
+        internal long? UnansweredMinutes;
         internal OwnSpeechFeeling Mood,Outgoing;
         internal BondChange Bond;
         internal List<ChatEntry> Speakers;
@@ -171,47 +177,63 @@ namespace ZhihuPet
             return Clip(Regex.Replace(words,@"https?://[^\s，。！？「」<>]+","（网址）",RegexOptions.IgnoreCase),250);
         }
 
-        internal WaitingAssessment WaitingAt(DateTime now)
+        internal WaitingAssessment WaitingAt(DateTime now,QuietLetterSeed quietSeed=null)
         {
             return Access(s=>{
                 var p=s.Character(s.PersonaId);
                 var model=ConfiguredModel(s);
                 if (p.PauseEmotionalContinuity || model==null || sendGate.CurrentCount==0 || !LetterDue(s,now) ||
+                    quietSeed!=null && !CurrentSeed(s,quietSeed) ||
                     ConversationPause(p,now)!=LetterOutcome.None) return null;
                 ChatLetter letter=null; WaitingForReply anchor=null; string words=null;
+                ChatEntry origin=null;
                 var diary=new Lazy<DiaryArchive>(()=>new DiaryArchive(this,p));
                 foreach (var pending in new[]{p.Waiting,p.ChatWait}.Where(w=>w!=null && !w.Closed).OrderByDescending(w=>w.AtUtc)) {
-                    words=WaitingWords(p,pending.SourceId,out letter,diary);
-                    if (!String.IsNullOrWhiteSpace(words)) {anchor=pending;break;}
+                    ChatLetter found;
+                    string visible=WaitingWords(p,pending.SourceId,out found,diary);
+                    if (String.IsNullOrWhiteSpace(visible)) continue;
+                    var access=found==null ? OwnSpeechAccess(p,p.Turns.Last(t=>t.DiaryMessageId==pending.SourceId),diary) : null;
+                    // A general choice may have seen mixed account material. Its separate reflection uses only local conversation.
+                    if (quietSeed!=null && (found!=null && (found.Binding!=null || found.ReadAccess!=null) ||
+                        access!=null && (access.ReadingScope!=null || access.ProfilePermissions!=null) || WaitWords(visible)==null)) continue;
+                    words=visible; anchor=pending; letter=found; origin=access; break;
                 }
                 long online=OnlineForLetters();
                 if (p.LastWaitReview!=null && online-p.LastWaitReview.Online<MinimumLetterInterval.Ticks)
                     return new WaitingAssessment {AlreadyChecked=true};
-                if (anchor==null) return null;
-                var a=new WaitingAssessment {SourceId=anchor.SourceId,PreviousId=anchor.ReviewId,Online=online,SourceAt=anchor.AtUtc,
-                    AlreadyChecked=anchor.ReviewId!=null && online-anchor.LastOnline<MinimumLetterInterval.Ticks,
+                if (anchor==null && quietSeed==null) return null;
+                var a=new WaitingAssessment {QuietSeed=quietSeed,SourceId=anchor==null ? null : anchor.SourceId,
+                    PreviousId=anchor==null ? null : anchor.ReviewId,PreviousReviewId=p.LastWaitReview==null ? null : p.LastWaitReview.Id,
+                    LatestLetterId=p.Waiting==null ? null : p.Waiting.SourceId,LatestChatId=p.ChatWait==null ? null : p.ChatWait.SourceId,
+                    Online=online,SourceAt=anchor==null ? now : anchor.AtUtc,
+                    AlreadyChecked=anchor!=null && anchor.ReviewId!=null && online-anchor.LastOnline<MinimumLetterInterval.Ticks,
                     SourceWords=words,Persona=new ReadingPersonaSnapshot {Persona=p.Snapshot(),Revision=s.PersonaRevision},
                     Model=model,Revision=s.ConversationRevision,AccountRevision=Zhihu.Revision,Binding=letter==null ? null : letter.Binding,
                     Access=letter==null ? null : letter.ReadAccess,Unread=letter==null ? (bool?)null : letter.Unread,
                     BondEnabled=DesktopPreferences.Load(DataDirectory).ModelBond};
-                if (letter==null) {
-                    var origin=OwnSpeechAccess(p,p.Turns.Last(t=>t.DiaryMessageId==anchor.SourceId),diary);
+                if (origin!=null) {
                     a.Binding=origin.ReadingScope;
                     if (origin.ProfilePermissions!=null || a.Binding!=null) a.Access=new ReadingAccess {
                         Sources=origin.ProfilePermissions??new string[0],PublicReading=origin.ProfilePermissions==null,WebOwner=origin.ProfileWebOwner};
                 }
                 if (a.AlreadyChecked) return a;
-                a.Evidence.Add(a.SourceId);
+                if (a.SourceId!=null) a.Evidence.Add(a.SourceId);
                 // A wait decision can quote only visible, first-person conversation. Other people's speech and
                 // restricted turns are never repackaged as evidence about this relationship.
                 var turns=new List<object>(); a.Speakers=new List<ChatEntry>(); int later=0;
+                int afterIndex=anchor==null ? p.Turns.Count : letter==null ? p.Turns.FindLastIndex(t=>t.DiaryMessageId==anchor.SourceId)+1 :
+                    (int)Math.Max(0,p.Turns.Count-2L*(Math.Max(p.CompletedRounds,p.Turns.Count/2)-letter.AfterRound));
                 for (int i=p.Turns.Count-2;i>=0;i-=2) {
                     var q=p.Turns[i]; var r=p.Turns[i+1];
+                    bool after=anchor!=null && (q.SentAtUtc.HasValue ? q.SentAtUtc.Value<=now &&
+                        (q.SentAtUtc.Value>a.SourceAt || q.SentAtUtc.Value==a.SourceAt && i>=afterIndex) : i>=afterIndex);
+                    if (after) later++;
                     if (!q.SentAtUtc.HasValue || q.SentAtUtc.Value>now) continue;
-                    if (q.SentAtUtc.Value>anchor.AtUtc) later++;
-                    if (turns.Count>=12 && q.SentAtUtc.Value<=anchor.AtUtc) break;
+                    if (turns.Count>=12 && q.SentAtUtc.Value<=a.SourceAt) break;
                     if (turns.Count>=12 || q.DiarySuperseded || r.DiarySuperseded || q.ForwardedQuote || q.DiscussionExcerpt!=null ||
                         !CanReplayArchiveEntry(p,q,Zhihu.ReadingScope) || !CanReplayArchiveEntry(p,r,Zhihu.ReadingScope)) continue;
+                    if (quietSeed!=null && (q.ReadingScope!=null || q.ProfilePermissions!=null || q.ProfileRequestKey!=null || q.ZhihuRead!=null ||
+                        r.ZhihuRead!=null || r.ProfileRequestKey!=null || r.Sources!=null && r.Sources.Count>0 || r.BrowserVisits!=null && r.BrowserVisits.Count>0)) continue;
                     var permitted=OwnSpeechAccess(p,r,diary);
                     bool shareable=permitted!=null && (permitted.ReadingScope==null || permitted.ReadingScope==a.Binding) &&
                         (permitted.ProfilePermissions==null || a.Access!=null && a.Access.Sources!=null && permitted.ProfilePermissions.All(a.Access.Sources.Contains));
@@ -221,7 +243,7 @@ namespace ZhihuPet
                     var shown=!shareable ? null : i+2<p.Turns.Count ? ReplyExposure.Visible(r,p.Turns[i+2].PreviousVisibleLengths??r.DiaryShown) :
                         r.DiaryShown==null ? null : ReplyExposure.Visible(r,r.DiaryShown);
                     turns.Add(new {user=user,assistant=WaitWords(shown),time=BeijingTime.FromUtc(q.SentAtUtc.Value).ToString("yyyy-MM-dd HH:mm"),
-                        after=q.SentAtUtc.Value>anchor.AtUtc});
+                        after=after});
                     a.Speakers.Add(q);
                     if (q.DiaryMessageId!=null) a.Evidence.Add(q.DiaryMessageId);
                     if (shown!=null && r.DiaryMessageId!=null) a.Evidence.Add(r.DiaryMessageId);
@@ -232,13 +254,16 @@ namespace ZhihuPet
                     return !receipt.ExcludeFromContext && receipt.ReadingScope==null && receipt.ProfilePermissions==null;
                 }).Select(page=>{a.Evidence.Add(page.NotebookSource==null ? page.Id : page.NotebookSource.Id);return new {title=page.Title,thought=Clip(page.Text,110)};}).ToList();
                 var weather=DesktopOccasion.FromDesk(this,now).FirstOrDefault(o=>o.Kind=="weather");
+                long? minutes=anchor==null ? (long?)null : Math.Max(0,(online-anchor.OnlineStart)/TimeSpan.TicksPerMinute);
+                if (anchor!=null && minutes>0 && later==0 && !anchor.UnansweredBondRecorded) a.UnansweredMinutes=minutes;
+                var last=p.LastWaitReview;
                 a.Context=Serializer().Serialize(new {
-                    source=letter==null ? "聊天里已经显示的回复" : "已经投递的整封来信",
-                    said=words,sent_beijing=BeijingTime.FromUtc(anchor.AtUtc).ToString("yyyy-MM-dd HH:mm"),
-                    online_wait_minutes=Math.Max(0,(online-anchor.OnlineStart)/TimeSpan.TicksPerMinute),
-                    opened=letter==null ? "这部分已显示，是否仔细看了未知" : letter.Unread ? "是否看到未知" : "已打开手记，是否仔细看了未知",
-                    messages_since=later,conversation=turns,previous_feeling=anchor.InitialFeeling,
-                    last_review=p.LastWaitReview!=null && p.LastWaitReview.SourceId==anchor.SourceId ? p.LastWaitReview : null,
+                    source=anchor==null ? null : letter==null ? "聊天里已经显示的回复" : "已经投递的整封来信",
+                    said=quietSeed==null ? words : WaitWords(words),sent_beijing=anchor==null ? null : BeijingTime.FromUtc(a.SourceAt).ToString("yyyy-MM-dd HH:mm"),
+                    online_wait_minutes=minutes,opened=anchor==null ? null : letter==null ? "这部分已显示，是否仔细看了未知" : letter.Unread ? "是否看到未知" : "已打开手记，是否仔细看了未知",
+                    messages_since=anchor==null ? (int?)null : later,conversation=turns,previous_feeling=anchor==null ? null : anchor.InitialFeeling,
+                    last_review=last!=null && last.SourceId==a.SourceId ? new {last.Feeling,last.Reason,last.Response,last.Action,
+                        time=BeijingTime.FromUtc(last.AtUtc).ToString("yyyy-MM-dd HH:mm")} : null,
                     situation=DescribeLetterSituation(p,now),diary=memories,
                     agenda=AllowsOccasion("agenda") ? AgendaChat.Read(DataDirectory) : null,weather=weather==null ? null : weather.Fact
                 });
@@ -250,8 +275,13 @@ namespace ZhihuPet
         {
             if (!CurrentModel(s,a.Model) || !SameReadingPersona(s,a.Persona) || sendGate.CurrentCount==0 ||
                 s.ConversationRevision!=a.Revision || Zhihu.Revision!=a.AccountRevision) return false;
-            var p=s.Character(s.PersonaId); var w=Pending(p,a.SourceId); ChatLetter letter;
-            return !p.PauseEmotionalContinuity && w!=null && !w.Closed && w.ReviewId==a.PreviousId &&
+            var p=s.Character(s.PersonaId);
+            if (p.PauseEmotionalContinuity || a.LatestLetterId!=(p.Waiting==null ? null : p.Waiting.SourceId) ||
+                a.LatestChatId!=(p.ChatWait==null ? null : p.ChatWait.SourceId) || a.PreviousReviewId!=(p.LastWaitReview==null ? null : p.LastWaitReview.Id) ||
+                a.QuietSeed!=null && !CurrentSeed(s,a.QuietSeed)) return false;
+            if (a.SourceId==null) return a.QuietSeed!=null;
+            var w=Pending(p,a.SourceId); ChatLetter letter;
+            return w!=null && !w.Closed && w.ReviewId==a.PreviousId &&
                 a.SourceWords==WaitingWords(p,a.SourceId,out letter) && a.Unread==(letter==null ? (bool?)null : letter.Unread);
         }
 
@@ -270,12 +300,15 @@ namespace ZhihuPet
         private void ApplyWaiting(StoredPersona p,WaitingAssessment a,DateTime now)
         {
             var w=Pending(p,a.SourceId);
-            w.LastOnline=a.Online; w.ReviewId=a.Id; w.Closed=!a.Keep;
+            if (w!=null && a.QuietSeed==null) { w.LastOnline=a.Online; w.ReviewId=a.Id; w.Closed=!a.Keep; }
             var joy=CharacterAffect.At(p,now).Joy;
             CharacterAffect.RecordOwn(p,"wait/"+a.Id,a.Mood,now);
-            if (a.BondEnabled && a.Bond!=null && DesktopPreferences.Load(DataDirectory).ModelBond)
+            if (a.BondEnabled && a.Bond!=null && DesktopPreferences.Load(DataDirectory).ModelBond) {
+                if (a.Bond.WaitingEvidence) a.Bond.AtUtc=now.ToUniversalTime();
                 DialogueBond.Record(p,a.Bond,joy);
-            p.LastWaitReview=new WaitReview {SourceId=a.SourceId,EvidenceIds=a.Evidence.ToArray(),AtUtc=now.ToUniversalTime(),Online=a.Online,Response=a.Response,Action=a.Choice,Reason=a.Reason,
+                if (w!=null && a.Bond.WaitingEvidence) w.UnansweredBondRecorded=true;
+            }
+            p.LastWaitReview=new WaitReview {Id=a.Id,IndependentSilence=a.QuietSeed!=null,SourceId=a.SourceId,EvidenceIds=a.Evidence.ToArray(),AtUtc=now.ToUniversalTime(),Online=a.Online,Response=a.Response,Action=a.Choice,Reason=a.Reason,
                 Feeling=a.Mood==null ? null : a.Mood.first};
         }
 
@@ -294,8 +327,9 @@ namespace ZhihuPet
                     retired.Add(l.DiaryMessageId);
             }
             var review=owner.LastWaitReview;
-            if (review!=null && (retired.Contains(review.SourceId) || review.EvidenceIds!=null && review.EvidenceIds.Any(retired.Contains)))
+            if (review!=null && (review.SourceId!=null && retired.Contains(review.SourceId) || review.EvidenceIds!=null && review.EvidenceIds.Any(retired.Contains)))
                 owner.LastWaitReview=null;
+            if (owner.BondChanges!=null) owner.BondChanges.RemoveAll(c=>c.WaitingEvidence && retired.Contains(c.TurnId.Substring(5)));
         }
 
         private void DescribeWaiting(StoredPersona p,CharacterAffect mood,DateTime now)
@@ -311,10 +345,10 @@ namespace ZhihuPet
                 break;
             }
             if (review==null) return;
-            ChatLetter letter; string source=WaitingWords(p,review.SourceId,out letter);
-            if (source==null) return;
-            AppendStatus(mood,BeijingTime.FromUtc(review.AtUtc).ToString("MM-dd HH:mm")+" · 等待回话「"+Clip(source.Replace('\n',' '),52)+
-                "」 · "+review.Response+" · "+(review.Feeling??"心情未变")+" · "+
+            ChatLetter letter; string source=review.SourceId==null ? null : WaitingWords(p,review.SourceId,out letter);
+            if (source==null && (review.SourceId!=null || !review.IndependentSilence)) return;
+            string occasion=source==null ? "这次选择沉默" : "等待回话「"+Clip(source.Replace('\n',' '),52)+"」 · "+review.Response;
+            AppendStatus(mood,BeijingTime.FromUtc(review.AtUtc).ToString("MM-dd HH:mm")+" · "+occasion+" · "+(review.Feeling??"心情未变")+" · "+
                 (review.Action=="quiet" ? "留了安静" : review.Action=="other" ? "转去考虑别的话题" : "接着说了")+
                 (String.IsNullOrEmpty(review.Reason) ? "" : "。"+review.Reason));
             if (review.Feeling!=null && (p.Feeling==null || p.Feeling.AtUtc<=review.AtUtc) &&
@@ -330,7 +364,8 @@ namespace ZhihuPet
             var row=OwnSpeechFeeling.Parse(raw);
             if (row==null) return false;
             Func<string,object> field=k=>{object v;return row.TryGetValue(k,out v) ? v : null;};
-            a.Choice=field("choice") as string;
+            if (a.QuietSeed!=null && !row.ContainsKey("mood") && !row.ContainsKey("rapport")) return false;
+            a.Choice=a.QuietSeed==null ? field("choice") as string : "quiet";
             if (a.Choice!="quiet" && a.Choice!="continue" && a.Choice!="other") return false;
             string reason=field("reason") as string;
             if (!String.IsNullOrWhiteSpace(reason) && reason.Length<=120 && !reason.Any(Char.IsControl)) a.Reason=reason;
@@ -348,10 +383,18 @@ namespace ZhihuPet
                     OwnSpeechFeeling.Valid(first as string,level as string))
                     a.Mood=new OwnSpeechFeeling{first=(string)first,strength=(string)level};
             }
-            if (a.BondEnabled && a.Binding==null && a.Access==null && field("rapport") as string=="hurt" && witness!=null && userQuote.Length<=96) {
-                // Reuse the originating dialogue receipt: re-reading one promise cannot move the score twice.
-                var q=new ChatEntry {Role="user",Content=witness.Content,LearningId=witness.LearningId??witness.DiaryMessageId,SentAtUtc=witness.SentAtUtc};
-                a.Bond=GroundBond(q,"hurt",userQuote);
+            string direction=field("rapport") as string;
+            if (a.BondEnabled && a.Binding==null && a.Access==null && (direction=="hurt" || direction=="closer")) {
+                if (a.Choice=="quiet" && field("basis") as string=="unanswered") {
+                    // Silence has no user quotation. Keep the observed wait distinct from the model's interpretation.
+                    if (a.UnansweredMinutes.HasValue && direction=="hurt" && String.IsNullOrWhiteSpace(userQuote))
+                        a.Bond=new BondChange {TurnId="wait/"+a.SourceId,AtUtc=a.SourceAt,Change=-1,
+                            Quote="她的话送出后，桌宠在线等了 "+a.UnansweredMinutes.Value+" 分钟，期间未收到新消息。"};
+                } else if (witness!=null && userQuote.Length<=96 && witness.PictureId==null) {
+                    // Reuse the originating dialogue receipt: re-reading one promise cannot move the score twice.
+                    var q=new ChatEntry {Role="user",Content=witness.Content,LearningId=witness.LearningId??witness.DiaryMessageId,SentAtUtc=witness.SentAtUtc};
+                    a.Bond=GroundBond(q,direction,userQuote);
+                }
             }
             if (a.Choice=="continue") {
                 a.Text=LetterDraft(field("text") as string);

@@ -28,6 +28,8 @@ namespace ZhihuPet
             internal Func<string,string,string> ArchiveDecision;
             internal Func<Task<string>> Delayed;
             internal string WaitDecision="{\"choice\":\"other\",\"mood\":null,\"rapport\":null,\"keep_waiting\":false}";
+            internal string QuietInput, QuietFeeling="{\"mood\":null,\"rapport\":null}";
+            internal Func<Task<string>> PendingQuietFeeling;
             internal int Calls;
             internal LetterOutcome Outcome;
 
@@ -43,6 +45,10 @@ namespace ZhihuPet
                     Calls++; LastInput=input;
                     Check(p.PersonaId==Pet.ActivePersona.Id,"Use the current persona");
                     if (Delayed!=null) return Delayed();
+                    if (s.Contains("【沉默后的感受】")) {
+                        QuietInput=input;
+                        return PendingQuietFeeling==null ? Task.FromResult(QuietFeeling) : PendingQuietFeeling();
+                    }
                     if (s.Contains("messages_since")) return Task.FromResult(WaitDecision);
                     if (ArchiveDecision!=null) return Task.FromResult(ArchiveDecision(s,input));
                     if (s.Contains("options")) { PlannerInput=input; return Task.FromResult(Json.Serialize(new{choice=SelectTopic==null ? NewTopic : SelectTopic(input)})); }
@@ -226,10 +232,94 @@ namespace ZhihuPet
                 Check(await f.Opportunity()==null && DialogueBond.Score(f.Owner())==DialogueBond.Start-20,"Reconsidering the same dialogue evidence cannot double-charge rapport");
             }
         }
+        private static async Task SilentFeelings(string root)
+        {
+            const string waitForMe="晚点我再把试夹的结果给你。";
+            var hurt=Json.Serialize(new {choice="quiet",response="unknown",keep_waiting=true,
+                mood=new {first="失落",strength="轻"},rapport="hurt",basis="unanswered",reason="想听后续的那股劲有点退了。"});
+            using(var f=new Fixture(Path.Combine(root,"silent-unanswered"))) {
+                f.Pair(TimeSpan.FromMinutes(5),waitForMe);
+                f.Decision=Json.Serialize(new {choice="continue",quote="试夹的结果",text="我也想知道蓝尖会露出来多少。"});
+                Check(f.Reader.MarkShown(await f.Opportunity()),"Start with an actual letter");
+                f.Now=f.Now.AddMinutes(15); f.Online(15);
+                f.WaitDecision=hurt;
+                Check(await f.Opportunity()==null && f.Outcome==LetterOutcome.Declined && f.Calls==2 &&
+                    f.LastInput.Contains("\"messages_since\":0") && f.LastInput.Contains("\"online_wait_minutes\":15"),"One waiting decision sees the unanswered, online interval");
+                var p=f.Owner(); var score=DialogueBond.Score(p);
+                Check(score<DialogueBond.Start && p.LastWaitReview.Feeling=="失落" && p.AffectEvents.Single().First=="失落" &&
+                    f.Pet.Transcript.Count(t=>t.Role=="letter")==1 && f.Pet.GetMemoryNodes(p.Id).Count(n=>n.Kind==MemoryKind.Letter)==1,
+                    "A real unanswered wait can affect her own mood and rapport without sending a second letter");
+                var change=p.BondChanges.Single();
+                Check(change.WaitingEvidence && change.AtUtc==f.Now && change.Quote.Contains("15 分钟"),
+                    "The relationship journal dates an observed wait at assessment time and distinguishes it from the user's own words");
+                Check(await f.Opportunity()==null && f.Calls==2 && DialogueBond.Score(f.Owner())==score,"An immediate retry has no effect");
+                f.Now=f.Now.AddMinutes(15); f.Online(30);
+                Check(await f.Opportunity()==null && f.Calls==3 && DialogueBond.Score(f.Owner())==score,"A later assessment of the same unanswered letter cannot charge the relationship twice");
+            }
+            using(var f=new Fixture(Path.Combine(root,"silent-replied"))) {
+                f.Pair(TimeSpan.FromMinutes(4)); Check(f.Reader.MarkShown(await f.Opportunity()),"Start a wait before replying");
+                f.Now=f.Now.AddHours(9);
+                f.WaitDecision=hurt;
+                Check(await f.Opportunity()==null && DialogueBond.Score(f.Owner())==DialogueBond.Start,
+                    "Time spent offline does not supply a basis for relationship loss");
+                f.Now=f.Now.AddMinutes(17); f.Online(17);
+                f.Pair(TimeSpan.FromMinutes(4),"我刚试好，露了一小截。");
+                Check(await f.Opportunity()==null && f.LastInput.Contains("\"messages_since\":1") &&
+                    DialogueBond.Score(f.Owner())==DialogueBond.Start,"A real reply invalidates model claims of no reply");
+            }
+            using(var f=new Fixture(Path.Combine(root,"silent-closed-wait"))) {
+                f.Pair(TimeSpan.FromMinutes(5)); Check(f.Reader.MarkShown(await f.Opportunity()),"Deliver a letter she can later let go");
+                f.Now=f.Now.AddMinutes(15); f.Online(15);
+                f.WaitDecision="{\"choice\":\"quiet\",\"keep_waiting\":false,\"mood\":null,\"rapport\":null}";
+                Check(await f.Opportunity()==null && f.Owner().Waiting.Closed && f.Calls==2,"She explicitly lets the unanswered letter go");
+                f.Now=f.Now.AddMinutes(15); f.Online(30);
+                f.NewTopic="quiet"; f.QuietFeeling=hurt;
+                Check(await f.Opportunity()==null && f.Calls==4 && f.QuietInput!=null,"A new opportunity still assesses independent silence");
+                var reflection=Json.Deserialize<Dictionary<string,object>>(f.QuietInput);
+                Check(reflection["online_wait_minutes"]==null && !f.QuietInput.Contains(Draft) &&
+                    DialogueBond.Score(f.Owner())==DialogueBond.Start,"A closed wait supplies neither its text nor elapsed waiting time as grounds for another relationship change");
+            }
+            using(var f=new Fixture(Path.Combine(root,"silent-recent-bond-off"))) {
+                var prefs=DesktopPreferences.Load(f.Dir); prefs.ModelBond=false; prefs.Save(f.Dir);
+                f.Pair(TimeSpan.FromMinutes(4),"上次说要收好的书签，我已经扔掉了。");
+                f.Decision="{\"choice\":\"quiet\"}";
+                f.QuietFeeling=Json.Serialize(new {mood=new {first="失落",strength="轻"},rapport="hurt",user_quote="我已经扔掉了",reason="我原来还惦记着那枚书签。"});
+                Check(await f.Opportunity()==null && f.QuietInput.Contains("我已经扔掉了") && f.Owner().AffectEvents.Single().First=="失落" &&
+                    DialogueBond.Score(f.Owner())==DialogueBond.Start,"Turning off relationship judgments still allows a personal feeling at a quiet opportunity");
+            }
+            using(var f=new Fixture(Path.Combine(root,"silent-paused"))) {
+                f.Edit(p=>p.PauseEmotionalContinuity=true);
+                f.Pair(TimeSpan.FromMinutes(5)); f.Decision="{\"choice\":\"quiet\"}";
+                Check(await f.Opportunity()==null && f.Calls==1 && f.QuietInput==null && f.Owner().AffectEvents==null &&
+                    DialogueBond.Score(f.Owner())==DialogueBond.Start,"Paused emotional continuity makes no additional silence request or changes");
+            }
+            using(var f=new Fixture(Path.Combine(root,"silent-assessment-race"))) {
+                f.Pair(TimeSpan.FromMinutes(4)); f.Decision="{\"choice\":\"quiet\"}";
+                var pendingResult=new TaskCompletionSource<string>(); f.PendingQuietFeeling=()=>pendingResult.Task;
+                var pending=f.Opportunity(); Check(f.QuietInput!=null,"The silence assessment is in flight");
+                f.Pair(TimeSpan.Zero,"我回来了。");
+                pendingResult.SetResult(hurt);
+                Check(await pending==null && f.Owner().AffectEvents==null && DialogueBond.Score(f.Owner())==DialogueBond.Start &&
+                    !f.Pet.Transcript.Any(t=>t.Role=="letter"),"A message arriving during her silent reflection invalidates the old evidence");
+            }
+            using(var f=new Fixture(Path.Combine(root,"silent-writer"))) {
+                f.SelectTopic=input=>{
+                    var data=(Dictionary<string,object>)Json.DeserializeObject(input);
+                    var options=((System.Collections.IList)data["options"]).Cast<Dictionary<string,object>>();
+                    return (string)options.Single(option=>Equals(option["kind"],"随想"))["id"];
+                };
+                f.DraftText="{\"text\":\"沉默\"}"; f.QuietFeeling="not json";
+                Check(await f.Opportunity()==null && f.Outcome==LetterOutcome.Declined && f.Calls==3 && f.QuietInput!=null &&
+                    f.Owner().AffectEvents==null && DialogueBond.Score(f.Owner())==DialogueBond.Start && f.Pet.Transcript.Count==0,
+                    "A writer can explicitly fall quiet; a malformed feeling response cannot invent a mood, a relationship change or a chat message");
+            }
+        }
+
         private static async Task Run(string root)
         {
             await WaitingCases(root);
             await WebsiteWait(root);
+            await SilentFeelings(root);
             using (var f=new Fixture(Path.Combine(root,"old-archive"))) {
                 var rows=Enumerable.Range(1,12).Select(i=>new ReadingEntry {Scope=f.Pet.Zhihu.ReadingScope+"."+f.Pet.ActivePersona.Id,
                     Title="纸张"+i,Url="https://www.zhihu.com/question/680/answer/"+(9500+i),Reason="想学折纸",Topic="折纸",
@@ -300,11 +390,12 @@ namespace ZhihuPet
             using(var f=new Fixture(Path.Combine(root,"quiet"))) {
                 f.Pair(TimeSpan.FromMinutes(5));
                 f.Decision="```json\n{\"choice\":\"quiet\"}\n```";
-                Check(await f.Opportunity()==null && f.Outcome==LetterOutcome.Declined && f.Calls==1,"The model may leave this opportunity quiet");
-                Check(await f.Opportunity()==null && f.Calls==1 && f.Pet.Transcript.All(e=>e.Role!="letter"),"Do not rejudge an unchanged recent round or replace silence with a post");
-                f.Now=f.Now.AddMinutes(10);
+                Check(await f.Opportunity()==null && f.Outcome==LetterOutcome.Declined && f.Calls==2 && f.QuietInput!=null &&
+                    DialogueBond.Score(f.Owner())==DialogueBond.Start && f.Owner().AffectEvents==null,"The model can feel unchanged after choosing silence");
+                Check(await f.Opportunity()==null && f.Calls==2 && f.Pet.Transcript.All(e=>e.Role!="letter"),"Do not rejudge an unchanged recent round or replace silence with a post");
+                f.Now=f.Now.AddMinutes(10); f.Online(10);
                 f.Decision=Json.Serialize(new {choice="continue",quote="剪歪的那个尖",text=Draft});
-                Check(f.Reader.MarkShown(await f.Opportunity()) && f.Calls==2,"Earlier silence does not block the next independent opportunity while the chat is still recent");
+                Check(f.Reader.MarkShown(await f.Opportunity()) && f.Calls==3,"Earlier silence does not block the next independent opportunity while the chat is still recent");
             }
             using(var f=new Fixture(Path.Combine(root,"cancel"))) {
                 f.Now=f.Now.AddTicks(47); // Production clocks are finer than JSON dates on disk.
@@ -338,9 +429,13 @@ namespace ZhihuPet
             }
             using(var f=new Fixture(Path.Combine(root,"planner-quiet"))) {
                 f.NewTopic="quiet";
-                Check(await f.Opportunity()==null && f.Calls==1 && f.Outcome==LetterOutcome.Declined,"A ready post waits for the model to choose this opportunity");
-                f.Now=f.Now.AddMinutes(11); f.NewTopic="s999";
-                Check(await f.Opportunity()==null && f.Calls==2 && f.Outcome==LetterOutcome.UnusableDraft,"Unknown selection never sends an unrelated post");
+                f.QuietFeeling=Json.Serialize(new {mood=new {first="好奇",strength="轻"},rapport="hurt",basis="unanswered",reason="今天忽然想看看纸张的纹路。"});
+                Check(await f.Opportunity()==null && f.Calls==2 && f.Outcome==LetterOutcome.Declined && f.Owner().AffectEvents.Single().First=="好奇" &&
+                    DialogueBond.Score(f.Owner())==DialogueBond.Start && !f.QuietInput.Contains(Article) && !f.QuietInput.Contains("节拍"),
+                    "The planner can stay curious in silence; no phantom unanswered letter or account archive enters that review");
+                f.Now=f.Now.AddMinutes(11); f.Online(11); f.NewTopic="s999";
+                Check(await f.Opportunity()==null && f.Calls==3 && f.Outcome==LetterOutcome.UnusableDraft && f.Owner().AffectEvents.Count==1,
+                    "Unknown selection never sends an unrelated post or triggers a feeling assessment");
             }
             using(var f=new Fixture(Path.Combine(root,"post-revision"))) {
                 var pick=await f.Opportunity();

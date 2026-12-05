@@ -339,7 +339,7 @@ namespace ZhihuPet
                 Check(status().Contains("还没配置好"),"Unconfigured model has its own reason");
                 using(var model=new ReadingModel()) {
                     service.SaveProfile(null,"测试",model.Url,"local-status","",true);
-                    var response=model.ReplyText("{\"choice\":\"quiet\"}"); Due(pet,false);
+                    var response=model.ReplyThen("{\"choice\":\"quiet\"}","{\"mood\":null,\"rapport\":null}"); Due(pet,false);
                     Until(pet,()=>status().Contains("选择了沉默"),"Model silence was never recorded in the reading desk");
                     response.GetAwaiter().GetResult();
                     var report=service.LetterStatusForChat("今天怎么不主动说话啦 不开心吗",service.ActivePersona.Id);

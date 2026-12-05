@@ -14,6 +14,7 @@ namespace ZhihuPet
         public DateTime AtUtc { get; set; }
         public int Change { get; set; }
         public int Joy { get; set; }
+        internal bool WaitingEvidence { get { return TurnId!=null && TurnId.StartsWith("wait/",StringComparison.Ordinal); } }
         internal static bool Valid(BondChange item)
         {
             return item != null && !String.IsNullOrWhiteSpace(item.TurnId) && item.TurnId.Length <= 64 &&

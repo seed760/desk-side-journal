@@ -521,7 +521,7 @@ namespace ZhihuPet
             return await DraftPersonalLetterAsync(seed,visitGeneration,initiativeRevision,token,skipped).ConfigureAwait(false);
         }
 
-        private async Task<ReadingShare> DraftPersonalLetterAsync(QuietLetterSeed seed,int visitGeneration,int revision,CancellationToken token,Action<LetterOutcome> skipped)
+        private async Task<ReadingShare> DraftPersonalLetterAsync(QuietLetterSeed seed,int visitGeneration,int revision,CancellationToken token,Action<LetterOutcome> skipped,bool reviewedWait=false)
         {
             var offer=new ReadingShare { Visit=new ReadingVisit{Persona=seed.Persona,Generation=visitGeneration},IsLetter=true,Seed=seed,InitiativeRevision=revision };
             if (!IsCurrent(offer)) return null;
@@ -542,7 +542,11 @@ namespace ZhihuPet
                 token.ThrowIfCancellationRequested();
                 var words=OwnSpeechFeeling.Draft(choice,out offer.SelfFeeling);
                 offer.Text = seed.Occasion.Render(words);
-                if (offer.Text == null && skipped != null) skipped(RejectedDraft(choice));
+                if (offer.Text == null) {
+                    var why=RejectedDraft(words);
+                    if (why==LetterOutcome.Declined && !reviewedWait) why=await AssessSilenceAsync(seed,revision,token).ConfigureAwait(false);
+                    if (skipped!=null) skipped(why);
+                }
                 return offer.Text != null && IsCurrent(offer) ? offer : null;
             }
             const string prompt = "按你自己的人设，写此刻想单独发给对方的一条消息。先想一想，是哪个具体细节让你现在有了自己的念头？" +
@@ -565,10 +569,13 @@ namespace ZhihuPet
             string instructionForSeed=seed.OwnThought ? "你自己刚决定想找对方说点什么。按人设选自己眼下真有兴趣的一件小事，说一句具体的想法或轻轻问个问题。没有对方新近做了什么的证据，不编造共同经历、现实见闻或对方的状态；也不需要解释为什么来。没有自己的话就回「沉默」。正文最多10个短气泡，每行一泡。" : prompt;
             string raw = await runModel(seed.Model, instructionForSeed + OwnSpeechFeeling.DraftGuide + BeijingTime.ForConversation(clock()), input, LetterOutputTokens, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            string body = CompanionService.LetterDraft(OwnSpeechFeeling.Draft(raw,out offer.SelfFeeling));
+            string wordsForLetter=OwnSpeechFeeling.Draft(raw,out offer.SelfFeeling);
+            string body = CompanionService.LetterDraft(wordsForLetter);
             if (body == null || body == seed.Text ||
                 seed.TopicId != null && CompanionService.TakesOverInvitation(body, seed.Text)) {
-                if (skipped != null) skipped(RejectedDraft(raw));
+                var why=RejectedDraft(wordsForLetter);
+                if (why==LetterOutcome.Declined && !reviewedWait) why=await AssessSilenceAsync(seed,revision,token).ConfigureAwait(false);
+                if (skipped!=null) skipped(why);
                 return null;
             }
             offer.Text=body;

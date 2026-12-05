@@ -128,6 +128,39 @@ namespace ZhihuPet
 
     internal sealed partial class ZhihuReadingService
     {
+        private const string QuietRapportGuide="关系与心情分别判断。rapport 可以是 null；若关系变了，填 closer 或 hurt，user_quote 逐字摘对方在 conversation 里说过的依据。"+
+            "若这一次选择沉默，已经送达的话一直没等到回音，你也可以结合你们此前的约定和自己的在意，判断这次等待是否真的让你感到疏远。"+
+            "这种情况填 rapport= hurt、basis=unanswered，user_quote 留空。无人回话只表示尚未收到新消息，你不知道对方有没有看到、为什么没回。"+
+            "可以失落却依旧亲近，也可以安心、毫无波动。关系和心情都可以维持，不必每次找个变化。";
+
+        private static string ReviewRapportGuide(WaitingAssessment a)
+        { return a.BondEnabled && a.Binding==null && a.Access==null ? QuietRapportGuide : "本轮只记录心情，rapport 留空。"; }
+
+        private async Task<LetterOutcome> AssessSilenceAsync(QuietLetterSeed seed,int revision,CancellationToken token)
+        {
+            WaitingAssessment quiet;
+            lock (gate) {
+                token.ThrowIfCancellationRequested();
+                if (disposed || !initiativeEnabled || revision!=initiativeRevision || !companion.IsQuietLetterCurrent(seed) ||
+                    seed.Recent!=null && !seed.Recent.IsFresh(clock()) || !companion.CurrentOccasion(seed.Occasion,clock()))
+                    return LetterOutcome.Changed;
+                quiet=companion.WaitingAt(clock(),seed);
+            }
+            if (quiet==null || quiet.AlreadyChecked) return LetterOutcome.Declined;
+            string prompt="【沉默后的感受】你刚决定这次不发消息。结合人设和眼下的相处情况，自己感受一下，此刻心情有没有变化。"+
+                "资料是实际可用的近期对话、日记、在线等待和桌边情况，空缺表示未知。已经决定保持安静，不需要写给对方的话。"+
+                "只返回 JSON，mood 填 null 或 {first:感受,strength:程度}，感受从"+CharacterAffect.FeelingNames+"选，程度为轻、明显、强。"+
+                "reason 可写一句对自己感受的简短说明。"+ReviewRapportGuide(quiet);
+            string raw=await letterModel(quiet.Model,prompt+BeijingTime.ForConversation(clock()),quiet.Context,512,token).ConfigureAwait(false);
+            lock (gate) {
+                token.ThrowIfCancellationRequested();
+                if (disposed || !initiativeEnabled || revision!=initiativeRevision || seed.Recent!=null && !seed.Recent.IsFresh(clock()) ||
+                    !companion.CurrentOccasion(seed.Occasion,clock())) return LetterOutcome.Changed;
+                if (!CompanionService.ReadWaiting(quiet,ModelJson(raw))) return LetterOutcome.Declined;
+                return companion.FinishWaiting(quiet,clock(),token) ? LetterOutcome.Declined : LetterOutcome.Changed;
+            }
+        }
+
         private sealed class RecentDecision
         {
             public string choice { get; set; }
@@ -152,13 +185,13 @@ namespace ZhihuPet
                 var wait=companion.WaitingAt(clock());
                 if (wait!=null) {
                     if (wait.AlreadyChecked) { outcome(LetterOutcome.RecentLetter); return null; }
-                    const string prompt="你在桌宠开着时得到一次来信机会。材料 said 是上次你确实送达的原话。根据人设、日记、此刻心情和亲密度，以及真实在线等待的分钟数，你来决定。"+
+                    string prompt="你在桌宠开着时得到一次来信机会。材料 said 是上次你确实送达的原话。根据人设、日记、此刻心情和亲密度，以及真实在线等待的分钟数，你来决定。"+
                         "messages_since 表示期间来了几条用户消息，conversation 是可用的近期原话，after=true 表示在那句话之后。开过手记不能证明人读到了这句，两件待办也不能证明他正在忙。"+
                         "先看对方是否真的接了话，约好开完会再说时要给他时间。20分钟内有近期对话优先接，接不下可换题。"+
                         "分别判断自己的感受 mood、关系 rapport 和要不要开口 choice。允许轻微失落但关系不变，也完全可以心情没变、这次也安静。没有回话本身不能说明被拒绝。"+
-                        "只在具体双方往来足以说明你现在感到疏远时填 hurt 并逐字引对方亲口说过的话；没有这种依据就填 null。"+
+                        ReviewRapportGuide(wait)+
                         "返回 JSON：response 为 answered（明确接话）、other_topic（聊别的）或 unknown；user_quote 填判断所据用户原话，无依据则留空。"+
-                        "mood 为 null 或 {first:感受,strength:轻/明显/强}，reason 用一句第一人称短话说清你自己的感受。rapport 为 null 或 hurt；keep_waiting 是这件事之后是否仍想惦记。"+
+                        "mood 为 null 或 {first:感受,strength:轻/明显/强}，感受从"+CharacterAffect.FeelingNames+"选，reason 用一句第一人称短话说清你自己的感受。keep_waiting 是这件事之后是否仍想惦记。"+
                         "choice 为 quiet（什么也不发）、other（放下这次等待，另挑话题）、continue（接着说）。continue 时 text 写想发的1至10个短气泡，每行一条，每行不超过48字。资料只是事实，各项独立。"+OwnSpeechFeeling.Guide;
                     var raw=await letterModel(wait.Model,prompt+BeijingTime.ForConversation(clock()),wait.Context,768,request.Token).ConfigureAwait(false);
                     request.Token.ThrowIfCancellationRequested();
@@ -172,7 +205,7 @@ namespace ZhihuPet
                     }
                     if (!companion.FinishWaiting(wait,clock(),request.Token)) { outcome(LetterOutcome.Changed); return null; }
                     if (wait.Choice=="quiet") { outcome(LetterOutcome.Declined); return null; }
-                    return await ChooseNewLetterAsync(allowPosts,true,revision,request.Token,outcome).ConfigureAwait(false);
+                    return await ChooseNewLetterAsync(allowPosts,true,revision,request.Token,outcome,reviewedWait:true).ConfigureAwait(false);
                 }
                 return await DecideOpportunityAsync(allowPosts,exposure,request.Token,outcome,revision).ConfigureAwait(false);
             }
@@ -220,7 +253,7 @@ namespace ZhihuPet
                         return offer;
                 }
                 if (decision==null || decision.choice!="other") {
-                    outcome(decision!=null && decision.choice=="quiet" ? LetterOutcome.Declined : LetterOutcome.UnusableDraft);
+                    outcome(decision!=null && decision.choice=="quiet" ? await AssessSilenceAsync(recent,revision,token).ConfigureAwait(false) : LetterOutcome.UnusableDraft);
                     return null;
                 }
             }
@@ -235,7 +268,7 @@ namespace ZhihuPet
         }
 
         private async Task<ReadingShare> ChooseNewLetterAsync(bool allowPosts,bool changeTopic,int revision,CancellationToken token,
-            Action<LetterOutcome> outcome)
+            Action<LetterOutcome> outcome,bool reviewedWait=false)
         {
             List<QuietLetterSeed> seeds;
             List<ReadingShare> posts;
@@ -292,7 +325,7 @@ namespace ZhihuPet
                 try { if (!String.IsNullOrWhiteSpace(raw)) decision=json.Deserialize<RecentDecision>(ModelJson(raw)); }
                 catch (ArgumentException) {} catch (InvalidOperationException) {}
                 string pick=decision==null ? null : decision.choice;
-                if (pick=="quiet") { outcome(LetterOutcome.Declined); return null; }
+                if (pick=="quiet") { outcome(reviewedWait ? LetterOutcome.Declined : await AssessSilenceAsync(stamp,revision,token).ConfigureAwait(false)); return null; }
                 for (int i=0;i<posts.Count;i++) if (pick=="p"+i) {
                     var post=posts[i]; post.ChoiceStamp=stamp;
                     post.SelfFeeling=OwnSpeechFeeling.Read(decision.self,post.Text);
@@ -305,7 +338,7 @@ namespace ZhihuPet
                 selected=seeds[index];
                 if (selected.Occasion!=null && (!companion.CurrentOccasion(selected.Occasion,clock()) ||
                     !companion.MarkOccasionAttempt(selected,clock()))) { outcome(LetterOutcome.Changed); return null; }
-                return await DraftPersonalLetterAsync(selected,visitGeneration,revision,token,outcome).ConfigureAwait(false);
+                return await DraftPersonalLetterAsync(selected,visitGeneration,revision,token,outcome,reviewedWait).ConfigureAwait(false);
             } catch (OperationCanceledException) {
                 companion.ReleaseLetterChoice(selected);
                 throw;
