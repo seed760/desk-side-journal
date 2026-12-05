@@ -11,8 +11,8 @@ namespace ZhihuPet
     // The controls only select pages from the current, permission-checked library.
     internal sealed class DiaryWorldFilters : Border
     {
-        private readonly int[] choices=new int[3];
-        private readonly Button[][] chips=new Button[3][];
+        private readonly int[] choices=new int[4];
+        private readonly Button[][] chips=new Button[4][];
         private readonly DatePicker date=new DatePicker();
         private readonly TextBlock count=DiaryWorldWindow.Words("",12,"#AEC4DA");
         private bool syncing;
@@ -34,6 +34,8 @@ namespace ZhihuPet
             };
             Group(body,1,"记忆度",new[]{"不限","低于 50%","50–70%","高于 70%","待评"});
             Group(body,2,"笔记类别",kinds);
+            Group(body,3,"相处约定",new[]{"不限","生效中","已结束或到期"});
+            body.Children.Add(DiaryWorldWindow.Words("十字星芒表示生效中的约定。",11,"#A1B5D0"));
             var foot=new DockPanel {Margin=new Thickness(0,11,0,1)};
             var apply=DiaryWorldWindow.ActionButton("完成",finish);
             var reset=DiaryWorldWindow.ActionButton("清除筛选",Clear);
@@ -86,8 +88,9 @@ namespace ZhihuPet
         }
         internal void SetCount(int visible,int total)
         { count.Text=visible+" / "+total+" 篇"; }
-        internal bool Includes(DiaryPage p,DateTime today)
+        internal bool Includes(DiaryPage p,DateTime today,DateTime asOfUtc)
         {
+            if(choices[3]!=0 && (p.Agreement==null || p.Agreement.InForce(asOfUtc)!=(choices[3]==1))) return false;
             string kind=p.NotebookSource!=null ? "旧手记" : DiarySky.KindLabel(p.Kind);
             if(choices[2]!=0 && kinds[choices[2]]!=kind) return false;
             int band=p.NotebookSource!=null && !p.NotebookSource.NotebookScore.HasValue ? 4 :

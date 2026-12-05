@@ -51,7 +51,7 @@ namespace ZhihuPet
             internal DiaryProjection View;
             internal int Color,Level,LightSize;
             internal double Size;
-            internal bool OnScreen,Resolved;
+            internal bool OnScreen,Resolved,Agreement;
             internal FormattedText Label;
         }
         private sealed class Edge
@@ -130,14 +130,15 @@ namespace ZhihuPet
         }
         internal void SelectStar(string id)
         { if(selected!=id) { selected=id; UpdateView(); } }
-        internal void Project(IList<DiaryPage> pages,IList<DiaryLink> paths,IDictionary<string,int> groups,string selectedId,string recentVisit)
+        internal void Project(IList<DiaryPage> pages,IList<DiaryLink> paths,IDictionary<string,int> groups,string selectedId,string recentVisit,DateTime asOfUtc)
         {
             selected=selectedId; visit=recentVisit; hovered=keyboard=null;
             byId.Clear(); stars.Clear(); positionsAt=Double.NaN;
             if(sunControl==null) sunControl=Target(SunId,"人设恒星",36);
             foreach(var p in pages) {
                 int color; groups.TryGetValue(p.Id,out color);
-                var star=new Star { Page=p,Orbit=new DiaryOrbit(p.Id,p.Strength),Color=color%DiarySkyArt.Palette.Length };
+                var star=new Star { Page=p,Orbit=new DiaryOrbit(p.Id,p.Strength),Color=color%DiarySkyArt.Palette.Length,
+                    Agreement=p.Agreement!=null && p.Agreement.InForce(asOfUtc) };
                 stars.Add(star); byId.Add(p.Id,star);
             }
             faint=stars.Where(s=>s.Page.Strength<50).OrderBy(s=>s.Page.Strength).FirstOrDefault();
@@ -236,7 +237,7 @@ namespace ZhihuPet
                 if(edge.Visible) raster.Thread(edge.A.View.Pixel,edge.B.View.Pixel,edge.A.Color,important);
             }
             foreach(var star in stars) if(star.Resolved)
-                raster.Dot(star.View.Pixel,star.Color,star.Level,star.LightSize);
+                raster.Dot(star.View.Pixel,star.Color,star.Level,star.LightSize,star.Agreement);
             raster.Sun(SunPosition);
             raster.Finish(); dc.DrawImage(raster.Image,new Rect(Viewport));
             if(labels) DrawLabels(dc);

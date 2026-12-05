@@ -80,14 +80,29 @@ namespace ZhihuPet
             var selectors=Find<DiaryWorldFilters>(w).Single(); day.SelectedDate=new DateTime(2026,11,28);
             var revised=new DiaryPage { UpdatedAtUtc="2026-11-20T08:00:00Z",Revisions=new List<DiaryRevision> {
                 new DiaryRevision {AtUtc="2026-11-27T16:00:00Z"} } };
-            Check(selectors.Includes(revised,new DateTime(2026,11,30)),"Remembering a revision matches its Beijing date.");
+            Check(selectors.Includes(revised,new DateTime(2026,11,30),DateTime.UtcNow),"Remembering a revision matches its Beijing date.");
             day.SelectedDate=null;
             Click(w,"筛选星图"); Click(w,"时间 · 北京时间 · 近 7 天");
-            Check(selectors.Includes(revised,new DateTime(2026,12,4)) && !selectors.Includes(revised,new DateTime(2026,12,5)),
+            Check(selectors.Includes(revised,new DateTime(2026,12,4),DateTime.UtcNow) && !selectors.Includes(revised,new DateTime(2026,12,5),DateTime.UtcNow),
                 "The seven-day choice includes today and its six preceding Beijing dates.");
             Click(w,"清除筛选"); Click(w,"记忆度 · 50–70%");
-            Check(new[]{49,50,70,71}.Select(s=>selectors.Includes(new DiaryPage {Strength=s},BeijingTime.Today)).SequenceEqual(new[]{false,true,true,false}),
+            Check(new[]{49,50,70,71}.Select(s=>selectors.Includes(new DiaryPage {Strength=s},BeijingTime.Today,DateTime.UtcNow)).SequenceEqual(new[]{false,true,true,false}),
                 "Both strength boundaries use the same tiers as the star map.");
+            Click(w,"清除筛选"); Click(w,"相处约定 · 生效中"); Check(Has(w,"2 / 37 篇"),"Only two current agreements in this archive.");
+            Click(w,"记忆度 · 低于 50%"); Check(Has(w,"1 / 37 篇"),"An active agreement can live in the outer region.");
+            Click(w,"完成"); Click(w,"查找日记");
+            Check(Has(w,"一枚月亮邮票") && !Has(w,"等你的第一场雪"),"A low-strength interest page with an agreement survives both filters.");
+            Click(w,"翻开日记 · 一枚月亮邮票"); Check(Has(w,"如今怎样相处") && Has(w,"平日相处"),"The filtered star opens its agreement.");
+            Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"记忆度 · 不限"); Click(w,"相处约定 · 已结束或到期");
+            Check(Has(w,"2 / 37 篇"),"Ended and expired agreements share an archive filter; pages without an agreement do not match.");
+            Click(w,"完成"); Click(w,"查找日记");
+            Check(Has(w,"夹在书里的蓝色") && Has(w,"雨天的旧车票"),"The archive returns the two actual historical agreements.");
+            Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"相处约定 · 生效中"); Click(w,"笔记类别 · 约定");
+            Check(Has(w,"1 / 37 篇"),"A promise-category note alone does not count as a current agreement.");
+            var deadline=new DateTime(2026,12,5,16,0,0,DateTimeKind.Utc);
+            var dated=new DiaryPage { Kind="promise",Agreement=new LivingAgreement {Status="active",Until="2026-12-06 00:00"} };
+            Check(selectors.Includes(dated,BeijingTime.Today,deadline.AddTicks(-1)) && !selectors.Includes(dated,BeijingTime.Today,deadline),
+                "A dated agreement expires at the exact Beijing minute used for chat.");
             Click(w,"清除筛选"); Click(w,"完成");
         }
         private static void OpenPage(Window w,string title)
@@ -128,6 +143,11 @@ namespace ZhihuPet
                     Reason=i==0 ? "是你亲口留给我的约定。":"那天的细节，我还记得。",
                     UpdatedAtUtc=time.ToString("o",CultureInfo.InvariantCulture),Aliases=new List<string> { i==0 ? "留学":"往事" },
                     EvidenceIds=new List<string> {u,a},Revisions=new List<DiaryRevision>() });
+                if(i<4) diary.Pages[i].Agreement=new LivingAgreement {
+                    Status=i==1 ? "ended" : "active",Scope=i==2 ? "daily" : "scene",Kind=i==2 ? "habit":"promise",
+                    Duration=i==2 ? "ongoing":"once",Until=i==3 ? "2020-01-01 00:00":null,Speaker="user",
+                    Line=questions[i],Scene=i==2 ? "" : titles[i],Reason="当时亲口说的。",
+                    Quotes=new List<AgreementQuote> {new AgreementQuote {Id=u,Role="user",Quote=questions[i]}} };
             }
             foreach(var pair in new[]{ new[]{0,7}, new[]{7,3}, new[]{1,4}, new[]{2,6} }) {
                 var from=diary.Pages[pair[0]]; var to=diary.Pages[pair[1]];

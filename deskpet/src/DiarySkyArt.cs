@@ -14,21 +14,24 @@ namespace ZhihuPet
         };
         private const int LightLevels=6, Sizes=4;
         private static readonly PixelLight[,,] lights=new PixelLight[Palette.Length,LightLevels,Sizes];
+        private static readonly PixelLight[,,] agreementLights=new PixelLight[Palette.Length,LightLevels,Sizes];
         private static readonly PixelLight sun=new PixelLight(Color.FromRgb(255,205,147),1.15,3.45,16);
 
         static DiarySkyArt()
         {
             for(int c=0;c<Palette.Length;c++)
                 for(int level=0;level<LightLevels;level++)
-                    for(int s=0;s<Sizes;s++)
+                    for(int s=0;s<Sizes;s++) {
                         lights[c,level,s]=new PixelLight(Palette[c],.38+.20*level,.88+.43*s,4+s*2);
+                        agreementLights[c,level,s]=new PixelLight(Palette[c],.72+.14*level,.78+.24*s,8+s*2,true);
+                    }
         }
 
         private sealed class PixelLight
         {
             internal readonly int Radius,Size;
             internal readonly int[] Values;
-            internal PixelLight(Color color,double gain,double core,int radius)
+            internal PixelLight(Color color,double gain,double core,int radius,bool cross=false)
             {
                 Radius=radius; Size=radius*2+1; Values=new int[Size*Size];
                 for(int y=-radius;y<=radius;y++) for(int x=-radius;x<=radius;x++) {
@@ -36,6 +39,13 @@ namespace ZhihuPet
                     double center=Math.Exp(-d/(core*core*.95));
                     double halo=.33*Math.Exp(-d/(core*core*4.2))+.075*Math.Exp(-d/(core*core*15));
                     double tinted=gain*(center*.85+halo), white=gain*center*.25;
+                    if(cross) {
+                        // Each ray tapers to one pixel at the tip. Keep the hue of its connected stars.
+                        double along=Math.Max(Math.Abs(x),Math.Abs(y)), across=Math.Min(Math.Abs(x),Math.Abs(y));
+                        double taper=1-along/(radius+1);
+                        double ray=taper*taper*Math.Exp(-across*across/(.25+.7*taper*taper));
+                        tinted+=gain*ray*.92; white+=gain*ray*.26;
+                    }
                     int r=(int)Math.Min(255,tinted*color.R+white*255);
                     int g=(int)Math.Min(255,tinted*color.G+white*255);
                     int b=(int)Math.Min(255,tinted*color.B+white*255);
@@ -103,8 +113,8 @@ namespace ZhihuPet
                 }
             }
         }
-        internal void Dot(Point p,int color,int level,int size)
-        { Stamp(p,lights[color,level,size]); }
+        internal void Dot(Point p,int color,int level,int size,bool agreement)
+        { Stamp(p,agreement ? agreementLights[color,level,size] : lights[color,level,size]); }
         internal void Sun(Point p) { Stamp(p,sun); }
         internal void Dust(Point p,int light)
         {

@@ -27,14 +27,46 @@ namespace ZhihuPet
             var png=new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(image));
             using(var output=File.Create(Path.Combine(path,name+".png"))) png.Save(output);
         }
+        private static int[] SampleAgreement(Window w,DiarySky sky,DiaryPage page,DateTime atUtc)
+        {
+            var pages=new[]{page}; var edges=new DiaryLink[0];
+            sky.Project(pages,edges,DiarySky.ColorGroups(pages,edges),null,null,atUtc); Layout(w);
+            Point p=sky.ProjectedPosition(page.Id);
+            var image=new RenderTargetBitmap((int)sky.ActualWidth,(int)sky.ActualHeight,96,96,PixelFormats.Pbgra32);
+            image.Render(sky);
+            var offsets=new[]{new Vector(5,0),new Vector(-5,0),new Vector(0,5),new Vector(0,-5),new Vector(4,4)};
+            return offsets.Select(v=>{
+                byte[] b=new byte[4]; image.CopyPixels(new Int32Rect((int)Math.Round(p.X)+ (int)v.X,(int)Math.Round(p.Y)+(int)v.Y,1,1),b,4,0);
+                return (int)b[0]+b[1]+b[2];
+            }).ToArray();
+        }
+        private static void CheckAgreementLight(Window w,DiarySky sky)
+        {
+            var deadline=new DateTime(2026,12,5,16,0,0,DateTimeKind.Utc);
+            var p=new DiaryPage {Id="agreement-shape",Title="之前说好的事",Kind="promise",Strength=31};
+            // Hold the camera and orbital time so the same pixels can be compared across states.
+            sky.BeginTrack(new Point(3,3));
+            var ordinary=SampleAgreement(w,sky,p,deadline);
+            p.Kind="preference"; p.Agreement=new LivingAgreement {Status="active",Until="2026-12-06 00:00"};
+            var current=SampleAgreement(w,sky,p,deadline.AddTicks(-1));
+            Check(Enumerable.Range(0,4).All(i=>current[i]>ordinary[i]+30 && current[i]>current[4]+30),
+                "A current agreement paints distinct horizontal and vertical rays even at strength 31, without bright diagonal rays.");
+            var expired=SampleAgreement(w,sky,p,deadline);
+            p.Agreement.Status="ended"; p.Agreement.Until=null;
+            var ended=SampleAgreement(w,sky,p,deadline);
+            Check(expired.SequenceEqual(ordinary) && ended.SequenceEqual(ordinary),
+                "Expired and ended agreements and a plain promise note have the ordinary star pixels.");
+            sky.EndTrack(new Point(3,3));
+        }
         private static void MeasureDrag(Window window,DiarySky sky,List<DiaryPage> pages,List<DiaryLink> edges,int count)
         {
             while(pages.Count<count) {
                 int i=pages.Count;
-                pages.Add(new DiaryPage {Id="field-"+i,Title="记忆 "+i,Strength=i%101});
+                pages.Add(new DiaryPage {Id="field-"+i,Title="记忆 "+i,Strength=i%101,
+                    Agreement=i%11==0 ? new LivingAgreement {Status="active"} : null});
                 if(i>0 && i%3==0) edges.Add(new DiaryLink {FromId=pages[i-1].Id,ToId=pages[i].Id});
             }
-            sky.Project(pages,edges,DiarySky.ColorGroups(pages,edges),null,null);
+            sky.Project(pages,edges,DiarySky.ColorGroups(pages,edges),null,null,DateTime.UtcNow);
             sky.ShowLabels=false; Layout(window);
             var captured=new RenderTargetBitmap((int)sky.ActualWidth,(int)sky.ActualHeight,96,96,PixelFormats.Pbgra32);
             var times=new List<double>(); var watch=new Stopwatch();
@@ -77,7 +109,8 @@ namespace ZhihuPet
                 for(int i=0;i<24;i++) pages.Add(new DiaryPage {Id="orbital-"+i,Title=titles[i%8]+i,Kind=kinds[i%6],Strength=(i*27+43)%100});
                 foreach(var pair in new[]{new[]{0,5},new[]{5,2},new[]{3,7},new[]{2,11},new[]{13,18},new[]{16,19}})
                     links.Add(new DiaryLink {FromId=pages[pair[0]].Id,ToId=pages[pair[1]].Id});
-                sky.Project(pages,links,DiarySky.ColorGroups(pages,links),null,null); window.Show(); Layout(window);
+                pages[0].Agreement=new LivingAgreement {Status="active"}; pages[11].Agreement=new LivingAgreement {Status="active"};
+                sky.Project(pages,links,DiarySky.ColorGroups(pages,links),null,null,DateTime.UtcNow); window.Show(); Layout(window);
                 Check(!sky.ShowLabels,"New worlds start without captions.");
                 var background=new RenderTargetBitmap(4,4,96,96,PixelFormats.Pbgra32); background.Render(sky);
                 byte[] skyPixel=new byte[4]; background.CopyPixels(new Int32Rect(1,1,1,1),skyPixel,4,0);
@@ -102,10 +135,11 @@ namespace ZhihuPet
                 var pairPages=pages.Take(2).ToList();
                 var onlyLink=new DiaryLink {FromId=pairPages[0].Id,ToId=pairPages[1].Id};
                 var pairLinks=new List<DiaryLink>{onlyLink};
-                sky.Project(pairPages,pairLinks,DiarySky.ColorGroups(pairPages,pairLinks),null,null); Layout(window);
+                sky.Project(pairPages,pairLinks,DiarySky.ColorGroups(pairPages,pairLinks),null,null,DateTime.UtcNow); Layout(window);
                 var a=sky.ProjectedPosition(onlyLink.FromId); var b=sky.ProjectedPosition(onlyLink.ToId);
                 sky.ActivateAt(a+(b-a)*.45);
                 Check(selectedLink==onlyLink,"Projected connection opens its own evidence.");
+                sky.ShowLabels=false; CheckAgreementLight(window,sky);
                 MeasureDrag(window,sky,pages,links,130); MeasureDrag(window,sky,pages,links,1600);
                 Check(!Double.IsNaN(sky.ProjectedPosition("field-1599").X) && ((Canvas)sky.Children[sky.Children.Count-1]).Children.Count==1,
                     "All stars retain their own position with one control for the sun.");

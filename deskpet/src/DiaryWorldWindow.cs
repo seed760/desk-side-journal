@@ -40,6 +40,8 @@ namespace ZhihuPet
         private List<DiaryPage> matched, projected;
         private string searchedText;
         private DateTime searchedDay;
+        private readonly DispatcherTimer agreementTimer=new DispatcherTimer();
+        private DateTime agreementTimeUtc;
         private int searchedFilters;
         private Dictionary<string,int> colors;
         private string selected, visiting;
@@ -127,7 +129,8 @@ namespace ZhihuPet
             };
             service.DiaryWorldChanged+=OnDiaryChanged; service.Zhihu.Changed+=OnPermissionChanged;
             Activated+=delegate { if (service.ActivePersona.Id!=persona.Id) Close(); };
-            Closed+=delegate { closed=true; service.DiaryWorldChanged-=OnDiaryChanged; service.Zhihu.Changed-=OnPermissionChanged; };
+            agreementTimer.Tick+=delegate { RefreshAgreementTime(); Render(); };
+            Closed+=delegate { closed=true; agreementTimer.Stop(); service.DiaryWorldChanged-=OnDiaryChanged; service.Zhihu.Changed-=OnPermissionChanged; };
             Loaded+=delegate { SetFullScreen(true,true); };
             LayoutDrawer(); Reload(true);
         }
@@ -317,7 +320,22 @@ namespace ZhihuPet
             if(editing && world.Pages.All(p=>p.Id!=selected)) editing=false;
             var last=world.Visits.LastOrDefault();
             visiting=last==null ? null : last.PageId;
+            RefreshAgreementTime();
             if (!editing || initial) Render();
+        }
+        private void RefreshAgreementTime()
+        {
+            agreementTimer.Stop();
+            agreementTimeUtc=DateTime.UtcNow; searchedWorld=null;
+            DateTime now=BeijingTime.FromUtc(agreementTimeUtc), next=DateTime.MaxValue;
+            foreach(var p in world.Pages) {
+                var a=p.Agreement; DateTime end;
+                if(a!=null && a.Status=="active" && LivingAgreement.Deadline(a.Until,out end) && end>now && end<next) next=end;
+            }
+            if(next==DateTime.MaxValue) return;
+            // Refresh the open view at its next actual deadline, outside the animation loop.
+            agreementTimer.Interval=TimeSpan.FromMilliseconds(Math.Max(1,Math.Min((next-now).TotalMilliseconds,Int32.MaxValue-1)));
+            agreementTimer.Start();
         }
         private List<DiaryPage> Matches()
         {
@@ -326,7 +344,7 @@ namespace ZhihuPet
             if(searchedWorld==world && searchedText==query && searchedFilters==starFilters.Revision && searchedDay==today) return matched;
             searchedWorld=world; searchedText=query; searchedFilters=starFilters.Revision; searchedDay=today;
             var entries=world.Pages.AsEnumerable();
-            if(starFilters.Active) entries=entries.Where(p=>starFilters.Includes(p,today));
+            if(starFilters.Active) entries=entries.Where(p=>starFilters.Includes(p,today,agreementTimeUtc));
             if(query.Length>0) {
                 var scope=world;
                 if(starFilters.Active) {
@@ -347,7 +365,7 @@ namespace ZhihuPet
             if(item==null && selected!="@persona") selected=null;
             if(relation!=null) relation=world.Links.FirstOrDefault(e=>e.FromId==relation.FromId && e.ToId==relation.ToId && e.Kind==relation.Kind);
             if (projected!=hits) {
-                sky.Project(hits,world.Links,colors,selected,visiting);
+                sky.Project(hits,world.Links,colors,selected,visiting,agreementTimeUtc);
                 projected=hits;
             } else sky.SelectStar(selected);
             starFilters.Visibility=filterOpen ? Visibility.Visible : Visibility.Collapsed;
