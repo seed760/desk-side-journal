@@ -409,6 +409,15 @@ namespace ZhihuPet
             Section(item.Title); Paragraph(item.Text);
             Subheading(DiarySky.Band(item.Strength)+"　"+item.Strength+"%"+(String.IsNullOrWhiteSpace(item.State) ? "" : "　·　"+item.State));
             if(!String.IsNullOrWhiteSpace(item.Reason)) Paragraph(item.Reason);
+            var agreement=item.Agreement;
+            if(agreement!=null) {
+                Subheading("如今怎样相处　·　"+agreement.Label());
+                Paragraph(agreement.Cue());
+                if(!String.IsNullOrEmpty(agreement.Until)) Paragraph("截至北京时间 "+agreement.Until);
+                Paragraph(agreement.Reason);
+                var selection=service.LastAgreementChoice(persona.Id,item.Id);
+                if(selection!=null) Paragraph(selection);
+            }
             var nearby=world.Links.Where(e=>e.FromId==item.Id || e.ToId==item.Id).ToList();
             if(nearby.Count>0) Subheading("连着的经历");
             foreach(var e in nearby) {
@@ -418,7 +427,11 @@ namespace ZhihuPet
             var evidence=service.GetDiaryEvidence(persona.Id,item.Id);
             if(evidence.Count>0) {
                 Subheading(evidence.All(e=>e.Id.StartsWith("c",StringComparison.Ordinal)) ? "手记更正" : "当时的聊天");
-                foreach(var e in evidence) Quote(e);
+                foreach(var e in evidence) {
+                    if(agreement!=null && agreement.Quotes!=null && agreement.Quotes.Any(q=>q.Id==e.Id))
+                        Subheading("她据此理解约定");
+                    Quote(e);
+                }
             }
             if(item.Revisions!=null && item.Revisions.Count>0) {
                 var history=new Expander { Header=Words("以前的写法",12,"#A9BCD8"), Margin=new Thickness(0,12,0,0), Foreground=Ink("#BDCCE1") };
@@ -426,6 +439,7 @@ namespace ZhihuPet
                 foreach(var r in item.Revisions) {
                     old.Children.Add(Words(Stamp(r.AtUtc,"yyyy-MM-dd")+"　"+r.Strength+"%",11,"#A3B6CF"));
                     old.Children.Add(Words(r.Text,13,"#D0DCEC"));
+                    if(r.Agreement!=null) old.Children.Add(Words("当时的理解　"+r.Agreement.Cue(),12,"#A3B6CF"));
                 }
                 history.Content=old; contents.Children.Add(history);
             }

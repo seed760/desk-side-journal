@@ -106,6 +106,32 @@ namespace ZhihuPet
             Check(refilled > lowInk + 20, "A smaller working context visibly refills the transparent barrel (" + lowInk + " to " + refilled + " pixels)");
             quill.SetInk(remaining);
             Layout(window);
+
+            string preserved = input.Text;
+            int caret = input.CaretIndex;
+            var previewButton = Find<Button>(window).Single(b => AutomationProperties.GetName(b) == "预览上下文压缩");
+            Check(previewButton.Focusable && previewButton.IsTabStop && previewButton.Content == ring,
+                "The visible ink ring is the accessible compaction action");
+            Click(window, "预览上下文压缩");
+            var preview = window.OwnedWindows.OfType<ContextCompactionWindow>().Single();
+            preview.Opacity = 0;
+            Click(window, "预览上下文压缩");
+            Check(window.OwnedWindows.OfType<ContextCompactionWindow>().Count() == 1, "Clicking twice keeps one preview");
+            var keep = Find<TextBox>(preview).Single(t => AutomationProperties.GetName(t) == "保留最近几轮原话");
+            preview.Dispatcher.BeginInvoke(new Action(delegate { keep.Text = "0"; })); Layout(preview);
+            Check(Find<TextBlock>(preview).Any(t => t.Text.Contains("至少 1 轮")) &&
+                !Find<Button>(preview).Single(b => AutomationProperties.GetName(b) == "开始整理").IsEnabled,
+                "Invalid retention cannot be submitted");
+            preview.Dispatcher.BeginInvoke(new Action(delegate { keep.Text = "1"; }));
+            var deadline = System.Diagnostics.Stopwatch.StartNew();
+            while (!Find<TextBlock>(preview).Any(t => t.Text.Contains("当前没有更早的问答")) && deadline.ElapsedMilliseconds < 4000) {
+                Layout(preview); System.Threading.Thread.Sleep(15);
+            }
+            Check(Find<TextBlock>(preview).Any(t => t.Text.Contains("当前没有更早的问答")), "Empty local preview explains why: " +
+                String.Join(" · ", Find<TextBlock>(preview).Select(t => t.Text)));
+            Click(preview, "关闭压缩预览");
+            Check(!preview.IsVisible && preserved == input.Text && input.CaretIndex == caret,
+                "Closing the preview preserves the chat draft and cursor in this editor");
         }
 
         private static void CheckBackgroundUsageChange(Window window, CompanionService service)
@@ -146,7 +172,8 @@ namespace ZhihuPet
 
         private static void CheckTools(Window mini, DeskPanel panel)
         {
-            var buttons = Find<Button>(mini).ToArray();
+            // The context ring has its own dynamic tooltip and vector drawing, checked above.
+            var buttons = Find<Button>(mini).Where(b => !(b.Content is ContextInkRing)).ToArray();
             string[] names = { "语音输入", "添加图片", "查看完整对话", "连接与人设设置", "收起（Esc）", "发送" };
             Check(buttons.Select(AutomationProperties.GetName).SequenceEqual(names), "Chat actions in visual reading order");
             Check(buttons.All(b => b.Focusable && b.IsTabStop && b.ActualWidth >= 24 && b.ActualHeight >= 24 &&

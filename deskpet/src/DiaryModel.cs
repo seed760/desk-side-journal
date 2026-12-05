@@ -47,6 +47,7 @@ namespace ZhihuPet
         }
         private sealed class DiaryDraft
         {
+            public AgreementDraft agreement { get; set; }
             public string id { get; set; }
             public string title { get; set; }
             public string text { get; set; }
@@ -97,8 +98,11 @@ namespace ZhihuPet
         private static object DiaryCard(DiaryPage p,DiaryReferences refs=null)
         {
             return new {id=refs==null ? p.Id : refs.Page(p.Id),title=p.Title,text=Clip(p.Text??"",420),kind=p.Kind,state=p.State,strength=p.Strength,
+                agreement=AgreementCard(p.Agreement,refs),
                 reason=Clip(p.Reason??"",120),aliases=(p.Aliases??new List<string>()).Take(8).ToArray(),
-                evidence=(p.EvidenceIds??new List<string>()).Take(18).Select(id=>refs==null ? id : refs.Source(id)).ToArray()};
+                evidence=(p.Agreement==null || p.Agreement.Quotes==null ? Enumerable.Empty<string>() : p.Agreement.Quotes.Select(q=>q.Id))
+                    .Concat(p.EvidenceIds??new List<string>()).Distinct().Take(18)
+                    .Select(id=>refs==null ? id : refs.Source(id)).ToArray()};
         }
 
         private static DiaryDecision ReadDiaryDecision(string raw)
@@ -231,6 +235,7 @@ namespace ZhihuPet
                         e.Entry.SentAtUtc.HasValue && e.Entry.SentAtUtc>=DateTime.UtcNow.AddHours(-2) && CanOfferFeeling(e.Text) &&
                         (e.Partner.MoodReview=="unconfirmed" || e.Partner.MoodReview==null)).Select(e=>e.Id).ToArray() : new string[0];
                 string input=Serializer().Serialize(new {task=review ? "复看旧页。保留原状也可以。" : "写新页或补一笔",
+                    agreement_format=AgreementInstructions+AgreementRevisionGuide+AgreementDurationGuide,
                     sources=batch.Sources.Select(line).ToArray(),previous=previous.Take(12).Select(line).ToArray(),
                     old_pages=shown.Values.Select(p=>DiaryCard(p,refs)).ToArray(),existing_links=batch.Links.Where(l=>shown.ContainsKey(l.FromId) && shown.ContainsKey(l.ToId))
                         .Take(6).Select(l=>new {from=refs.Page(l.FromId),to=refs.Page(l.ToId),kind=l.Kind,reason=Clip(l.Reason??"",80)}).ToArray(),
@@ -253,7 +258,7 @@ namespace ZhihuPet
                         }
                         return StoreDiaryDecision(model,batch,review,shown,refs,decision,token);
                     }
-                    if (!canLookup || review && search) throw new InvalidDataException("这次请完成日记草稿。");
+                    if (!canLookup) throw new InvalidDataException("这次请完成日记草稿。");
                     if (read) foreach (var pick in decision.read.Where(x=>x!=null)) pick.id=refs.Resolve(pick.id,'s');
                 } catch (InvalidDataException e) {
                     if (repair!=null) throw;
@@ -301,6 +306,7 @@ namespace ZhihuPet
                     (review && shown[p.id].Strength<p.strength.Value))
                     throw new InvalidDataException("日记修订的对象、强度或出处无效。");
                 pages.Add(new DiaryPage{Id=p.id,Title=p.title,Text=p.text,Kind=p.kind,State=p.state,Reason=p.reason,
+                    Agreement=ReadAgreement(p.agreement,refs),
                     Strength=p.strength.Value,Aliases=p.aliases??new List<string>(),EvidenceIds=p.evidence.Select(id=>refs.Resolve(id,'s')).ToList()});
             }
             foreach (var l in decision.links) {

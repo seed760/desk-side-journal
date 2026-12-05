@@ -1134,6 +1134,12 @@ internal static class ServiceTests
             owner.Memories.Add(privateStar);
             owner.Turns[8].Content = "只有问题一侧标过来源的旧原话。";
             owner.Turns[8].MemoryIds = new List<string>{privateStar.Id};
+            owner.Turns[10].Content="句尾的标点你自己选。";
+            owner.Turns[11].Content="这段已失效的日记文字不可以再次整理。";
+            owner.Turns[11].DiaryPageIds=new List<string>{"retired-diary"};
+            owner.Turns[13].Content="可见部分。没有播完的文字。"; owner.Turns[13].DiaryShown=new[]{5};
+            owner.Turns[14].Content="我习惯先把新约定讲明白。"; owner.Turns[14].StandaloneInput=true;
+            owner.Turns[15].Content="私密账号给的答复"; owner.Turns[15].ReadingScope="已解绑的账号";
             File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
             api.Status = "401 Unauthorized";
             Expect<InvalidOperationException>(() => Send(api,pet,"聊聊窗台吧"));
@@ -1147,7 +1153,8 @@ internal static class ServiceTests
                 requests.Add(wire);
                 bool summary = wire.Contains("【整理请求】");
                 if (!summary && failForeground) api.Status = "503 Service Unavailable";
-                string answer = summary ? "用户说露台花盆在二楼。两人未约定时间。" : "记得花盆。";
+                string answer = summary ? wire.Contains("露台花盆在二楼") && !wire.Contains("两人未约定时间") ?
+                    TopicFixture("new","露台花盆","用户说露台花盆在二楼。两人未约定时间。","r1") : "{\"topics\":[]}" : "记得花盆。";
                 return new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=answer}}}});
             };
             Func<Task> acceptTurn = () => Task.Run(async delegate {
@@ -1166,14 +1173,16 @@ internal static class ServiceTests
                 pet.SendAsync("聊聊窗台吧",timeout.Token).GetAwaiter().GetResult();
             Check(accepted.Wait(2000) && requests.Count >= 2,"A normal chat turn sent both model summarization and the real foreground completion.");
             string summaries = String.Join("\n",requests.Take(requests.Count-1));
-            Check(summaries.Contains("露台花盆在二楼") && summaries.Contains("【用户转述的原话】") &&
+            Check(summaries.Contains("露台花盆在二楼") && summaries.Contains("【用户转述的原话】") && summaries.Contains("句尾的标点你自己选") &&
+                !summaries.Contains("已失效的日记文字") && !summaries.Contains("没有播完的文字") &&
+                summaries.Contains("我习惯先把新约定讲明白") && !summaries.Contains("私密账号给的答复") &&
                 !summaries.Contains("收藏里的私事") && !summaries.Contains("主动撤回的旧句") && !summaries.Contains("只有问题一侧标过来源"),
                 "The summarizer receives visible grounded turns, retaining quote attribution and permission boundaries.");
             string last = requests.Last();
             Check(last.Contains("两人未约定时间") && last.Contains("试句79号") && !last.Contains("试句8号") &&
                 !last.Contains("收藏里的私事") && !last.Contains("主动撤回的旧句"),"Foreground receives summary plus recent originals once.");
             var saved = CompanionService.ReadState(path).Character(owner.Id);
-            Check(saved.Turns.Count == 162 && saved.Turns[16].Content.StartsWith("试句8号") && CompanionService.ContinuityStart(saved)>16 &&
+            Check(saved.Turns.Count == 162 && saved.Turns[160].StandaloneInput && saved.Turns[16].Content.StartsWith("试句8号") && CompanionService.ContinuityStart(saved)>16 &&
                 CompanionService.ContinuityStart(saved)<160,"Checkpoint is saved with the answer; original early and recent turns stay on disk.");
 
             var reopened = new CompanionService("人设",dir);
@@ -1186,6 +1195,7 @@ internal static class ServiceTests
             agenda.Add("只有当前待办知道的截止日",new DateTimeOffset(2032,5,15,19,40,0,TimeSpan.FromHours(8)),DateTimeOffset.UtcNow);
             var nextState = CompanionService.ReadState(path);
             var nextOwner = nextState.Character(owner.Id);
+            nextOwner.Turns[CompanionService.ContinuityStart(nextOwner)].Content="露台花盆昨天搬回二楼。";
             for (int i=0; i<40; i++) {
                 nextOwner.Turns.Add(new ChatEntry { Role="user",Content="第二批"+i+new string('芝',730) });
                 nextOwner.Turns.Add(new ChatEntry { Role="assistant",Content="后来也聊过。"});
@@ -1195,7 +1205,8 @@ internal static class ServiceTests
             requests.Clear();
             api.Respond = wire => {
                 requests.Add(wire);
-                string answer = wire.Contains("【整理请求】") ? "更新摘要。用户仍把花盆放在二楼。" : "嗯，记得。";
+                string answer = wire.Contains("【整理请求】") ? wire.Contains("露台花盆昨天搬回二楼") && !wire.Contains("更新摘要") ?
+                    TopicFixture(nextOwner.Continuity.Topics.Single().Id,"露台花盆","更新摘要。用户昨天把花盆搬回二楼。","r1") : "{\"topics\":[]}" : "嗯，记得。";
                 return new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=answer}}}});
             };
             accepted = acceptTurn();
@@ -1209,8 +1220,97 @@ internal static class ServiceTests
             reopened.SendAsync("记住：露台花盆在二楼",CancellationToken.None).GetAwaiter().GetResult();
             reopened.SendAsync("忘掉：露台花盆在二楼",CancellationToken.None).GetAwaiter().GetResult();
             var retired = CompanionService.ReadState(path).Character(owner.Id);
-            Check(retired.Continuity == null && retired.Turns[0].ExcludeFromContext,
+            Check(retired.Continuity!=null && retired.Continuity.Topics.Count==0 && retired.Turns[0].ExcludeFromContext,
                 "Forgetting invalidates even paraphrased checkpoints and excludes the retired original.");
+        }
+    }
+
+    private static string TopicFixture(string id,string title,string text,params string[] sources)
+    { return new JavaScriptSerializer().Serialize(new {topics=new[]{new {id=id,title=title,text=text,state="open",sources=sources}}}); }
+
+    private static void IncrementalTopics(string dir)
+    {
+        var pet=new CompanionService("人设",dir);
+        string path=Path.Combine(dir,"companion.json");
+        using (var api=new LocalApi()) {
+            pet.SaveProfile(null,"增量短记",api.Url,"local-fixture","",true);
+            var state=CompanionService.ReadState(path);
+            var owner=state.Character(state.PersonaId);
+            owner.PauseEmotionalContinuity=true;
+            Action<string,string> append=(q,a)=>{
+                owner.Turns.Add(new ChatEntry {Role="user",Content=q,StandaloneInput=true,DiaryMessageId=Guid.NewGuid().ToString("N")});
+                owner.Turns.Add(new ChatEntry {Role="assistant",Content=a,DiaryShown=new[]{-1},DiaryMessageId=Guid.NewGuid().ToString("N")});
+                owner.CompletedRounds++;
+            };
+            var serializer=new JavaScriptSerializer();
+            Func<Func<string,string>,ConversationContinuity> compact=reply=>{
+                File.WriteAllText(path,serializer.Serialize(state));
+                state=CompanionService.ReadState(path); owner=state.Character(state.PersonaId);
+                var plan=pet.PlanCompaction(state,1);
+                api.Respond=wire=>serializer.Serialize(new {choices=new[]{new {message=new {content=reply(wire)}}}});
+                var receiver=api.AcceptOne();
+                try { return pet.SummarizePlanAsync(state,plan,CancellationToken.None,null).GetAwaiter().GetResult(); }
+                finally { Check(receiver.Wait(3000),"Topic batch reached loopback service."); }
+            };
+            append("明年去日本留学，见到雪就讲给你听。","那我等你说。");
+            append("句尾的句号留不留，都由你选。","那我按自己的节奏写。");
+            append("那个包裹寄出了。","好。");
+            var first=compact(wire=>{
+                Check(wire.Contains("明年去日本") && wire.Contains("都由你选") && !wire.Contains("包裹寄出"),"Only the first two pairs leave the original window.");
+                return serializer.Serialize(new {topics=new[]{
+                    new {id="new-snow",title="日本的雪",text="用户答应见到日本的雪后讲给她听，她说会等。",state="open",sources=new[]{"r1","r2"}},
+                    new {id="new",title="句尾的句号",text="用户允许她自己决定是否用句号。",state="open",sources=new[]{"r3","r4"}}}});
+            });
+            owner.Continuity=first;
+            string snow=serializer.Serialize(first.Topics[0]);
+            string punctuation=first.Topics[1].Id;
+            append("标点照你自己的节奏来。","好，我明白了。");
+            append("包裹终于到了。","已经收到了吗？");
+            var second=compact(wire=>{
+                Check(wire.Contains("标点照你自己的节奏来") && wire.Contains("句尾的句号") && !wire.Contains("明年去日本留学"),
+                    "Only related old pages and their own original excerpts accompany the next batch.");
+                return TopicFixture(punctuation,"句尾的句号","用户再次说明她可以按自己的节奏选择标点。","r3","r4");
+            });
+            Check(serializer.Serialize(second.Topics[0])==snow && second.Topics[1].EvidenceIds.Count==4,"A change on another page leaves the snow promise byte-identical and retains both parties' older addresses.");
+            owner.Continuity=second;
+            append("收到了，就在门口。","知道了。");
+            append("下一轮先说点别的。","嗯。");
+            var third=compact(wire=>{
+                Check(wire.Contains("包裹终于到了") && wire.Contains("就在门口") && !wire.Contains("明年去日本留学"),
+                    "The neighboring parcel turns accompany an ambiguous arrival without introducing travel as new evidence.");
+                return TopicFixture("new","包裹到家","用户说包裹到了，已在门口收到。","r1","r3");
+            });
+            owner.Continuity=third;
+            Check(serializer.Serialize(third.Topics[0])==snow && third.Topics.Count==3 &&
+                third.Topics[2].EvidenceIds.SequenceEqual(new[]{owner.Turns[8].DiaryMessageId,owner.Turns[10].DiaryMessageId}),
+                "Three compactions retain the promise, the clarification and the parcel's actual speakers and message addresses.");
+            owner.Turns[10].ExcludeFromContext=true;
+            File.WriteAllText(path,serializer.Serialize(state)); owner=CompanionService.ReadState(path).Character(state.PersonaId);
+            var available=pet.VisibleConversationTopics(owner);
+            Check(available.Count==2 && available.All(p=>p.Title!="包裹到家") && available.Any(p=>p.Id==first.Topics[0].Id),
+                "After restart, withdrawing a source hides just the dependent topic.");
+            state=CompanionService.ReadState(path); owner=state.Character(state.PersonaId);
+            append("书的第七十三页夹着一朵小花。","好。");
+            append("那页先别折。","记下了。");
+            var retryPlan=pet.PlanCompaction(state,1);
+            string original=serializer.Serialize(owner.Continuity);
+            for (int fail=0;fail<2;fail++) {
+                bool repair=fail==0;
+                api.Respond=wire=>{
+                    string answer=repair && wire.Contains("格式核对") ? TopicFixture("new","花","用户把花夹在第七十三页。","r3") :
+                        "{\"topics\":[{\"id\":\"new\",\"title\":\"失败批次的局部修改\",\"text\":\"一页\",\"state\":\"open\",\"sources\":[\"r1\"]},"+
+                        "{\"id\":\"不存在的旧页\",\"title\":\"错页\",\"text\":\"别采用\",\"state\":\"open\",\"sources\":[\"r1\"]}]}";
+                    return serializer.Serialize(new {choices=new[]{new {message=new {content=answer}}}});
+                };
+                var accepted=Task.Run(async delegate { await api.AcceptOne(); await api.AcceptOne(); });
+                var pending=pet.SummarizePlanAsync(state,retryPlan,CancellationToken.None,null);
+                if (repair) {
+                    var fixedPage=pending.GetAwaiter().GetResult();
+                    Check(fixedPage.Topics.Any(p=>p.Title=="花") && fixedPage.Topics.All(p=>p.Title!="失败批次的局部修改"),
+                        "A repaired batch never applies pages from the rejected version.");
+                } else Expect<InvalidOperationException>(()=>pending.GetAwaiter().GetResult());
+                Check(accepted.Wait(3000) && serializer.Serialize(owner.Continuity)==original,"One correction request maximum, with unchanged input snapshot.");
+            }
         }
     }
 
@@ -1219,6 +1319,7 @@ internal static class ServiceTests
         string dir = Path.Combine(Path.GetTempPath(), "ZhihuDeskPet-service-tests-" + Guid.NewGuid().ToString("N"));
         try { Run(dir); StorageRecovery(dir); TransientStorageLock(dir); LongTermMemory(Path.Combine(dir, "durable")); ModelLearning(Path.Combine(dir, "learner")); Experiences(Path.Combine(dir, "experiences")); ImmediateFeeling(Path.Combine(dir,"immediate")); EverydayFeelingAfterReading(Path.Combine(dir,"everyday")); EverydayFeelingWithRecall(Path.Combine(dir,"recalled-mood")); ForwardedQuoteDoesNotBelongToUser(Path.Combine(dir,"forwarded-quote")); ImageChat(Path.Combine(dir, "visual")); ReplyParts(Path.Combine(dir,"reply-parts")); ForegroundTime(Path.Combine(dir,"foreground-time"));
             RollingConversation(Path.Combine(dir,"rolling-conversation"));
+            IncrementalTopics(Path.Combine(dir,"incremental-topics"));
             Console.WriteLine("ServiceTests passed (storage recovery, profiles, DPAPI, loopback, durable memory, rolling conversation, recall, decay, binding and persona isolation)."); }
         catch (Exception ex)
         {

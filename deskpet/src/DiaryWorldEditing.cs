@@ -75,6 +75,10 @@ namespace ZhihuPet
                         !exists && (batch.Review || owner.Diary!=null && owner.Diary.Pages.Any(p=>p.Id==draft.Id)))
                         return batch.Decline("要修订的页号不在这次实际读到的日记中。",true);
                     var references=new HashSet<string>(draft.EvidenceIds,StringComparer.Ordinal);
+                    if (draft.Agreement!=null) {
+                        string error=CheckAgreement(draft.Agreement,old,references,archive);
+                        if (error!=null) return batch.Decline(error,true);
+                    }
                     bool newClue=references.Any(id=>fresh.Contains(id) && (old==null || !old.EvidenceIds.Contains(id)) &&
                         IndependentDiaryClue(archive.Evidence[id],old));
                     if (!newClue && !exists) return batch.Decline("新页须引用本批新原话；如果只是翻到旧材料，可以不写。",true);
@@ -87,6 +91,7 @@ namespace ZhihuPet
                     }
                     if (old!=null) references.UnionWith(old.EvidenceIds);
                     var next=new DiaryPage {Id=exists ? old.Id : NewDiaryId("d"),Title=draft.Title.Trim(),Text=draft.Text.Trim(),
+                        Agreement=draft.Agreement ?? (exists ? old.Agreement : null),
                         Kind=draft.Kind,State=draft.State,Reason=draft.Reason.Trim(),Strength=draft.Strength,UpdatedAtUtc=now,
                         Aliases=(draft.Aliases ?? new List<string>()).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                         EvidenceIds=references.OrderBy(id=>archive.Evidence[id].Order).ToList(),
@@ -145,7 +150,7 @@ namespace ZhihuPet
             return row.Entry.DiaryPageIds==null || (prior!=null && !row.Entry.DiaryPageIds.Contains(prior.Id));
         }
         private static DiaryRevision PreviousVersion(DiaryPage page)
-        { return new DiaryRevision { Text=page.Text,AtUtc=page.UpdatedAtUtc,Reason=page.Reason,Strength=page.Strength,State=page.State }; }
+        { return new DiaryRevision { Text=page.Text,AtUtc=page.UpdatedAtUtc,Reason=page.Reason,Strength=page.Strength,State=page.State,Agreement=page.Agreement }; }
         private static void RecordVisit(StoredDiary world,string id,string kind,string now)
         {
             world.Visits.Add(new DiaryVisit {PageId=id,Kind=kind,AtUtc=now});
@@ -223,6 +228,7 @@ namespace ZhihuPet
                     if (page.Revisions==null) page.Revisions=new List<DiaryRevision>();
                     page.Revisions.Add(PreviousVersion(page));
                     page.Title=title; page.Text=text; page.UserEdited=true;
+                    page.Agreement=null;
                     page.CorrectionId=NewDiaryId("c"); page.CorrectionAccess=correctedAccess;
                     // The old source is deliberately superseded below this page. Its permissions
                     // live on in CorrectionAccess. Unrelated restricted inputs still gate the page.
@@ -232,7 +238,7 @@ namespace ZhihuPet
                     page.Reason="主人在日记页更正了这段记载。"; page.State="已更正";
                     page.Aliases=new List<string>(); page.UpdatedAtUtc=DiaryTime(DateTime.UtcNow);
                 }
-                owner.Continuity=null;
+                RetireInvalidTopics(owner);
                 owner.Diary.Revision++;
                 s.ConversationRevision++;
                 return true;

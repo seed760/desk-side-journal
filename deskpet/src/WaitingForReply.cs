@@ -92,6 +92,7 @@ namespace ZhihuPet
         internal readonly string Id=Guid.NewGuid().ToString("N");
         internal string SourceId,PreviousId,PreviousReviewId,Binding,Context,Text,Choice,Response,Reason;
         internal QuietLetterSeed QuietSeed;
+        internal AgreementSelection Agreements;
         internal string LatestLetterId,LatestChatId;
         internal bool? Unread;
         internal bool Keep,BondEnabled,AlreadyChecked;
@@ -249,10 +250,12 @@ namespace ZhihuPet
                     if (shown!=null && r.DiaryMessageId!=null) a.Evidence.Add(r.DiaryMessageId);
                 }
                 turns.Reverse();
-                var memories=BringCloseDiaryPages(p).Where(page=>{
+                a.Agreements=LetterAgreements(p,(words??"")+" "+String.Join(" ",a.Speakers.Take(2).Select(q=>Clip(q.Content,120))),now,true);
+                a.Evidence.UnionWith(a.Agreements.Pages.Select(page=>page.Id));
+                var memories=BringCloseDiaryPages(p,a.Agreements).Where(page=>{
                     var receipt=MakeDiaryReceipt(p,diary.Value,new[]{page.Id});
                     return !receipt.ExcludeFromContext && receipt.ReadingScope==null && receipt.ProfilePermissions==null;
-                }).Select(page=>{a.Evidence.Add(page.NotebookSource==null ? page.Id : page.NotebookSource.Id);return new {title=page.Title,thought=Clip(page.Text,110)};}).ToList();
+                }).Select(page=>{a.Evidence.Add(page.NotebookSource==null ? page.Id : page.NotebookSource.Id);return CloseDiaryThought(page);}).ToList();
                 var weather=DesktopOccasion.FromDesk(this,now).FirstOrDefault(o=>o.Kind=="weather");
                 long? minutes=anchor==null ? (long?)null : Math.Max(0,(online-anchor.OnlineStart)/TimeSpan.TicksPerMinute);
                 if (anchor!=null && minutes>0 && later==0 && !anchor.UnansweredBondRecorded) a.UnansweredMinutes=minutes;
@@ -264,7 +267,7 @@ namespace ZhihuPet
                     messages_since=anchor==null ? (int?)null : later,conversation=turns,previous_feeling=anchor==null ? null : anchor.InitialFeeling,
                     last_review=last!=null && last.SourceId==a.SourceId ? new {last.Feeling,last.Reason,last.Response,last.Action,
                         time=BeijingTime.FromUtc(last.AtUtc).ToString("yyyy-MM-dd HH:mm")} : null,
-                    situation=DescribeLetterSituation(p,now),diary=memories,
+                    situation=DescribeLetterSituation(p,now,a.Agreements),diary=memories,
                     agenda=AllowsOccasion("agenda") ? AgendaChat.Read(DataDirectory) : null,weather=weather==null ? null : weather.Fact
                 });
                 return a;
@@ -276,6 +279,7 @@ namespace ZhihuPet
             if (!CurrentModel(s,a.Model) || !SameReadingPersona(s,a.Persona) || sendGate.CurrentCount==0 ||
                 s.ConversationRevision!=a.Revision || Zhihu.Revision!=a.AccountRevision) return false;
             var p=s.Character(s.PersonaId);
+            if (!CurrentAgreements(p,a.Agreements,DateTime.UtcNow)) return false;
             if (p.PauseEmotionalContinuity || a.LatestLetterId!=(p.Waiting==null ? null : p.Waiting.SourceId) ||
                 a.LatestChatId!=(p.ChatWait==null ? null : p.ChatWait.SourceId) || a.PreviousReviewId!=(p.LastWaitReview==null ? null : p.LastWaitReview.Id) ||
                 a.QuietSeed!=null && !CurrentSeed(s,a.QuietSeed)) return false;

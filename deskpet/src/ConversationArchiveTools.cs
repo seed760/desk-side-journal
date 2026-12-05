@@ -22,6 +22,8 @@ namespace ZhihuPet
         private bool CanReplayOriginalEntry(StoredPersona owner,ChatEntry entry,string scope)
         {
             if (entry.ExcludeFromContext || !CanUseProfileEntry(entry,scope)) return false;
+            if (entry.ConversationSourceIds!=null && entry.ConversationSourceIds.Count>0 &&
+                !entry.ConversationSourceIds.All(PortableSources(owner).Contains)) return false;
             if (entry.MemoryIds==null || entry.MemoryIds.Count==0) return true;
             foreach (var note in NotebookNotes(owner).Where(n => entry.MemoryIds.Contains(n.Id))) {
                 if (note.DiarySuperseded || note.Binding!=null && note.Binding!=scope || !ReadingAccess.Allowed(note.ReadAccess,Zhihu,
@@ -55,6 +57,8 @@ namespace ZhihuPet
                 internal bool Quoted, HasPicture;
                 internal ChatEntry Question, Answer;
                 internal ChatLetter Letter;
+                internal string SourceId { get { return Letter!=null ? Letter.DiaryMessageId :
+                    Role=="user" ? Question.DiaryMessageId : Answer.DiaryMessageId; } }
             }
 
             private static object[] ArchiveToolDefinitions()
@@ -78,6 +82,9 @@ namespace ZhihuPet
             }
 
             private List<ArchiveLine> VisibleArchive(CancellationToken token)
+            { return BuildVisibleArchive(service,owner,previousVisibleLengths,token); }
+
+            private static List<ArchiveLine> BuildVisibleArchive(CompanionService service,StoredPersona owner,int[] previousVisibleLengths,CancellationToken token)
             {
                 var lines = new List<ArchiveLine>();
                 string scope = service.Zhihu.ReadingScope;
@@ -100,7 +107,7 @@ namespace ZhihuPet
                     var q=owner.Turns[i];
                     var a=owner.Turns[i+1];
                     bool pair=service.CanReplayArchiveEntry(owner,q,scope) && service.CanReplayArchiveEntry(owner,a,scope);
-                    if ((!pair && !service.IndependentDiaryQuestion(owner,q,a,scope)) || ZhihuChatRequest.IsUnverifiedProfileAnswer(q,a)) continue;
+                    if ((!pair && !service.IndependentTopicQuestion(owner,q,a,scope)) || ZhihuChatRequest.IsUnverifiedProfileAnswer(q,a)) continue;
                     // Letters delivered while a reply was in flight share this question's round.
                     int at=lines.Count;
                     while (at>0 && lines[at-1].Role=="letter" && lines[at-1].Utc>q.SentAtUtc) at--;
@@ -175,6 +182,8 @@ namespace ZhihuPet
                 var permissions=new HashSet<string>(receipt.ProfilePermissions ?? new string[0],StringComparer.Ordinal);
                 if (line.Answer!=null) {
                     var a=line.Answer;
+                    var topics=(a.ConversationSourceIds ?? new List<string>()).Concat(line.Question.ConversationSourceIds ?? new List<string>());
+                    if (topics.Any()) receipt.ConversationSourceIds=(receipt.ConversationSourceIds ?? new List<string>()).Concat(topics).Distinct().ToList();
                     var diary=(a.DiaryPageIds ?? new List<string>()).Concat(line.Question.DiaryPageIds ?? new List<string>());
                     receipt.DiaryPageIds=(receipt.DiaryPageIds ?? new List<string>()).Concat(diary).Distinct().ToList();
                     if (a.DiaryPageIds!=null || line.Question.DiaryPageIds!=null) {

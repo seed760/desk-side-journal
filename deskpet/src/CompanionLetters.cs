@@ -33,6 +33,7 @@ namespace ZhihuPet
         internal string NodeId, Text, InteractionPreference, TopicId, Feeling, WitnessId, Evidence, VoiceTexture, RecentNotes;
         internal bool OwnThought;
         internal WaitingAssessment WaitingDecision;
+        internal AgreementSelection Agreements;
         internal long ConversationRevision, AttemptUtcTicks;
 
         internal string Receipt
@@ -311,7 +312,7 @@ namespace ZhihuPet
         {
             if (seed!=null && seed.WaitingDecision!=null) return WaitingCurrent(s,seed.WaitingDecision);
             return seed != null && (seed.OwnThought || seed.Recent != null || seed.Occasion != null || seed.TopicId != null || seed.NodeId != null || seed.WitnessId != null) &&
-                SameReadingPersona(s, seed.Persona) && CurrentModel(s, seed.Model) &&
+                SameReadingPersona(s, seed.Persona) && CurrentModel(s, seed.Model) && CurrentAgreements(s.Character(s.PersonaId),seed.Agreements,DateTime.UtcNow) &&
                 (seed.Recent == null ? s.QuietLetterAttemptUtcTicks == seed.AttemptUtcTicks :
                     (s.Character(s.PersonaId).OccasionAttempts ?? new List<OccasionAttempt>())
                     .Any(a=>a.Key==seed.Receipt && a.AtUtc.Ticks==seed.AttemptUtcTicks)) && s.ConversationRevision == seed.ConversationRevision &&
@@ -342,6 +343,10 @@ namespace ZhihuPet
                 if (seed!=null && seed.WaitingDecision!=null) {
                     binding=seed.WaitingDecision.Binding; access=seed.WaitingDecision.Access;
                 }
+                var origins=new HashSet<string>();
+                if (seed!=null && seed.WaitingDecision!=null) origins.UnionWith(seed.WaitingDecision.Evidence);
+                CarryLetterAgreements(seed==null ? null : seed.Agreements,origins,ref binding,ref access);
+                CarryLetterAgreements(selectionStamp==null ? null : selectionStamp.Agreements,origins,ref binding,ref access);
                 if (!SameReadingPersona(s, snapshot) || !ReadingAccess.Allowed(access,Zhihu) ||
                     selectionStamp!=null && !CurrentSeed(s,selectionStamp) || (seed != null ? !CurrentSeed(s, seed) : Zhihu.ReadingScope != binding))
                     return LetterDelivery.Unavailable;
@@ -376,7 +381,7 @@ namespace ZhihuPet
                 s.LastLetterUtcTicks = now.ToUniversalTime().Ticks;
                 if (seed!=null && seed.WaitingDecision!=null) ApplyWaiting(owner,seed.WaitingDecision,now);
                 var deliveredLetter=new ChatLetter { DiaryMessageId=NewDiaryId("l"), Binding = binding, ReadAccess = access, Receipt = deliveryId, Title = post == null ? null : post.Title,
-                    WaitEvidenceIds=seed!=null && seed.WaitingDecision!=null ? seed.WaitingDecision.Evidence.ToArray() : null,
+                    WaitEvidenceIds=origins.Count==0 ? null : origins.ToArray(),
                     Body = text.Trim(), Unread = true, HasSegments = text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
                     AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) };
                 owner.Letters.Add(deliveredLetter);

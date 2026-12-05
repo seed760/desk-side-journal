@@ -38,7 +38,8 @@ namespace ZhihuPet
         internal static string BeforeNextInput(List<ChatEntry> turns, int questionIndex, int[] currentView = null)
         {
             int next = questionIndex + 2;
-            return Visible(turns[questionIndex + 1], next < turns.Count ? turns[next].PreviousVisibleLengths : currentView);
+            var reply=turns[questionIndex+1];
+            return Visible(reply,(next<turns.Count ? turns[next].PreviousVisibleLengths : currentView)??reply.DiaryShown);
         }
 
         private static readonly Regex ShortAck = new Regex(@"^(?:嗯{1,3}|好(?:的|吧|哒)?|噢|哦|收到)[。！!~～\s]*$");

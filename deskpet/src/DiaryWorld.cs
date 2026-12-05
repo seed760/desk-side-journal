@@ -7,6 +7,7 @@ namespace ZhihuPet
 {
     internal sealed class DiaryRevision
     {
+        public LivingAgreement Agreement { get; set; }
         public string Text { get; set; }
         public string Reason { get; set; }
         public string AtUtc { get; set; }
@@ -16,6 +17,7 @@ namespace ZhihuPet
 
     internal sealed class DiaryPage
     {
+        public LivingAgreement Agreement { get; set; }
         // Only the window's read projection carries a notebook record.
         internal MemoryNode NotebookSource;
         public string Id { get; set; }
@@ -275,7 +277,10 @@ namespace ZhihuPet
                 batch.Previous=archive.Ordered.Where(e=>nearby.Contains(e.Order) && !freshIds.Contains(e.Id)).Take(16).ToList();
                 var targets=new HashSet<string>(fresh.Where(e=>e.Entry!=null).SelectMany(e=>new[]{e.Entry.DiaryReviewTarget,e.Partner.DiaryReviewTarget}).Where(id=>id!=null));
                 var pairedIds=new HashSet<string>(fresh.Where(e=>e.Partner!=null).Select(e=>e.Partner.DiaryMessageId));
+                var related=fresh.Count==0 || !archive.World.Pages.Any(p=>p.Agreement!=null) ? new List<DiaryPage>() :
+                    RankDiaryPages(archive.World,String.Join(" ",fresh.Select(e=>Clip(e.Text,180))),6).Where(p=>p.Agreement!=null).ToList();
                 batch.Pages=archive.World.Pages.Where(p=>targets.Contains(p.Id)).Concat(archive.World.Pages.Where(p=>p.EvidenceIds.Any(pairedIds.Contains)))
+                    .Concat(related)
                     .Concat(archive.World.Pages.Where(p=>p.Strength>70).OrderByDescending(p=>p.Strength)).Distinct().Take(14).ToList();
                 var ids=new HashSet<string>(batch.Pages.Select(p=>p.Id));
                 batch.Links=archive.World.Links.Where(l=>ids.Contains(l.FromId) && ids.Contains(l.ToId)).ToList();
@@ -296,13 +301,42 @@ namespace ZhihuPet
                 var pages=archive.World.Pages.OrderBy(p=>p.Id,StringComparer.Ordinal).ToList();
                 if (pages.Count==0) return batch;
                 int start=owner.Diary.ReviewOffset%pages.Count;
-                for (int i=0;i<Math.Min(pages.Count,Math.Min(3,Math.Max(limit,1)));i++) batch.Pages.Add(pages[(start+i)%pages.Count]);
-                batch.NextReviewOffset=(start+batch.Pages.Count)%pages.Count;
-                batch.Previous=batch.Pages.SelectMany(p=>p.EvidenceIds).Distinct().Select(id=>archive.Evidence[id]).OrderBy(e=>e.Order).ToList();
+                int count=Math.Min(pages.Count,Math.Min(3,Math.Max(limit,1)));
+                var clues=AgreementReviewClues(archive);
+                // Reserve at most one slot for later clues. The ordinary sweep always advances.
+                if (count>1 && clues.Count>0) batch.Pages.Add(clues[0].Item1);
+                int scanned=0;
+                while (batch.Pages.Count<count) {
+                    var page=pages[(start+scanned++)%pages.Count];
+                    if (!batch.Pages.Contains(page)) batch.Pages.Add(page);
+                }
+                batch.NextReviewOffset=(start+scanned)%pages.Count;
+                var newClues=clues.Where(pair=>batch.Pages.Contains(pair.Item1)).Select(pair=>pair.Item2).Distinct().Take(4);
+                var oldEvidence=batch.Pages.SelectMany(p=>p.EvidenceIds).Distinct().Select(id=>archive.Evidence[id]);
+                var actualQuotes=batch.Pages.Where(p=>p.Agreement!=null && p.Agreement.Quotes!=null)
+                    .SelectMany(p=>p.Agreement.Quotes).Select(q=>archive.Evidence[q.Id]);
+                batch.Previous=newClues.Concat(actualQuotes).Concat(oldEvidence.Reverse()).Distinct().Take(12).OrderBy(e=>e.Order).ToList();
                 var ids=new HashSet<string>(batch.Pages.Select(p=>p.Id));
                 batch.Links=archive.World.Links.Where(l=>ids.Contains(l.FromId) && ids.Contains(l.ToId)).ToList();
                 return batch;
             });
+        }
+
+        private static List<Tuple<DiaryPage,DiaryEvidence>> AgreementReviewClues(DiaryArchive archive)
+        {
+            var result=new List<Tuple<DiaryPage,DiaryEvidence>>();
+            var relevant=archive.World.Pages.Where(p=>p.Agreement!=null || p.Kind=="promise" || p.Kind=="preference").ToList();
+            if (relevant.Count==0) return result;
+            var index=new DiaryWorldSnapshot { Pages=relevant };
+            var visits=archive.World.Visits.Where(v=>v.Kind=="复核").ToLookup(v=>v.PageId);
+            foreach (var row in archive.Ordered.AsEnumerable().Reverse().Where(e=>e.Role=="user" && !e.Forwarded && e.AtUtc!=null).Take(16)) {
+                foreach (var page in RankDiaryPages(index,Clip(row.Text,220),2)) {
+                    if (page.EvidenceIds.Contains(row.Id) || page.EvidenceIds.All(id=>archive.Evidence[id].Order>=row.Order) ||
+                        visits[page.Id].Any(v=>String.CompareOrdinal(v.AtUtc,row.AtUtc)>=0)) continue;
+                    result.Add(Tuple.Create(page,row));
+                }
+            }
+            return result;
         }
     }
 }

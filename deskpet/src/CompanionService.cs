@@ -44,6 +44,8 @@ namespace ZhihuPet
     {
         public string DiaryMessageId { get; set; }
         public List<string> DiaryPageIds { get; set; }
+        public List<string> AgreementPageIds { get; set; }
+        public List<string> ConversationSourceIds { get; set; }
         public bool DiaryConsidered { get; set; }
         public bool DiarySuperseded { get; set; }
         public int[] DiaryShown { get; set; }
@@ -76,6 +78,7 @@ namespace ZhihuPet
         public bool DiaryMarked { get; set; }
         public string DiaryReviewTarget { get; set; }
         public bool ForwardedQuote { get; set; }
+        public bool StandaloneInput { get; set; }
         public bool Silent { get; set; }
         public int[] PreviousVisibleLengths { get; set; }
         public ChatContextReceipt ContextReceipt { get; set; }
@@ -101,9 +104,13 @@ namespace ZhihuPet
 
     internal sealed class StoredPersona : PersonaProfile
     {
+        public Dictionary<string,string> LastAgreementChoices { get; set; }
+        public int LastAgreementEstimatedTokens { get; set; }
         internal MoodClock EmotionalClock;
         internal HashSet<string> VisibleDiaryIds;
         internal int DiaryPermissionRevision;
+        internal HashSet<string> PortableSourceIds;
+        internal int PortablePermissionRevision;
         public CharacterFeeling Feeling { get; set; }
         public List<AffectEvent> AffectEvents { get; set; }
         public DateTime? AffectTrimmedThroughUtc { get; set; }
@@ -416,6 +423,7 @@ namespace ZhihuPet
                 if (exposure != null) question.PreviousVisibleLengths = exposure.For(persona, scope);
                 bool forwarded = image == null && discussion == null && FollowsQuoteAnnouncement(persona,userText,scope);
                 question.ForwardedQuote = forwarded;
+                question.StandaloneInput = !forwarded && discussion==null && image==null;
                 var usage=DesktopPreferences.Load(DataDirectory);
                 bool canUseTools=api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl));
                 bool modelImages=usage.ImageGrade==UsageGrade.Autonomous;
@@ -503,6 +511,7 @@ namespace ZhihuPet
                 FeelingReceipt moodReceipt = null;
                 BondChange bondReceipt = null;
                 int joyAtSend = 0;
+                AgreementSelection agreements=null;
                 Func<bool> requestedTool = () => pageRequest || imageRequest || ParseWebRequest(userText,persona,scope)!=null ||
                     ParseSearchConversation(userText,persona,scope)!=null ||
                     ZhihuChatRequest.Parse(userText,persona.Turns,Zhihu.IsConnected,scope,Zhihu.ProfileWebOwner)!=null;
@@ -554,14 +563,14 @@ namespace ZhihuPet
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, new List<MemoryNode>(), out usesScopedHistory,
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
                         moment => relationshipSource=moment, timeline, question.SentAtUtc.Value, historyLines);
-                    var closePages=BringCloseDiaryPages(persona);
+                    agreements=AgreementsFor(persona,AgreementScene(userText,discussion==null ? "" : discussion.Title,historyLines),question.SentAtUtc.Value);
+                    var closePages=BringCloseDiaryPages(persona,agreements);
                     var diaryIds=new HashSet<string>(closePages.Select(p=>p.Id),StringComparer.Ordinal);
-                    foreach (var line in historyLines.Where(l=>l.EndIndex>=2 && l.EndIndex<=persona.Turns.Count)) {
-                        var turn=persona.Turns[line.EndIndex-1];
-                        if (turn.DiaryPageIds!=null) diaryIds.UnionWith(turn.DiaryPageIds);
-                    }
+                    diaryIds.UnionWith(agreements.Pages.Select(p=>p.Id));
+                    foreach (var line in historyLines.Where(l=>l.Entry!=null && l.Entry.DiaryPageIds!=null))
+                        diaryIds.UnionWith(line.Entry.DiaryPageIds);
                     var diarySource=diaryIds.Count==0 ? null : DiaryReceipt(persona,diaryIds);
-                    context[0]["content"]+=CloseDiaryContext(closePages);
+                    context[0]["content"]+=CloseDiaryContext(closePages)+agreements.Text;
                     if (diarySource!=null) {
                         usesScopedHistory|=diarySource.ReadingScope!=null;
                         if (diarySource.ProfilePermissions!=null) requestedProfilePermissions.UnionWith(diarySource.ProfilePermissions);
@@ -604,13 +613,17 @@ namespace ZhihuPet
                     if (offerFeeling || offerBond) question.LearningId = Guid.NewGuid().ToString("N");
                     string key = UnprotectKey(api.ProtectedKey);
                     string reply;
-                    int reserved = (tools == null ? 0 : ToolAllowance(usage)) +
+                    int reserved = (tools == null ? 0 : ToolAllowance(usage,persona)) +
                         (image == null ? 0 : ContextWindowBudget.ImageAllowance) +
                         (inChat ? ContextWindowBudget.Estimate(ReactionInstructions(true,offerFeeling,offerBond) +
                             (offerBond ? PriorBondContext(persona,true) : "")) : 0);
                     checkpoint = await PrepareContinuityAsync(persona, api, context, historyLines, reserved,
-                        (batch,token) => RequestReply(endpoint,api.Model,key,batch,token,maxTokens:SummaryTokenLimit(api),thinkingMode:"off"),
+                        (batch,token) => RequestReply(endpoint,api.Model,key,batch,token,maxTokens:SummaryTokenLimit(api),jsonReply:true,thinkingMode:"off"),
                         cancellation).ConfigureAwait(false);
+                    var topicSources=new HashSet<string>(historyLines.SummarySources);
+                    var keptMessages=new HashSet<Dictionary<string,string>>(context);
+                    foreach (var line in historyLines.Where(l=>l.Entry!=null && l.Entry.ConversationSourceIds!=null && keptMessages.Contains(l.Message)))
+                        topicSources.UnionWith(line.Entry.ConversationSourceIds);
                     string conversationSystem = context[0]["content"];
                     if (personalChat && !inChat && !persona.PauseEmotionalContinuity)
                         context[0]["content"]+=OwnSpeechFeeling.TagGuide;
@@ -660,6 +673,10 @@ namespace ZhihuPet
                         ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
                         MemoryIds = letter==null || letter.MemoryId==null ? null : new List<string>{letter.MemoryId} };
                     MergeDiaryReceipt(answer,diarySource);
+                    if (topicSources.Count>0) answer.ConversationSourceIds=topicSources.ToList();
+                    if (agreements.Decisions.Count>0) {
+                        answer.AgreementPageIds=agreements.Pages.Select(p=>p.Id).ToList();
+                    }
                     if (casualExpression)
                     {
                         var expression = ReplyExpression.Extract(ref reply);
@@ -699,7 +716,18 @@ namespace ZhihuPet
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
-                    if (checkpoint != null) owner.Continuity = checkpoint;
+                    if (agreements!=null && !agreements.Current(owner,DateTime.UtcNow))
+                        throw new OperationCanceledException("刚才参考的相处约定发生了变化，请再说一次。");
+                    if (agreements!=null) {
+                        owner.LastAgreementChoices=agreements.Decisions.Count==0 ? null : agreements.Decisions;
+                        owner.LastAgreementEstimatedTokens=agreements.Cost;
+                    }
+                    if (answer.ConversationSourceIds!=null && !answer.ConversationSourceIds.All(PortableSources(owner).Contains))
+                        throw new OperationCanceledException("这条回复使用的聊天原话已更改，请重新发送。");
+                    if (checkpoint!=null) {
+                        CheckZhihuAccount(accountRevision,cancellation);
+                        owner.Continuity=checkpoint;
+                    }
                     RelationshipPages(owner);
                     bool ordinary = plainChat && search==null && lookup == null && web == null && mediaReply == null && (tools==null || !tools.Used || tools.OnlyUsedDiary);
                     if (mediaReply != null && mediaReply.ExcludeFromContext) question.ExcludeFromContext=true;
@@ -801,13 +829,23 @@ namespace ZhihuPet
             var pairs = new Dictionary<int,KeyValuePair<string,string>>();
             var recentVisible = new List<string>(3);
             var inputTerms = Terms(input);
+            if (historyLines!=null) historyLines.Query=input;
             bool forwarded = forwardedQuote ?? (!sharedPost && !imageAttached && FollowsQuoteAnnouncement(persona,input,scope));
             int start = ContinuityStart(persona);
             bool lastReplyWasQuestion = false;
             string lastOwnMessage = null;
             for (int i = history.Count - 2; i >= start; i -= 2)
             {
-                if (!CanReplayArchiveEntry(persona,history[i],scope) || !CanReplayArchiveEntry(persona,history[i+1],scope)) continue;
+                if (!CanReplayArchiveEntry(persona,history[i],scope)) continue;
+                if (!CanReplayArchiveEntry(persona,history[i+1],scope)) {
+                    if (IndependentTopicQuestion(persona,history[i],history[i+1],scope) &&
+                        !ZhihuChatRequest.IsUnverifiedProfileAnswer(history[i],history[i+1])) {
+                        var words=history[i].Content;
+                        if (history[i].ForwardedQuote) words="【用户转述的原话】\n"+words;
+                        pairs.Add(i,new KeyValuePair<string,string>(timeline==null ? words : timeline.Label("用户发送",history[i].SentAtUtc,words),""));
+                    }
+                    continue;
+                }
                 // Earlier versions let the model guess at account access. Keep the journal as
                 // written, but do not use an unverified access answer as evidence in later chat.
                 if (ZhihuChatRequest.IsUnverifiedProfileAnswer(history[i], history[i+1])) continue;
@@ -878,10 +916,9 @@ namespace ZhihuPet
                     sentAtUtc ?? DateTime.UtcNow, recentVisible, out relationshipSource);
                 messages[0]["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost, lastOwnMessage);
             }
-            if (start > 0 && persona.Continuity.Text.Length > 0) {
-                var oldSummary = SummaryMessage(persona.Continuity.Text);
-                messages.Add(oldSummary);
-                if (historyLines != null) historyLines.PreviousSummary = oldSummary;
+            if (start > 0) {
+                var summary = ContinuityMessage(persona,persona.Continuity,input,historyLines);
+                if (summary!=null) messages.Add(summary);
             }
             AddSessionHistory(persona,start,pairs,messages,historyLines,timeline,scope);
             if (timeline != null) input = timeline.Current(input);
@@ -940,7 +977,7 @@ namespace ZhihuPet
 
         private static async Task<string> RequestReply(Uri endpoint, string model, string key,
             List<Dictionary<string,string>> messages, CancellationToken cancellation, int? maxTokens = null, ChatImageAttachment image = null,
-            bool jsonReply = false, string thinkingMode="off", Action<int> onPromptTokens=null)
+            bool jsonReply = false, string thinkingMode="off", Action<int> onPromptTokens=null, Action<int,int,bool> onCompletionUsage=null)
         {
             if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
             {
@@ -965,7 +1002,22 @@ namespace ZhihuPet
             DeepSeekThinking.Apply(payload,endpoint,model,thinkingMode,maxTokens);
             string response=await SendCompletionAsync(endpoint,model,key,payload,image!=null,cancellation).ConfigureAwait(false);
             ReportPromptTokens(response,onPromptTokens);
-            return ReadAnswer(response,jsonReply);
+            if (onCompletionUsage==null) return ReadAnswer(response,jsonReply);
+            string answer=null;
+            try {
+                answer=ReadAnswer(response,jsonReply);
+                return answer;
+            } finally {
+                // A successful HTTP request can be billed even when it has no usable completion.
+                TokenEnvelope envelope=null;
+                try { envelope=Serializer().Deserialize<TokenEnvelope>(response); }
+                catch (ArgumentException) {} catch (InvalidOperationException) {}
+                var counts=envelope==null ? null : envelope.usage;
+                bool hasInput=counts!=null && counts.prompt_tokens>0;
+                bool hasOutput=counts!=null && counts.completion_tokens>=0;
+                onCompletionUsage(hasInput ? counts.prompt_tokens : ContextWindowBudget.MeasureMessages(messages),
+                    hasOutput ? counts.completion_tokens.Value : ContextWindowBudget.Estimate(answer),!hasInput || !hasOutput);
+            }
         }
 
         private static async Task<string> SendCompletionAsync(Uri endpoint,string model,string key,Dictionary<string,object> payload,
@@ -1172,12 +1224,14 @@ namespace ZhihuPet
                     bool upgraded = !state.DeepSeekDefaultsApplied;
                     if (upgraded) UpgradeProviderDefaults(state);
                     bool releasedPins = ReleaseNotebookPins(state);
+                    bool migratedAddresses = false;
+                    foreach (var owner in state.Characters) migratedAddresses |= EnsureDiaryAddresses(owner);
                     ChatDataDirectory = Path.GetDirectoryName(statePath);
                     var clock = emotionalClock;
                     if (clock == null && File.Exists(MoodClockPath)) clock = ReadMoodClock(false);
                     foreach (var owner in state.Characters) owner.EmotionalClock = clock;
                     T result = action(state);
-                    if (!exists || upgraded || releasedPins || (persist && (persistIf == null || persistIf(result))))
+                    if (!exists || upgraded || releasedPins || migratedAddresses || (persist && (persistIf == null || persistIf(result))))
                     {
                         // Only the user turn returned by this locked transaction can acquire media.
                         var pictureTurn = result as ChatEntry;

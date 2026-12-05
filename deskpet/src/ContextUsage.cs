@@ -34,9 +34,9 @@ namespace ZhihuPet
         }
         private MeterBase meterBase;
 
-        private int ToolAllowance(DesktopPreferences usage)
+        private int ToolAllowance(DesktopPreferences usage,StoredPersona owner)
         {
-            var definitions=ChatToolConversation.DefinitionsFor(usage,Zhihu.WebsiteBrowsingEnabled,HasReadingArchive);
+            var definitions=ChatToolConversation.DefinitionsFor(usage,Zhihu.WebsiteBrowsingEnabled,HasReadingArchive,HasConversationTopics(owner),HasAgreements(owner));
             return ContextWindowBudget.Estimate(Serializer().Serialize(definitions));
         }
 
@@ -96,7 +96,8 @@ namespace ZhihuPet
                 bool scoped;
                 var timeline=new ChatTemporalContext(DateTime.UtcNow);
                 var context=Context(owner,"",Zhihu.IsConnected,Zhihu.ReadingScope,new List<MemoryNode>(),out scoped,timeline:timeline);
-                context[0]["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner));
+                var agreements=AgreementsFor(owner,"",DateTime.UtcNow);
+                context[0]["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner,agreements))+agreements.Text;
                 context[0]["content"] += BeijingTime.ForConversation(DateTime.UtcNow);
                 AddLiveAgenda(context);
                 var prefs=DesktopPreferences.Load(DataDirectory);
@@ -107,7 +108,7 @@ namespace ZhihuPet
                     CoveredRounds=ContinuityStart(owner)/2,
                     CompatibilityWindow=api.ContextWindowTokens==0 && !ContextWindowBudget.OfficialWindow(api),
                     Preview=ContextWindowBudget.MeasureMessages(context),
-                    Tools=api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl)) ? ToolAllowance(prefs) : 0,
+                    Tools=api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl)) ? ToolAllowance(prefs,owner) : 0,
                     Reported=receipt!=null && receipt.Revision==state.ConversationRevision && receipt.ProfileKey==key ? receipt.Tokens : 0 };
                 lock(usageLock) meterBase=basis;
             }
@@ -127,7 +128,7 @@ namespace ZhihuPet
         }
 
         private sealed class TokenEnvelope { public TokenCounts usage { get; set; } }
-        private sealed class TokenCounts { public int prompt_tokens { get; set; } }
+        private sealed class TokenCounts { public int prompt_tokens { get; set; } public int? completion_tokens { get; set; } }
 
         internal static void ReportPromptTokens(string json,Action<int> report)
         {

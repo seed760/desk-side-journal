@@ -272,7 +272,7 @@ namespace ZhihuPet
                 Paper.Button("取消", delegate { if (sending != null) sending.Cancel(); });
             button.MinWidth = 61; button.MinHeight = 27; button.Padding = new Thickness(9, 3, 9, 3);
             DockPanel.SetDock(button,Dock.Right); toolbar.Children.Add(button);
-            DockPanel.SetDock(contextRing, Dock.Right); toolbar.Children.Add(contextRing);
+            DockPanel.SetDock(contextButton, Dock.Right); toolbar.Children.Add(contextButton);
             foot.Children.Add(Paper.Card(entry, new Thickness(8, 6, 8, 6), Paper.White, Paper.ColorOf("#BACEDA"), 10)); Paper.Put(grid, foot, 2);
             FillConversation();
             return grid;

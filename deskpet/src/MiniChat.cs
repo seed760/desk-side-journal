@@ -211,7 +211,7 @@ namespace ZhihuPet
             tools.Children.Add(ChatTools.Button(ChatTools.Tuck, ChatTools.Honey, "收起（Esc）", delegate { miniWindow.Hide(); }));
             foreach (Button tool in tools.Children) tool.Margin = new Thickness(0, 0, 1, 0);
             Paper.Put(rail, tools);
-            Paper.Put(rail, contextRing, 0, 1);
+            Paper.Put(rail, contextButton, 0, 1);
             var send = ChatTools.Button(sending == null ? ChatTools.Send : ChatTools.StopSend, Paper.Blue,
                 sending == null ? "发送" : "取消发送", delegate {
                 if (sending == null) SendMessage(); else sending.Cancel();

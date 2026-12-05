@@ -262,11 +262,8 @@ namespace ZhihuPet
         }
 
         // The transcript is still available to its owner. Stop replaying turns that captured or used a superseded fact.
-        private static void RetireFromContext(StoredPersona owner, MemoryNode node)
+        private void RetireFromContext(StoredPersona owner, MemoryNode node)
         {
-            // A model may have paraphrased the retired fact. Rebuild from the remaining
-            // permitted turns on the next long chat instead of trying a literal substitution.
-            owner.Continuity = null;
             // A personal letter inspired by this star got a separate memory when delivered.
             // Retire that wording and its dependants too, while keeping the user's transcript intact.
             if (owner.Letters != null) {
@@ -295,6 +292,7 @@ namespace ZhihuPet
                     (node.Evidence != null && node.Evidence.Any(q => q != null && q.Contains(c.Quote))));
             }
             RetireWaitingEvidence(owner,node.Id);
+            RetireInvalidTopics(owner);
         }
 
         private static MemoryNode SaveUserNote(StoredPersona owner, MemoryKind kind, string text, bool explicitlySaved)

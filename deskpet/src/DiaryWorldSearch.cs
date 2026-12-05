@@ -29,24 +29,27 @@ namespace ZhihuPet
             return RankDiaryPages(GetDiaryLibrary(personaId),query,limit);
         }
 
-        internal static List<DiaryPage> RankDiaryPages(DiaryWorldSnapshot world,string query,int? limit=null)
+        internal static List<DiaryPage> RankDiaryPages(DiaryWorldSnapshot world,string query,int? limit=null,bool sceneOnly=false)
         {
             if (String.IsNullOrWhiteSpace(query)) return new List<DiaryPage>();
             query=query.Trim();
             var terms=Terms(query);
             foreach (Match token in Regex.Matches(query,@"[\u3400-\u9fff]+|[A-Za-z0-9]+"))
                 if (token.Length<=100) terms.Add(token.Value);
+            if (sceneOnly) terms.ExceptWith(MemoryConnectives);
             if (terms.Count==0) return new List<DiaryPage>();
             var clues=terms.OrderByDescending(t=>t.Length).Take(50).ToArray();
             var hits=new List<Tuple<DiaryPage,int[]>>();
             var frequency=new int[clues.Length];
             foreach (var p in world.Pages) {
                 string head=p.Title+" "+p.Kind+" "+p.State+" "+String.Join(" ",p.Aliases ?? new List<string>());
+                if (p.Agreement!=null) head+=" 相处约定 "+p.Agreement.Scene+" "+p.Agreement.Line;
+                if (sceneOnly) head=p.Title+" "+String.Join(" ",p.Aliases??new List<string>())+" "+(p.Agreement==null ? "" : p.Agreement.Scene);
                 int[] row=null;
                 for (int i=0;i<clues.Length;i++) {
                     string clue=clues[i];
                     int weight=head.IndexOf(clue,StringComparison.OrdinalIgnoreCase)>=0 ? 4 :
-                        (p.Text ?? "").IndexOf(clue,StringComparison.OrdinalIgnoreCase)>=0 ? 1 : 0;
+                        !sceneOnly && (p.Text ?? "").IndexOf(clue,StringComparison.OrdinalIgnoreCase)>=0 ? 1 : 0;
                     if (weight==0) continue;
                     if (row==null) row=new int[clues.Length];
                     row[i]=weight; frequency[i]++;

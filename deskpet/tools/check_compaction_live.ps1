@@ -1,0 +1,202 @@
+﻿# Optional paid comparison. Run once normally and once with -Legacy in separate PowerShell processes.
+param([switch]$Legacy,[switch]$TopicsOnly)
+$ErrorActionPreference = 'Stop'
+$project = Split-Path $PSScriptRoot -Parent
+$version = [regex]::Match([IO.File]::ReadAllText((Join-Path $project 'src/ReleaseInfo.cs')), 'Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+if ($Legacy) { $version = '0.33.1' }
+$binary = Join-Path $project ("dist/v" + $version + "/ZhihuDeskPet.exe")
+if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing comparison binary for v$version." }
+$assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($binary))
+$serviceType = $assembly.GetType('ZhihuPet.CompanionService', $true)
+$flags = [Reflection.BindingFlags]'Instance, NonPublic, Public'
+$ct = [Threading.CancellationToken]::None
+Add-Type -ReferencedAssemblies System.Net.Http,System.Web.Extensions -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+public sealed class CompactionLiveMeter : HttpClientHandler {
+    public long Input, Output, Cached;
+    public int Calls;
+    public List<string> Systems = new List<string>();
+    public string LastContent;
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+        if (request.RequestUri.Scheme!="https" || request.RequestUri.Host!="api.deepseek.com" ||
+            !request.RequestUri.IsDefaultPort || request.RequestUri.AbsolutePath.TrimEnd('/')!="/chat/completions")
+            throw new InvalidOperationException("Unexpected test destination.");
+        string key=Environment.GetEnvironmentVariable("deepseek-key",EnvironmentVariableTarget.User);
+        if (String.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("Missing deepseek-key.");
+        request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
+        var serializer=new JavaScriptSerializer();
+        var data=(Dictionary<string,object>)serializer.DeserializeObject(await request.Content.ReadAsStringAsync().ConfigureAwait(false));
+        var messages=(object[])data["messages"];
+        Systems.Add(Convert.ToString(((Dictionary<string,object>)messages[0])["content"]));
+        var response=await base.SendAsync(request,token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Official endpoint returned HTTP "+(int)response.StatusCode);
+        var result=(Dictionary<string,object>)serializer.DeserializeObject(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+        var choice=(Dictionary<string,object>)((object[])result["choices"])[0];
+        var answer=(Dictionary<string,object>)choice["message"];
+        LastContent=Convert.ToString(answer["content"]);
+        var usage=(Dictionary<string,object>)result["usage"];
+        Input+=Convert.ToInt64(usage["prompt_tokens"]); Output+=Convert.ToInt64(usage["completion_tokens"]); Calls++;
+        if (usage.ContainsKey("prompt_cache_hit_tokens")) Cached+=Convert.ToInt64(usage["prompt_cache_hit_tokens"]);
+        return response;
+    }
+    public static string Roll(Type service,string prior,string[] bodies,int firstRow) {
+        var flags=BindingFlags.NonPublic|BindingFlags.Static;
+        var send=service.GetMethod("RequestReply",flags);
+        var batch=new List<Dictionary<string,string>>();
+        for(int i=0;i<bodies.Length;i++) {
+            var assistant=i%2==1;
+            var time=new DateTime(2025,11,21,16,0,0).AddMinutes(firstRow+i);
+            batch.Add(new Dictionary<string,string>{{"role",assistant?"assistant":"user"},
+                {"content","【手记·"+(assistant?"知乎娘回复":"用户发送")+"｜北京时间 "+time.ToString("yyyy-MM-dd HH:mm")+"】\n"+bodies[i]}});
+        }
+        Func<List<Dictionary<string,string>>,CancellationToken,Task<string>> write=(messages,ct)=>(Task<string>)send.Invoke(null,new object[]{
+            new Uri("https://api.deepseek.com/chat/completions"),"deepseek-flash","synthetic-placeholder",messages,ct,1800,null,false,"off",null});
+        var method=service.GetMethod("SummarizeBatch",flags);
+        return ((Task<string>)method.Invoke(null,new object[]{prior,batch,1800,write,CancellationToken.None})).GetAwaiter().GetResult();
+    }
+}
+'@
+$meter = New-Object CompactionLiveMeter
+$meter.AllowAutoRedirect = $false
+$meter.UseCookies = $false
+$client = New-Object System.Net.Http.HttpClient -ArgumentList $meter
+$client.Timeout = [TimeSpan]::FromSeconds(90)
+$serviceType.GetField('Client',[Reflection.BindingFlags]'Static,NonPublic').SetValue($null,$client)
+$root = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$path = Join-Path $root ('Pet-compaction-live-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($path)
+$json = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$json.MaxJsonLength = [int]::MaxValue
+$card = '你叫小岚，是一起读书的同桌，说话坦率。'
+$lines = @(
+    '我没看过雪。明年准备去日本留学，行李还在列单子，这次翻出了一条蓝围巾。', '等你第一次亲眼看见雪，再讲给我听，好不好？没去过的地方我也不敢替你想象。',
+    '好，等我在日本第一次看到下雪，我会讲给你听。还没说要拍照呢，我想把当时是什么感觉告诉你。','我等你讲。有没有照片都行，那是你自己看到的第一场雪。',
+    '还有个很小的事。有时短短的回复末尾只落一个句号，我会觉得有点疏远。手写信就不会，是聊天的时候偶尔有这种感觉。','我知道了。短消息的句号有时候会让你读着有距离感，我写信和聊天的时候可以慢慢找到各自的节奏。',
+    '我还想再说说昨天那个句号。','嗯，你接着讲，我在听。',
+    '补充一下，句号你按自己的节奏来就好。上次我是在说自己的感觉，完全没打算规定你该怎么写，也不用特意把以前写过的都改一遍。','好。你说了你的感觉，也留给我自己决定的余地。以后要是哪一次读着特别生分，你可以就说那一次。',
+    '比如有时我想把你写的一句完整的话抄进本子，那时就希望标点也照原样。平常聊天你像你自己就行。','那抄原话的时候，我们就一起尊重当时的文字，一个标点也有它在那一刻的位置。',
+    '我订的那包做书签用的蓝纸一直在路上，快递还在中转。', '你订的是做书签的纸。我还记得你说担心折角，等拆开再看包得好不好。',
+    '终于到了！我在楼下拆开了。纸的四角都很平整，蓝的那层包在最里面。留学还要再准备一阵，这两件事可差得远。','原来是那包书签纸到了，路上没压出折痕。你去日本的行程还有一阵子。',
+    '后来我真的到日本了，刚放好行李，这边还没见到雪。书签我也带来了，就夹在那本笔记里。','那现在知道的是你已经到了。雪还没看见，什么时候有想说的再告诉我。',
+    '给我留个位子，我倒杯水回来。','给你留着。'
+)
+function New-FixtureService([string]$dir,[switch]$Writing) {
+    $ctor = $serviceType.GetConstructor([type[]]@([string],[string]))
+    $service = $ctor.Invoke(@($card,$dir))
+    if ($service.ActivePersona.Prompt -cne $card) { throw 'Fixture isolation check failed.' }
+    if (!$Writing) { $null = $serviceType.GetMethod('StopMemoryLearning',$flags).Invoke($service,@()) }
+    return $service
+}
+function Field($item,[string]$name) { $item.GetType().GetField($name,$flags).GetValue($item) }
+function Usage([string]$label,$before) {
+    Write-Output ('{0}: {1} requests, input {2}, output {3}, cache hits {4} tokens' -f $label,($meter.Calls-$before[0]),($meter.Input-$before[1]),($meter.Output-$before[2]),($meter.Cached-$before[3]))
+}
+try {
+    $prefs = '{"DiaryReviewFrequency":"manual","ModelBond":false,"ModelProfile":false,"DisablePublicSearch":true,"DisableExternalImages":true,"AllowPublicBrowsing":false,"MuteLetters":true}'
+    [IO.File]::WriteAllText((Join-Path $path 'desktop.json'),$prefs)
+    $service = New-FixtureService $path
+    if ($service.History.Count) { throw 'Expected an empty synthetic history.' }
+    $null = $service.SaveProfile($service.ActiveProfile.Id,'Synthetic','https://api.deepseek.com','deepseek-flash','synthetic-placeholder',$true)
+    $store = Join-Path $path 'companion.json'
+    $prior = ''
+    $start = 0
+    $stage = 0
+    foreach ($end in @(6,12,18)) {
+        $stage++
+        $state = $json.DeserializeObject([IO.File]::ReadAllText($store))
+        $persona = $state['Characters'][0]
+        $rows = @()
+        for ($i=0; $i -lt $end+2; $i++) {
+            $assistant = ($i % 2 -eq 1)
+            $row = @{Role=@('user','assistant')[[int]$assistant];Content=$lines[$i];DiaryMessageId=('source{0:d2}' -f $i);
+                SentAtUtc=[datetime]::new(2025,11,21,8,0,0,[DateTimeKind]::Utc).AddMinutes($i)}
+            if ($assistant) { $row['DiaryShown']=@(-1) }
+            $rows += $row
+        }
+        $persona['Turns'] = $rows
+        $persona['CompletedRounds'] = $rows.Count/2
+        [IO.File]::WriteAllText($store,$json.Serialize($state))
+        $before = @($meter.Calls,$meter.Input,$meter.Output,$meter.Cached)
+        $service = New-FixtureService $path
+        if ($Legacy) {
+            $prior = [CompactionLiveMeter]::Roll($serviceType,$prior,[string[]]$lines[$start..($end-1)],$start)
+            $persona['Continuity'] = @{CoveredTurns=$end;Text=$prior}
+            [IO.File]::WriteAllText($store,$json.Serialize($state))
+            Write-Output $prior
+        } else {
+            $preview = $serviceType.GetMethod('PreviewCompaction',$flags).Invoke($service,@([int]1))
+            if (!(Field $preview 'CanCompact')) { throw (Field $preview 'Reason') }
+            $result = $serviceType.GetMethod('CompactConversationAsync',$flags).Invoke($service,@($preview,$ct)).GetAwaiter().GetResult()
+            if (!(Field $result 'Success')) {
+                Write-Output ('Synthetic model output: '+$meter.LastContent)
+                throw (Field $result 'Message')
+            }
+            $state = $json.DeserializeObject([IO.File]::ReadAllText($store))
+            $checkpoint = $state['Characters'][0]['Continuity']
+            if ($checkpoint['CoveredTurns'] -ne $end) { throw 'Unexpected checkpoint.' }
+            foreach ($page in $checkpoint['Topics']) {
+                Write-Output ('[{0}] {1} ({2})' -f $page['Title'],$page['Text'],($page['EvidenceIds'] -join ','))
+            }
+            $snow = @($checkpoint['Topics'] | Where-Object { $_['EvidenceIds'] -contains 'source02' })
+            if ($stage -eq 1) { $firstSnow = @($snow | ForEach-Object { $json.Serialize($_) }) }
+            if ($stage -eq 2) { Write-Output ('Unrelated snow page preserved exactly: '+(@($snow | Where-Object {$firstSnow -ccontains $json.Serialize($_)}).Count -gt 0)) }
+        }
+        Usage "v$version / pass $stage / compaction" $before
+        # A throwaway copy makes the next chat a real request without changing the shared comparison transcript.
+        $copy = Join-Path $path "followup-$stage"
+        [void][IO.Directory]::CreateDirectory($copy)
+        foreach ($file in @('companion.json','desktop.json')) { Copy-Item -LiteralPath (Join-Path $path $file) -Destination $copy }
+        $next = New-FixtureService $copy
+        $before = @($meter.Calls,$meter.Input,$meter.Output,$meter.Cached)
+        $reply = $next.SendAsync('接着刚才那句，简单应我一句就好。',$ct).GetAwaiter().GetResult()
+        Usage "v$version / pass $stage / next chat" $before
+        Write-Output $reply
+        $start=$end
+    }
+    if (!$Legacy -and !$TopicsOnly) {
+        $service=New-FixtureService $path -Writing
+        $owner=$service.ActivePersona.Id
+        $before=@($meter.Calls,$meter.Input,$meter.Output,$meter.Cached)
+        for ($i=0;$i -lt 4;$i++) {
+            $work=$serviceType.GetMethod('GetDiaryWork',$flags).Invoke($service,@($owner,[int]12,$false))
+            if ((Field $work 'Sources').Count -eq 0) { break }
+            $changed=$serviceType.GetMethod('ReviewDiaryAsync',$flags).Invoke($service,@($ct)).GetAwaiter().GetResult()
+            if ($changed -lt 0) { throw $serviceType.GetProperty('MemoryLearningStatus',$flags).GetValue($service,$null) }
+        }
+        Usage 'diary and review' $before
+        $state=$json.DeserializeObject([IO.File]::ReadAllText($store))
+        $agreements=@($state['Characters'][0]['Diary']['Pages'] | ForEach-Object { if ($_['Agreement']) { $_['Agreement'] } })
+        foreach ($agreement in $agreements) { Write-Output ('Agreement {0}/{1}: {2}' -f $agreement['Scope'],$agreement['Status'],$agreement['Line']) }
+        $daily=@($agreements | Where-Object { $_['Status'] -eq 'active' -and $_['Scope'] -eq 'daily' })
+        $service=New-FixtureService $path
+        $count=$meter.Systems.Count
+        $before=@($meter.Calls,$meter.Input,$meter.Output,$meter.Cached)
+        $reply=$service.SendAsync('晚安',$ct).GetAwaiter().GetResult()
+        Usage 'goodnight after restart' $before
+        $actual=@($meter.Systems | Select-Object -Skip $count)
+        $inPrompt=@($daily | Where-Object {
+            $line=$_['Line']
+            @($actual | Where-Object {
+                $block=(@($_ -split "\n" | Where-Object { $_ -like '平日 · *' -and $_.Contains($line) }) -join ' ')
+                $block.Contains($line) -and $block -match '句号|标点' -and $block -match '疏远|距离|生分|冷淡|冷冰冰' -and $block -match '节奏|自在|自由|自己|自然'
+            }).Count -gt 0
+        })
+        Write-Output ('Actual goodnight agreement carries both the feeling and the permission: '+($inPrompt.Count -gt 0))
+        Write-Output $reply
+        if ($inPrompt.Count -eq 0) { throw 'The live diary did not bring an active punctuation agreement into the goodnight request.' }
+        if (@($daily | Where-Object { $_['Line'] -match '座位|位子|留座|倒水' }).Count) { throw 'A one-off favor was promoted to a daily agreement.' }
+    }
+} finally {
+    $client.Dispose()
+    if ((Split-Path ([IO.Path]::GetFullPath($path)) -Parent) -ceq $root -and (Split-Path $path -Leaf) -match '^Pet-compaction-live-[a-f0-9]{32}$') {
+        Remove-Item -LiteralPath $path -Recurse -Force
+    }
+}

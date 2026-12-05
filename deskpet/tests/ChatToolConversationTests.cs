@@ -604,6 +604,52 @@ internal static class ChatToolConversationTests
         await restart.SendTurnAsync("还能翻到以前的原话吗？",None,DateTime.UtcNow,null);
     }
 
+    private static async Task ReadCompactedTopic(string dir,ChatApi api)
+    {
+        var pet=new CompanionService("同桌",dir);
+        var profile=pet.ActiveProfile;
+        pet.SaveProfile(profile.Id,profile.Name,profile.BaseUrl,profile.Model,"TOPIC-FIXTURE",true);
+        var path=Path.Combine(dir,"companion.json");
+        var state=CompanionService.ReadState(path);
+        var owner=state.Character(pet.ActivePersona.Id);
+        const string question="提议是你先说的。我答应第一次看到雪时讲给你听。";
+        const string answer="那我等你亲口讲。";
+        owner.Turns.Add(new ChatEntry {Role="user",Content=question,DiaryMessageId="q-snow"});
+        owner.Turns.Add(new ChatEntry {Role="assistant",Content=answer,DiaryMessageId="a-snow",DiaryShown=new[]{-1}});
+        owner.CompletedRounds=1;
+        owner.Continuity=new ConversationContinuity {CoveredTurns=2,Topics=new List<ConversationTopic>{
+            new ConversationTopic {Id="old-snow",Title="留学的约定",Text="他答应讲第一次见雪时的感受。",
+                State="open",UpdatedThrough=2,EvidenceIds=new List<string>{"q-snow","a-snow"}},
+            new ConversationTopic {Id="withdrawn",Title="已失来源的文字",Text="不在目录中",State="closed",
+                UpdatedThrough=2,EvidenceIds=new List<string>{"missing-source"}}}};
+        File.WriteAllText(path,Json.Serialize(state));
+        var service=new CompanionService("同桌",dir);
+        service.StopMemoryLearning();
+        api.Expected.Enqueue(p=>{
+            Check(Json.Serialize(p["tools"]).Contains("read_conversation_topics"),"A journal with topic pages offers the model a local directory");
+            return Calls(Call("catalogue","read_conversation_topics",new{}));
+        });
+        api.Expected.Enqueue(p=>{
+            string found=(string)Messages(p).Last()["content"];
+            Check(found.Contains("old-snow") && !found.Contains("withdrawn"),"Directory can find a dormant page without a keyword, excluding missing sources");
+            return Calls(Call("open","read_conversation_topics",new{id="old-snow"}));
+        });
+        api.Expected.Enqueue(p=>{
+            var receipt=(Dictionary<string,object>)Json.DeserializeObject((string)Messages(p).Last()["content"]);
+            var page=(Dictionary<string,object>)receipt["page"];
+            var lines=((object[])page["originals"]).Cast<Dictionary<string,object>>().ToArray();
+            Check(lines.Length==2 && Equals(lines[0]["role"],"user") && Equals(lines[0]["text"],question) &&
+                Equals(lines[1]["role"],"assistant") && Equals(lines[1]["text"],answer),"Both original speakers are addressable from their topic");
+            return Calls(Call("neighbors","read_chat_context",new{id=lines[0]["id"]}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(ArchiveMessages(p).Any(row=>Equals(row["text"],question)),"A topic's source opens in the ordinary chat archive");
+            return Speech("你当时答应把第一次见雪讲给我听。");
+        });
+        var reply=await service.SendTurnAsync("之前没聊完的是什么？",None,DateTime.UtcNow,null);
+        Check(reply.ConversationSourceIds!=null && reply.ConversationSourceIds.Contains("q-snow"),"Looked-up topics leave withdrawable source dependencies");
+    }
+
     private static async Task ReadOldPost(string dir,ChatApi api)
     {
         var account=new ZhihuAccountService(dir,new ZhihuOfficialClient((u,k,t)=>Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
@@ -887,6 +933,7 @@ internal static class ChatToolConversationTests
             field.SetValue(null,http); Run(dir,api,index,web).GetAwaiter().GetResult();
             Browse(Path.Combine(dir,"public-browser"),api).GetAwaiter().GetResult();
             SearchOriginals(Path.Combine(dir,"originals"),api).GetAwaiter().GetResult();
+            ReadCompactedTopic(Path.Combine(dir,"topic-originals"),api).GetAwaiter().GetResult();
             ReadOldPost(Path.Combine(dir,"read-archive"),api).GetAwaiter().GetResult();
             FitToolResults(Path.Combine(dir,"tool-window"),api).GetAwaiter().GetResult();
             DiaryFromChat(Path.Combine(dir,"diary"),api).GetAwaiter().GetResult();

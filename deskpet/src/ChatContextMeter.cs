@@ -50,7 +50,7 @@ namespace ZhihuPet
             if (usage.IsEstimated && usage.LastReplyTokens>0)
                 hint+=String.Format(CultureInfo.InvariantCulture,"\n上次聊天最后一次接口实测 {0:N0} token。",usage.LastReplyTokens);
             hint+="\n"+(usage.CoveredRounds==0 ? "当前会话没有压缩摘要。" : "当前摘要已覆盖前 "+usage.CoveredRounds+" 轮聊天。")+
-                "预计输入超过窗口的 85% 时才整理旧对话。";
+                "预计输入超过窗口的 85% 时会自动整理。点击圆环可预览手动压缩。";
             ToolTip=hint;
             AutomationProperties.SetHelpText(this, (string)ToolTip);
             InvalidateVisual();
@@ -143,6 +143,8 @@ namespace ZhihuPet
     public partial class DeskPanel
     {
         private ContextInkRing contextRing;
+        private Button contextButton;
+        private ContextCompactionWindow compactionWindow;
         private ContextQuill contextQuill;
         private DispatcherTimer contextTimer;
         private int contextRevision;
@@ -151,6 +153,14 @@ namespace ZhihuPet
         private UIElement AddContextQuill(Grid writing, bool compact)
         {
             contextRing = new ContextInkRing(compact);
+            contextButton = Paper.Button("", OpenContextCompaction);
+            contextButton.Content = contextRing;
+            contextButton.Template = Paper.ButtonSkin(16);
+            contextButton.Background = Brushes.Transparent;
+            contextButton.BorderThickness = contextButton.Padding = new Thickness(0);
+            contextButton.MinHeight = 0;
+            AutomationProperties.SetName(contextButton, "预览上下文压缩");
+            contextButton.SetBinding(ToolTipProperty, new System.Windows.Data.Binding("ToolTip") { Source = contextRing });
             contextQuill = new ContextQuill(compact);
             var line = new Grid();
             line.ColumnDefinitions.Add(Paper.Col(true)); line.ColumnDefinitions.Add(Paper.Col());
@@ -160,11 +170,22 @@ namespace ZhihuPet
             return line;
         }
 
+        private void OpenContextCompaction()
+        {
+            if (compactionWindow != null) { compactionWindow.Activate(); return; }
+            var owner = Window.GetWindow(contextButton);
+            var window = new ContextCompactionWindow(service, composer.Tag as string) { Owner = owner };
+            compactionWindow = window;
+            window.Closed += delegate { compactionWindow = null; };
+            window.Show();
+        }
+
         private void ResetContextMeter()
         {
             ++contextRevision;
             if (contextTimer != null) contextTimer.Stop();
-            contextRing = null; contextQuill = null;
+            if (compactionWindow != null) compactionWindow.Close();
+            contextRing = null; contextButton = null; contextQuill = null;
         }
 
         private void OnContextUsageChanged()

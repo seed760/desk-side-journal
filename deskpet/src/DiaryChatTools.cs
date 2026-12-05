@@ -22,12 +22,13 @@ namespace ZhihuPet
             target.ProfileWebOwner=source.ProfileWebOwner??target.ProfileWebOwner;
         }
 
-        internal List<DiaryPage> BringCloseDiaryPages(StoredPersona persona)
+        internal List<DiaryPage> BringCloseDiaryPages(StoredPersona persona,AgreementSelection alreadyIncluded=null)
         {
             var scope=Zhihu.ReadingScope;
             var notebook=NotebookNotes(persona).Where(n=>n.NotebookScore>70 && NotebookAccessAllowed(n,scope,Zhihu))
                 .Select(NotebookPage);
-            var close=BuildDiaryWorld(persona).Pages.Where(p=>p.Strength>70).Concat(notebook)
+            var used=new HashSet<string>(alreadyIncluded==null ? Enumerable.Empty<string>() : alreadyIncluded.Pages.Select(p=>p.Id));
+            var close=BuildDiaryWorld(persona).Pages.Where(p=>p.Strength>70 && !used.Contains(p.Id)).Concat(notebook)
                 .OrderByDescending(p=>p.Strength).ThenBy(p=>p.Id,StringComparer.Ordinal).ToList();
             // Keep one strong anchor and rotate the other short cues across turns.
             if (close.Count<=4) return close;
@@ -39,7 +40,14 @@ namespace ZhihuPet
         {
             if (pages.Count==0) return "";
             return "\n【我平时容易想起的几页日记】这些是过去的体会。这次自然用得上才提，眼前的话和新进展优先。\n"+
-                Serializer().Serialize(pages.Select(p=>new {title=p.Title,source=p.NotebookSource==null ? "我的日记" : p.State,thought=Clip(p.Text,110)}));
+                Serializer().Serialize(pages.Select(CloseDiaryThought));
+        }
+
+        private static object CloseDiaryThought(DiaryPage p)
+        {
+            string past=p.Agreement==null ? null : p.Agreement.InForce(DateTime.UtcNow) ?
+                "这是当时的经历。采用相处约定前以本轮所处场合和本轮约定为准。" : "这是旧经历，当时的约定已经结束。";
+            return new {title=p.Title,source=p.NotebookSource==null ? "我的日记" : p.State,thought=Clip(p.Text,110),historical_context=past};
         }
 
         private sealed partial class ChatToolConversation
@@ -97,6 +105,12 @@ namespace ZhihuPet
                 return speech;
             }
 
+            private static object AgreementDirectoryTool()
+            {
+                return new {type="function",function=new {name="list_agreements",description="按页翻目前有效的相处约定与适用范围。用 open_diary 核对来历。",parameters=new {
+                    type="object",properties=new {page=new {type="integer",minimum=1}},additionalProperties=false}}};
+            }
+
             private static object[] DiaryToolDefinitions()
             {
                 return new object[]{
@@ -116,6 +130,19 @@ namespace ZhihuPet
                 string id=args.TryGetValue("id",out raw) ? raw as string : null;
                 var receipt=new ChatEntry();
                 diaryReceipts.Add(receipt);
+                if (name=="list_agreements") {
+                    int number=1;
+                    if (args.TryGetValue("page",out raw) && (!(raw is int) || (number=(int)raw)<1)) { receipt.Content="页码从 1 开始。"; return receipt; }
+                    var visible=service.GetDiaryWorld(owner.Id).Pages.Where(p=>p.Agreement!=null && p.Agreement.InForce(DateTime.UtcNow))
+                        .OrderBy(p=>p.Id,StringComparer.Ordinal).ToList();
+                    var rows=visible.Skip((int)Math.Min(Int32.MaxValue,((long)number-1)*6)).Take(6).ToList();
+                    foreach (var p in rows) diaryHits.Add(p.Id);
+                    MergeDiaryReceipt(receipt,service.DiaryReceipt(owner.Id,rows.Select(p=>p.Id)));
+                    publicObservations[receipt]=new {page=number,pages=(visible.Count+5)/6,items=rows.Select(p=>new {id=p.Id,title=p.Title,scope=p.Agreement.Scope,line=p.Agreement.Cue()})};
+                    if (rows.Count>0) localEvidence.Add(receipt);
+                    receipt.Content="这是本页当前有效的约定。可以接着翻页或打开日记查原话。";
+                    return receipt;
+                }
                 if (name=="mark_diary") {
                     if (id!=null && !diaryHits.Contains(id)) { receipt.Content="请先找到这张日记页。"; return receipt; }
                     diaryMark=true; diaryTarget=id!=null && id.StartsWith("note:",StringComparison.Ordinal) ? null : id;
