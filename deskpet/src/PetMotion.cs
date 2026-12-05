@@ -25,6 +25,7 @@ namespace ZhihuPet
         private int displayedFrame = -1;
         private bool sceneRunning, leavingState, secondBodyPress;
         private PetAction? lastAmbient;
+        private MenuItem playfulPreviewGroup;
         private PetAction currentAction = PetAction.Idle2;
         private PetAction? destination;
         private PetAction lastStationary;
@@ -42,6 +43,8 @@ namespace ZhihuPet
         }
         // Zero-based indices from the matching source manifests.
         internal const int SleepLoopStart = 151, SleepLoopEnd = 191;
+        // Her hand is at her chin at both ends; this section includes the blink near frame 210.
+        internal const int ThinkLoopStart = 75, ThinkLoopEnd = 220;
         // The second tap settles at 216. Frame 77 matches its grip before either tap.
         private const int PhoneLastTap = 216, PhoneReturn = 77;
         // The hand enters at ~16. Keep six quiet frames on both sides of the gesture.
@@ -74,15 +77,37 @@ namespace ZhihuPet
             panel.ReplyExpressionRequested += PlayReplyExpression;
         }
 
-        private readonly Stopwatch expressionCooldown = new Stopwatch();
+        private PetAction? deferredExpression;
+
+        private bool CanExpress
+        {
+            get { return IsVisible && !cleaned && !exiting && !prefs.MuteChatExpressions && !prefs.Sleeping &&
+                !systemSuspended && !panel.FocusSessionRunning && !panel.WaitingForReply; }
+        }
+        private bool ExpressionMustWait
+        {
+            get { return previewing || pressing || activeReminder!=null || currentAction==PetAction.Pat ||
+                currentAction==PetAction.Hug || currentAction==PetAction.Phone || destination==PetAction.Pat || destination==PetAction.Hug; }
+        }
+
         private void PlayReplyExpression(PetAction action)
         {
-            if (!IsVisible || cleaned || exiting || prefs.MuteChatExpressions || prefs.Sleeping || previewing || pressing || activeReminder != null ||
-                panel.FocusSessionRunning || panel.WaitingForReply || currentAction == PetAction.Pat || currentAction == PetAction.Hug ||
-                currentAction == PetAction.Phone || destination == PetAction.Pat || destination == PetAction.Hug || unavailable.Contains(action) ||
-                (expressionCooldown.IsRunning && expressionCooldown.Elapsed < TimeSpan.FromMinutes(2))) return;
-            if (!ReplyExpression.Supports(action)) return;
-            expressionCooldown.Restart(); RequestAction(action);
+            deferredExpression=null;
+            if (!CanExpress || !ReplyExpression.Supports(action) || unavailable.Contains(action)) return;
+            if (ExpressionMustWait) { deferredExpression=action; return; }
+            // Two separate replies may choose the same clip, including the one already playing.
+            if (currentAction==action && !leavingState) Enter(action);
+            else RequestAction(action);
+        }
+
+        private void TryDeferredExpression()
+        {
+            if (!deferredExpression.HasValue) return;
+            if (!CanExpress) { deferredExpression=null; return; }
+            if (ExpressionMustWait) return;
+            var action=deferredExpression.Value;
+            deferredExpression=null;
+            if (panel.IsPresentedReplyCurrent()) PlayReplyExpression(action);
         }
 
         private void PlayGameReaction(PetAction action)
@@ -93,15 +118,16 @@ namespace ZhihuPet
 
         private PetAction NextAmbient()
         {
+            ambientBag.RemoveAll(unavailable.Contains);
             if (ambientBag.Count == 0) {
-                ambientBag.AddRange(new[] { PetAction.Idle1, PetAction.Cookie, PetAction.Book, PetAction.Spin,
-                    PetAction.Thanks, PetAction.Phone, PetAction.Bubbles, PetAction.Flowers, PetAction.Tease,
-                    PetAction.Magic, PetAction.Wind, PetAction.Dance, PetAction.Pillow, PetAction.Cat,
-                    PetAction.Moon, PetAction.Violin, PetAction.Foxtail, PetAction.Music, PetAction.PlayKanshan,
-                    PetAction.Twig, PetAction.Diary });
-                // Put the previous draw last, then exclude it from this round's first draw.
-                if (lastAmbient.HasValue) {
-                    ambientBag.Remove(lastAmbient.Value); ambientBag.Add(lastAmbient.Value);
+                foreach (PetAction action in Enum.GetValues(typeof(PetAction))) {
+                    // Idle two already plays between draws; the two bridges play on pose changes.
+                    if (action != PetAction.Idle2 && !IsTransition(action) && MotionUnlocked(action) && !unavailable.Contains(action))
+                        ambientBag.Add(action);
+                }
+                if (ambientBag.Count == 0) return PetAction.Idle2;
+                if (ambientBag.Count > 1 && lastAmbient.HasValue && ambientBag.Remove(lastAmbient.Value)) {
+                    ambientBag.Add(lastAmbient.Value);
                     return TakeAmbient(random.Next(ambientBag.Count - 1));
                 }
             }
@@ -133,13 +159,18 @@ namespace ZhihuPet
                 case PetAction.Pat: PlayRange(PatStart, PatEnd, false, 1); break;
                 case PetAction.Phone: PlayRange(0, PhoneLastTap, false, 1); break;
                 case PetAction.Sleep: PlayRange(0, SleepLoopStart - 1, false, 1); break;
+                case PetAction.Think:
+                    if (!previewing && StationaryAction == PetAction.Think)
+                        PlayRange(0, ThinkLoopEnd, false, 1, ThinkLoopStart);
+                    else PlayRange(0, -1, false, 1);
+                    break;
                 default: PlayRange(0, -1, false, 1); break;
             }
         }
-        private void PlayRange(int first, int last, bool backwards, double speed)
+        private void PlayRange(int first, int last, bool backwards, double speed, int repeatFrom = -1)
         {
             StopDecoder();
-            player = new MotionPlayer(currentAction, first, last, backwards, speed);
+            player = new MotionPlayer(currentAction, first, last, backwards, speed, repeatFrom);
             motionClock.Interval = TimeSpan.FromMilliseconds(5);
             if (!(pressing && dragged)) motionClock.Start();
         }
@@ -156,10 +187,12 @@ namespace ZhihuPet
                 SwitchFrom(RestPose(currentAction), destination ?? StationaryAction); return;
             }
             if (currentAction == PetAction.Think && !previewing && StationaryAction == currentAction) {
-                StopDecoder(); return; // Hold the pensive pose until the reply arrives.
+                // A one-shot gesture can already be in progress when a new chat begins.
+                PlayRange(ThinkLoopStart, ThinkLoopEnd, false, 1, ThinkLoopStart);
+                return;
             }
-            if (currentAction == PetAction.Sleep && (previewing || StationaryAction == currentAction)) {
-                if (previewing && displayedFrame == SleepLoopEnd) ReturnToPose();
+            if (currentAction == PetAction.Sleep) {
+                if ((previewing || StationaryAction != PetAction.Sleep) && displayedFrame == SleepLoopEnd) ReturnToPose();
                 else PlayRange(SleepLoopStart, SleepLoopEnd, false, .65);
                 return;
             }
@@ -168,8 +201,7 @@ namespace ZhihuPet
                 leavingState = true; PlayRange(PatStart, PatReturn, true, 1.4);
                 return;
             }
-            if (currentAction == PetAction.Thanks || currentAction == PetAction.Phone ||
-                (previewing && currentAction == PetAction.Think)) {
+            if (currentAction == PetAction.Thanks || currentAction == PetAction.Phone || currentAction == PetAction.Think) {
                 ReturnToPose();
                 return;
             }
@@ -185,6 +217,7 @@ namespace ZhihuPet
 
         private void AdvanceMotion()
         {
+            TryDeferredExpression();
             if (player == null || (pressing && dragged)) return;
             if (playbackTime.Elapsed >= nextFrameTime)
             {
@@ -194,7 +227,10 @@ namespace ZhihuPet
                     displayedFrame = sample.Index; figure.Source = sample.Bitmap;
                     if (!playbackTime.IsRunning) playbackTime.Start();
                     nextFrameTime += sample.Interval;
-                    if (nextFrameTime < playbackTime.Elapsed - sample.Interval) nextFrameTime = playbackTime.Elapsed + sample.Interval;
+                    // A busy chat dispatcher can delay a tick. Give each thinking frame its
+                    // source duration instead of paying back that delay with a burst of frames.
+                    if (currentAction == PetAction.Think || nextFrameTime < playbackTime.Elapsed - sample.Interval)
+                        nextFrameTime = playbackTime.Elapsed + sample.Interval;
                 }
                 else if (player.Finished)
                 {
@@ -214,6 +250,7 @@ namespace ZhihuPet
 
         private void RefreshFigureMotion()
         {
+            if (!CanExpress) deferredExpression=null;
             if (cleaned || !IsVisible)
             {
                 CancelGesture();
@@ -242,12 +279,16 @@ namespace ZhihuPet
         private void ReturnToPose()
         {
             double rate = currentAction == PetAction.Phone ? 2 * .65 :
-                currentAction == PetAction.Thanks ? 1.7 * .65 : 2;
+                currentAction == PetAction.Thanks ? 1.7 * .65 : currentAction == PetAction.Think ? 1 : 2;
             int last = currentAction == PetAction.Phone ? Math.Min(displayedFrame, PhoneReturn) : displayedFrame;
+            // The head sways roughly every 36 frames with her hand raised.
+            // Match that phase in the first sway, then lower her hand at the authored speed.
+            if (currentAction == PetAction.Think && last >= 50) last = 50 + (last - 50) % 36;
             leavingState = true; PlayRange(0, last, true, rate);
         }
         private void RequestAction(PetAction target)
         {
+            if (!MotionUnlocked(target)) return;
             previewing = false;
             // Requests may change while a bridge or a return is playing. Let its
             // footage reach the declared end pose before routing the latest request.
@@ -266,6 +307,22 @@ namespace ZhihuPet
         {
             if (!IsVisible || cleaned || prefs.Sleeping || panel.WaitingForReply) return;
             RequestAction(PhoneActive ? PetAction.Idle2 : PetAction.Phone);
+        }
+
+        private bool MotionUnlocked(PetAction action)
+        {
+            return action != PetAction.Cat || prefs.CatMotionUnlocked;
+        }
+
+        // The eventual easter-egg event calls this on the UI thread.
+        internal void UnlockCatMotion()
+        {
+            if (prefs.CatMotionUnlocked || cleaned || exiting) return;
+            try { prefs.SaveChoice(dataDir, p => p.CatMotionUnlocked = true); }
+            catch (System.IO.IOException) { ReportSaveFailure(); return; }
+            catch (UnauthorizedAccessException) { ReportSaveFailure(); return; }
+            if (ambientBag.Count > 0 && !unavailable.Contains(PetAction.Cat)) ambientBag.Add(PetAction.Cat);
+            if (playfulPreviewGroup != null) AddPreview(playfulPreviewGroup, "变猫猫", PetAction.Cat);
         }
 
         private MenuItem MotionPreviewMenu()
@@ -288,13 +345,14 @@ namespace ZhihuPet
             AddPreview(leisure, "玩树枝", PetAction.Twig);
             AddPreview(leisure, "玩看山", PetAction.PlayKanshan);
             var playful = PreviewGroup(menu, "玩耍");
+            playfulPreviewGroup = playful;
             AddPreview(playful, "吹泡泡", PetAction.Bubbles);
             AddPreview(playful, "戴花花", PetAction.Flowers);
             AddPreview(playful, "转圈圈", PetAction.Spin);
             AddPreview(playful, "跳舞", PetAction.Dance);
             AddPreview(playful, "魔法", PetAction.Magic);
             AddPreview(playful, "起风了", PetAction.Wind);
-            AddPreview(playful, "变猫猫", PetAction.Cat);
+            if (MotionUnlocked(PetAction.Cat)) AddPreview(playful, "变猫猫", PetAction.Cat);
             AddPreview(playful, "开枪", PetAction.Shoot);
             var moods = PreviewGroup(menu, "互动与心情");
             AddPreview(moods, "拥抱看山", PetAction.Hug);
@@ -328,7 +386,7 @@ namespace ZhihuPet
 
         private void PlayOneAction(PetAction action)
         {
-            if (!IsVisible || cleaned || unavailable.Contains(action)) return;
+            if (!IsVisible || cleaned || unavailable.Contains(action) || !MotionUnlocked(action)) return;
             CancelGesture();
             destination = null;
             previewing = true;

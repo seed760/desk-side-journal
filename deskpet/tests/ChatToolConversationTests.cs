@@ -469,15 +469,28 @@ internal static class ChatToolConversationTests
             Check(Json.Serialize(observation).Contains("data:image/png;base64,"),"The model receives actual pixels for the selected image");
             return Calls(Call("show","send_image",new{id="img2"}));
         });
-        api.Next(Speech(""));
+        api.Next(Speech("[[pet:wave]]"));
         var photo=await send("那给我发一张她的图吧。");
-        Check(photo.Content=="给你。" && downloads==1 && File.Exists(pet.ChatPicturePath(photo.PictureId)) && photo.Sources.Single().ImageCredit.Contains("B") &&
+        Check(photo.Expression==PetAction.Wave && photo.Content=="给你。" && downloads==1 && File.Exists(pet.ChatPicturePath(photo.PictureId)) && photo.Sources.Single().ImageCredit.Contains("B") &&
             photo.Sources.Single().Url.EndsWith("/second") && photo.WasImageSearch &&
-            new CompanionService("测试",dir).History.Last().PictureId==photo.PictureId,"An empty caption after send_image retains the selected photo and credit with no internal receipts");
+            new CompanionService("测试",dir).History.Last().PictureId==photo.PictureId,"An action-only caption after send_image retains the gesture, selected photo and credit");
         api.Next(Speech("我记得那张是刚才帮你找的。"));
         int beforeReference=api.Requests;
         await send("刚才你搜来的那张图片发给我");
         Check(api.Requests==beforeReference+1,"Referencing a model-found image does not forward an unrelated personal attachment");
+        api.Next(Calls(Call("artwork","send_image",new{id="portrait"})));
+        api.Expected.Enqueue(p=>{
+            Check(p.ContainsKey("response_format"),"Artwork with a simultaneous feeling goes through a structured final reply");
+            return Speech(Json.Serialize(new {reply="[[pet:thanks]]",feeling=(object)null,rapport=(object)null}));
+        });
+        var artwork=await send("今天的晚霞真好看。");
+        Check(artwork.Artwork=="portrait" && artwork.Expression==PetAction.Thanks && artwork.Content=="给你。",
+            "A structured action-only reply keeps the selected built-in artwork and plays its gesture once");
+        api.Next(Calls(Call("captionless","send_image",new{id="figure"})));
+        api.Next(Speech(""));
+        var captionless=await send("再看看吧。");
+        Check(captionless.Artwork=="figure" && !captionless.Expression.HasValue && captionless.Content=="给你。",
+            "An actual attachment also works without a caption or any gesture");
         api.Next(Calls(Call("browse","search_images",new{query="Orion Nebula",library="openverse"})));
         api.Next(Calls(Call("view","fetch_image",new{id="img2"})));
         api.Next(Speech(""));
@@ -672,10 +685,11 @@ internal static class ChatToolConversationTests
             });
             api.Expected.Enqueue(p=>{
                 Check(Result(p).Contains(entry.Summary) && Result(p).Contains(entry.Reflection),"Actual old excerpt and thought arrived separately");
-                return Speech("我那天记的是纸的横纹像布料的经纬。");
+                return Speech("我那天记的是纸的横纹像布料的经纬。\n[[pet:think]]");
             });
             var reply=await pet.SendTurnAsync("翻翻你以前写下的纸纹感想。",None,DateTime.UtcNow,null);
-            Check(reply.Sources.Any(s=>s.Url==entry.Url) && reply.ProfilePermissions.Contains("favorites"),"Old post links and source permissions are retained on the answer");
+            Check(reply.Sources.Any(s=>s.Url==entry.Url) && reply.ProfilePermissions.Contains("favorites") &&
+                reply.Expression==PetAction.Think && !reply.Content.Contains("[[pet:"),"The final answer keeps its chosen gesture, old post link and source permissions after tools");
             account.SetProfileAccess("favorites",false);
             Check(pet.Transcript.All(t=>t.Content!=reply.Content),"Revocation also hides the archived-source reply");
         }

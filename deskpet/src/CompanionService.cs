@@ -606,9 +606,9 @@ namespace ZhihuPet
                         current["content"] = experience.TrimStart() + "\n【本轮对话】\n" + current["content"];
                     }
                     var letter = forwarded ? null : FollowupLetter(persona, scope);
-                    bool casualExpression = discussion == null && image == null && ReplyExpression.Allowed(userText);
-                    bool allowExpression = casualExpression && !MuteChatExpressions;
-                    if (allowExpression) context[0]["content"] += ReplyExpression.Instruction;
+                    bool allowExpression = !MuteChatExpressions;
+                    string expressionTag = ReplyExpression.TagName(userText);
+                    if (allowExpression) context[0]["content"] += ReplyExpression.Guide(expressionTag);
                     bool accountContext = usesScopedHistory || requestedProfilePermissions.Count != 0;
                     bool reviewChat=personalChat && !persona.PauseEmotionalContinuity && !readingScoped;
                     bool offerFeeling = reviewChat && CanOfferFeeling(userText) && (!accountContext || CanAssessIsolatedFeeling(userText));
@@ -660,7 +660,7 @@ namespace ZhihuPet
                         context[0]["content"]+=OwnSpeechFeeling.TagGuide;
                     Func<bool,Task<string>> write=json=>{
                         weatherAccess.Check();
-                        return tools!=null ? tools.ReplyAsync(endpoint,api,key,context,json,requestedTool,cancellation)
+                        return tools!=null ? tools.ReplyAsync(endpoint,api,key,context,json,requestedTool,cancellation,expressionTag)
                             : RequestReply(endpoint,api.Model,key,context,cancellation,image:image,jsonReply:json,thinkingMode:api.ThinkingMode,onPromptTokens:reportUsage);
                     };
                     if (inChat) {
@@ -719,9 +719,9 @@ namespace ZhihuPet
                     if (agreements.Decisions.Count>0) {
                         answer.AgreementPageIds=agreements.Pages.Select(p=>p.Id).ToList();
                     }
-                    if (casualExpression)
+                    if (tools==null || !tools.UsedFactualFallback)
                     {
-                        var expression = ReplyExpression.Extract(ref reply);
+                        var expression = ReplyExpression.Extract(ref reply,expressionTag);
                         if (allowExpression && !MuteChatExpressions) answer.Expression = expression;
                     }
                     ChatReplyBubbles.Store(answer, ChatReplyBubbles.Parse(reply, userText));

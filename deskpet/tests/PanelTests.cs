@@ -208,7 +208,11 @@ namespace ZhihuPet
                 Check(((Image)stop.Content).Source == ChatTools.StopSend && stop.IsEnabled, "In-flight send becomes stop");
                 Click(mini, "取消发送");
                 var time = System.Diagnostics.Stopwatch.StartNew();
-                while (!Find<TextBox>(mini).Single().IsEnabled && time.ElapsedMilliseconds < 4000) Layout(mini);
+                // The editor stays available for the next draft while cancellation finishes off the UI thread.
+                while (panel.WaitingForReply && time.ElapsedMilliseconds < 4000) {
+                    Layout(mini); System.Threading.Thread.Sleep(5);
+                }
+                Layout(mini);
                 Check(Find<TextBox>(mini).Single().Text == "可取消的消息" && Find<TextBlock>(mini).Any(t => t.Text == picture.FileName) &&
                     Find<Button>(mini).Any(b => AutomationProperties.GetName(b) == "发送" && ((Image)b.Content).Source == ChatTools.Send),
                     "Cancelling restores both the draft and send icon");

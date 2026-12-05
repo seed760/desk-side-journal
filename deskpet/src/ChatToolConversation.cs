@@ -158,7 +158,7 @@ namespace ZhihuPet
             }
 
             internal async Task<string> ReplyAsync(Uri endpoint,StoredApi api,string key,List<Dictionary<string,string>> context,
-                bool json,Func<bool> requestedTool,CancellationToken token)
+                bool json,Func<bool> requestedTool,CancellationToken token,string expressionTag="pet")
             {
                 // A structured speech retry may reuse the receipts, but it must never replay a search.
                 bool finalOnly=Used;
@@ -206,7 +206,18 @@ namespace ZhihuPet
                             if (Used) CheckCurrent(token);
                             if (message!=null && String.IsNullOrWhiteSpace(message.content) && (SentImage!=null || sentArtwork!=null))
                                 return "给你。";
-                            return ReadAnswer(raw,json);
+                            var words=ReadAnswer(raw,json);
+                            if (proactive || SentImage==null && sentArtwork==null) return words;
+                            if (json && words.StartsWith("{",StringComparison.Ordinal)) {
+                                var envelope=OwnSpeechFeeling.Parse(words);
+                                object body;
+                                if (envelope!=null && envelope.TryGetValue("reply",out body) && body is string) {
+                                    string caption=ReplyExpression.WithPictureCaption(((string)body).Trim(),expressionTag);
+                                    if (caption!=(string)body) { envelope["reply"]=caption; return Serializer().Serialize(envelope); }
+                                }
+                                return words;
+                            }
+                            return ReplyExpression.WithPictureCaption(words,expressionTag);
                         }
                     }
                     catch (MisplacedToolMarkupException) {
@@ -359,8 +370,10 @@ namespace ZhihuPet
                 return result;
             }
 
+            internal bool UsedFactualFallback { get; private set; }
             private string FactualFallback()
             {
+                UsedFactualFallback=true;
                 diaryMark=false;
                 diaryTarget=null;
                 string photo=null;

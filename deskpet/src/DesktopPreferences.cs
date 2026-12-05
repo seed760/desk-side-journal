@@ -13,6 +13,7 @@ namespace ZhihuPet
         public double? Top { get; set; }
         public double Size { get; set; }
         public bool Sleeping { get; set; }
+        public bool CatMotionUnlocked { get; set; }
         public bool MuteKnowledge { get; set; }
         public bool MuteLetters { get; set; }
         public bool MuteAgendaLetters { get; set; }

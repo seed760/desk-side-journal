@@ -613,8 +613,10 @@ namespace ZhihuPet
             Exception failure = null;
             try
             {
-                reply = await service.SendTurnAsync(text, cts.Token, sentAtUtc, image, post,
-                    post == null ? (int?)null : draft.AccountRevision, exposure, senderId).ConfigureAwait(false);
+                // Loading the journal and composing the model context can take time before the first network await.
+                // Keep the window's dispatcher available to paint the next animation frame.
+                reply = await Task.Run(() => service.SendTurnAsync(text, cts.Token, sentAtUtc, image, post,
+                    post == null ? (int?)null : draft.AccountRevision, exposure, senderId), cts.Token).ConfigureAwait(false);
             }
             catch (Exception ex) { failure = ex; }
             await Dispatcher.InvokeAsync(delegate {
@@ -628,7 +630,7 @@ namespace ZhihuPet
                     retryDrafts.Remove(draft);
                     if (!quitting && senderId == service.ActivePersona.Id && !reply.Silent) {
                         PresentReply(reply, senderId);
-                        expression = reply.Expression;
+                        if (!cts.IsCancellationRequested) expression = reply.Expression;
                         var cb = ReplyReceived; if (cb != null) cb(reply.Content);
                     }
                 }

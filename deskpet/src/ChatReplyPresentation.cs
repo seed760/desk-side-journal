@@ -65,6 +65,11 @@ namespace ZhihuPet
             RevealNextReply(null, EventArgs.Empty);
         }
 
+        internal bool IsPresentedReplyCurrent()
+        {
+            return replyParts!=null && revealedParts>0 && service.IsLatestReply(replyOwner,replyStamp,replyContent);
+        }
+
         private void RevealNextReply(object sender, EventArgs args)
         {
             if (replyParts == null || revealedParts >= replyParts.Length || quitting || (revealedParts > 0 && !service.IsLatestReply(replyOwner,replyStamp,replyContent)))

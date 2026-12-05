@@ -338,9 +338,13 @@ namespace ZhihuPet
             var comfort = pet.SendTurnAsync("面试的事没成，有点泄气。",none,DateTime.UtcNow,null).GetAwaiter().GetResult();
             Check(model.GetAwaiter().GetResult().Contains("[[pet:comfort]]") && comfort.Expression == PetAction.Comfort &&
                 !comfort.Content.Contains("[[pet:"),"The model can choose a new gesture in ordinary conversation without a praise keyword");
+            model = Answer(server,"我在。\n[[pet:comfort]]");
+            var encouragement=pet.SendTurnAsync("帮我打打气，我怎么老是紧张？",none,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            Check(model.GetAwaiter().GetResult().Contains("[[pet:comfort]]") && encouragement.Expression==PetAction.Comfort &&
+                encouragement.Content=="我在。","A second handshake is accepted when asked for help");
             model = Answer(server,"按下绿色按钮。");
-            pet.SendAsync("帮我写出步骤",none).GetAwaiter().GetResult();
-            Check(!model.GetAwaiter().GetResult().Contains("[[pet:"),"Work tasks carry neither action instructions nor earlier tags");
+            var steps=pet.SendTurnAsync("帮我写出步骤",none,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            Check(model.GetAwaiter().GetResult().Contains("[[pet:") && !steps.Expression.HasValue,"She can also choose speech alone on a work task");
             pet.MuteChatExpressions = true;
             model = Answer(server,"收到了。\n[[pet:thanks]]");
             var muted = pet.SendTurnAsync("谢谢你",none,DateTime.UtcNow,null).GetAwaiter().GetResult();
@@ -413,18 +417,22 @@ namespace ZhihuPet
                 Check(!panel.WaitingForReply && !server.Pending() && pet.History.Count == 0, "An arrow by itself cannot send");
                 const string ownQuestion = "为什么树叶原本就有黄色？";
                 editor().Text = ownQuestion;
-                var model = Answer(server, "原来黄色早就藏在叶子里了。");
+                var actions=new List<PetAction>();
+                panel.ReplyExpressionRequested+=actions.Add;
+                var model = Answer(server, "原来黄色早就藏在叶子里了。\n[[next]]\n难怪。\n[[pet:think]]");
                 send();
                 WaitFor(() => model.IsCompleted && !panel.WaitingForReply && pet.History.Count == 2,"One round after submitting a real question");
                 var source = model.GetAwaiter().GetResult();
-                Check(source.Contains(passage) && !source.Contains("错误邻项") && !source.Contains("utm_source") &&
+                Check(source.Contains(passage) && source.Contains("[[pet:think]]") && actions.SequenceEqual(new[]{PetAction.Think}) &&
+                    !source.Contains("错误邻项") && !source.Contains("utm_source") &&
                     source.Contains(ownQuestion) && !source.Contains("一起聊聊《") && !source.Contains("先留着的草稿"), "The original question and displayed answer are separate model inputs");
-                Check(panel.IsVisible && panel.WindowState == WindowState.Normal &&
-                    editor().Text == "" && !hasButton(panel,arrowName) &&
-                    Buttons(panel).Any(b => AutomationProperties.GetName(b) == "打开知乎原帖：" + title), "Discussion opens the journal with an original link");
+                WaitFor(()=>hasButton(panel,"打开知乎原帖："+title),"The last bubble carries the discussion's original link");
+                Check(actions.Count==1 && panel.IsVisible && panel.WindowState == WindowState.Normal &&
+                    editor().Text == "" && !hasButton(panel,arrowName), "A multi-bubble co-reading answer performs only one chosen gesture");
                 var reopened = new CompanionService("共读伙伴", directory);
                 var note = reopened.GetMemoryNodes(reopened.ActivePersona.Id).Single(n => n.Kind == MemoryKind.Reading);
-                Check(reopened.Transcript.First().Content == ownQuestion && reopened.Transcript.Last().Content.Contains("黄色") &&
+                Check(reopened.Transcript.First().Content == ownQuestion && reopened.Transcript[1].Content.Contains("黄色") &&
+                    reopened.Transcript.Last().Content=="难怪。" &&
                     note.Url == link && note.Text.Contains(title), "Discussion history and its reading star survive restart without an official account");
                 discuss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 WaitFor(() => hasButton(panel,arrowName), "Stage a discussion to exercise retry");
@@ -437,7 +445,7 @@ namespace ZhihuPet
                 WaitFor(() => model.IsCompleted && !panel.WaitingForReply && hasButton(panel,"重试消息：" + retryText),
                     "Failed question keeps its own retry after more typing");
                 model.GetAwaiter().GetResult();
-                Check(editor().Text == newDraft && hasButton(panel,"取消帖子引用：" + anotherPost.Title) && pet.History.Count == 2,
+                Check(actions.Count==1 && editor().Text == newDraft && hasButton(panel,"取消帖子引用：" + anotherPost.Title) && pet.History.Count == 2,
                     "Failure cannot overwrite the newly chosen post and text or add conversation entries");
                 model = Answer(server, "叶脉可以运输养分。");
                 Buttons(panel).Single(b => AutomationProperties.GetName(b) == "重试消息：" + retryText).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

@@ -24,7 +24,7 @@ namespace ZhihuPet
         internal Exception Error { get; private set; }
         internal bool Finished { get { return queue.IsCompleted; } }
 
-        internal MotionPlayer(PetAction action, int start, int end, bool rewind, double speed)
+        internal MotionPlayer(PetAction action, int start, int end, bool rewind, double speed, int repeatFrom = -1)
         {
             Task.Run(delegate
             {
@@ -33,14 +33,20 @@ namespace ZhihuPet
                     using (var motion = IdleMotion.Open(action))
                     {
                         if (end < 0) end = motion.Count - 1;
-                        if (start < 0 || end < start || end >= motion.Count) throw new System.IO.InvalidDataException("动作区间有误。");
+                        if (start < 0 || end < start || end >= motion.Count ||
+                            repeatFrom != -1 && (rewind || repeatFrom < start || repeatFrom >= end))
+                            throw new System.IO.InvalidDataException("动作区间有误。");
                         var interval = TimeSpan.FromTicks((long)(motion.Interval.Ticks / speed));
-                        for (int step = 0; step <= end - start; step++)
+                        int index = rewind ? end : start;
+                        while (true)
                         {
                             stop.Token.ThrowIfCancellationRequested();
-                            int index = rewind ? end - step : start + step;
                             var sample = new Sample { Bitmap = motion.Frame(index), Index = index, Interval = interval };
                             queue.Add(sample, stop.Token);
+                            if (index == (rewind ? start : end)) {
+                                if (repeatFrom == -1) break;
+                                index = repeatFrom;
+                            } else index += rewind ? -1 : 1;
                         }
                     }
                 }

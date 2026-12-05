@@ -157,9 +157,12 @@ internal static class ServiceTests
         {
             service.SaveProfile(null, "看图测试", api.Url, "visual-test", "", true);
             var ct = CancellationToken.None;
+            api.Body = "{\"choices\":[{\"message\":{\"content\":\"那片红色。\\n[[pet:wave]]\"}}]}";
             var server = api.AcceptOne();
-            service.SendAsync("", ct, DateTime.UtcNow, image).GetAwaiter().GetResult();
+            var greeting=service.SendTurnAsync("",ct,DateTime.UtcNow,image).GetAwaiter().GetResult();
             Check(server.Wait(5000), "Image request completed");
+            Check(api.LastRequest.Contains("[[pet:wave]]") && greeting.Expression==PetAction.Wave && greeting.Content=="那片红色。",
+                "Image-only chat has the same optional gesture as text chat");
             var request = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(api.LastRequest);
             var messages = (System.Collections.IList)request["messages"];
             var user = (Dictionary<string, object>)messages[messages.Count - 1];

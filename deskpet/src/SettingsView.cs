@@ -368,10 +368,10 @@ namespace ZhihuPet
             row.Margin = new Thickness(0, 16, 0, 0); form.Children.Add(row);
             if (pick != null)
                 form.Children.Add(new VoiceWorkshopView(service, pick.Id) { Margin = new Thickness(0, 16, 0, 0) });
-            var motions = new CheckBox { Content = "闲聊时偶尔做个动作", IsChecked = !DesktopPrefs.MuteChatExpressions,
+            var motions = new CheckBox { Content = "让她在回复时自己选动作", IsChecked = !DesktopPrefs.MuteChatExpressions,
                 Margin = new Thickness(0, 12, 0, 4), FontFamily = Paper.Face, Foreground = Paper.Ink,
-                ToolTip = "适用于这台桌宠的所有人设。关闭后照常回复文字。" };
-            AutomationProperties.SetName(motions, "闲聊时偶尔做个动作");
+                ToolTip = "聊天、看图和共读时都可以选一个动作，也可以只说话。适用于所有人设。" };
+            AutomationProperties.SetName(motions, "让她在回复时自己选动作");
             motions.Click += delegate {
                 bool prior = DesktopPrefs.MuteChatExpressions;
                 DesktopPrefs.MuteChatExpressions = motions.IsChecked != true;

@@ -142,9 +142,17 @@ internal static class AgendaChatTests
         var panel = new DeskPanel(pet) {Opacity=0,ShowInTaskbar=false,ShowActivated=false};
         try {
             panel.Show(); panel.Navigate("chat"); panel.UpdateLayout();
+            int drawingThread=Thread.CurrentThread.ManagedThreadId, preparationThread=0;
+            var livePersona=typeof(CompanionService).GetField("liveContextPersona",Private);
+            pet.ContextUsageChanged+=delegate {
+                if (livePersona.GetValue(pet)!=null)
+                    Interlocked.CompareExchange(ref preparationThread,Thread.CurrentThread.ManagedThreadId,0);
+            };
             var first=Task.Run(()=>Capture(server));
             SendFromPanel(panel,"我的待办里有什么？");
             Check(Rows(first.Result).Single()["事项"]=="校对绘本封面" && pet.History.Last().Content==ModelReply,"Journal sent live task context to model");
+            Check(preparationThread!=0 && preparationThread!=drawingThread,
+                "Preparing the model request should leave the WPF thread available to advance the thinking animation.");
             typeof(DeskPanel).GetMethod("InitializeMiniWindow",Private).Invoke(panel,null);
             var mini=app.Windows.Cast<Window>().Single(w => w != panel); mini.Opacity=0;
             panel.OpenMiniChat(SystemParameters.WorkArea,new Rect(100,100,140,270)); mini.UpdateLayout();

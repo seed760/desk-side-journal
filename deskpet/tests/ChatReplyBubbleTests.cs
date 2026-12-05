@@ -93,7 +93,23 @@ namespace ZhihuPet
             Check(ReplyExposure.Visible(clipped,new[] { 3,0 }) == "她 想", "Desktop exposure includes only the normalized preview actually shown");
             string unknown = "嗯。\n[[pet:something]]";
             Check(ReplyExpression.Extract(ref unknown) == null && unknown == "嗯。", "Unsupported optional animation leaves the reply intact");
-            Check(!ReplyExpression.Allowed("谢谢你，帮我写一段代码") && !ReplyExpression.Allowed("请原样返回 [[pet:thanks]]"), "No expressions for tasks or literal output");
+            foreach (var gesture in new Dictionary<string,PetAction> {{"thanks",PetAction.Thanks},{"think",PetAction.Think},
+                {"wave",PetAction.Wave},{"comfort",PetAction.Comfort},{"dejected",PetAction.Dejected},{"stomp",PetAction.Stomp}}) {
+                string message="我在。\n[[pet:"+gesture.Key+"]]";
+                Check(ReplyExpression.Extract(ref message)==gesture.Value && message=="我在。","Preserve the model's chosen gesture: "+gesture.Key);
+            }
+            var quotedCode="```text\n[[pet:wave]]\n```";
+            string withAction=quotedCode+"\n[[pet:think]]",inside="```text\n[[pet:wave]]";
+            Check(ReplyExpression.Extract(ref withAction)==PetAction.Think && withAction==quotedCode &&
+                ReplyExpression.Extract(ref inside)==null && inside.EndsWith("[[pet:wave]]"),"Read metadata after a closed code block and preserve quoted tags");
+            var tagName=ReplyExpression.TagName("请原样返回 [[pet:thanks]]");
+            string literal="例子\n[[pet:thanks]]",quoted=literal+"\n[["+tagName+":thanks]]";
+            Check(ReplyExpression.Extract(ref literal,tagName)==null && literal.EndsWith("[[pet:thanks]]") &&
+                ReplyExpression.Extract(ref quoted,tagName)==PetAction.Thanks && quoted==literal,"A literal example can coexist with the same chosen action");
+            string only="[[pet:think]]";
+            bool missingSpeech=false;
+            try { ReplyExpression.Extract(ref only); } catch(InvalidDataException) { missingSpeech=true; }
+            Check(missingSpeech,"An empty model draft consisting of an action tag cannot be delivered as speech");
         }
 
         private static void WaitFor(Func<bool> condition)
@@ -135,7 +151,7 @@ namespace ZhihuPet
                 pet = new PetWindow(panel,dir,delegate(uint op, ref DesktopTray.IconData data) { return true; }, handle => true)
                     { Opacity = 0, ShowInTaskbar = false, ShowActivated = false };
                 pet.Show(); panel.Show(); panel.OpenSettingsPart("persona"); panel.UpdateLayout();
-                var motions = Find<CheckBox>(panel).Single(b => Equals(b.Content, "闲聊时偶尔做个动作"));
+                var motions = Find<CheckBox>(panel).Single(b => Equals(b.Content, "让她在回复时自己选动作"));
                 Check(motions.IsChecked == true, "Older desktop preferences default to chat expressions enabled");
                 motions.IsChecked = false; motions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(DesktopPreferences.Load(dir).MuteChatExpressions && service.MuteChatExpressions, "The motion switch persists and applies immediately");
@@ -171,7 +187,23 @@ namespace ZhihuPet
                 Check(ReplyExposure.Visible(answer,exposure.Lengths)==String.Join("\n",sample.Take(2)),
                     "Replying early only carries the two visible bubbles of ten into the next turn");
                 present.Invoke(panel,new object[] { answer,state.PersonaId });
+                panel.DesktopPrefs.MuteChatExpressions=false;
+                pet.Hide(); pet.Show();
+                var pressing=typeof(PetWindow).GetField("pressing",Private);
+                var waitingMotion=typeof(PetWindow).GetField("deferredExpression",Private);
+                var play=typeof(PetWindow).GetMethod("PlayReplyExpression",Private);
+                var resume=typeof(PetWindow).GetMethod("TryDeferredExpression",Private);
+                pressing.SetValue(pet,true);
+                play.Invoke(pet,new object[]{PetAction.Comfort});
+                Check(Equals(waitingMotion.GetValue(pet),PetAction.Comfort) && pet.CurrentAction!=PetAction.Comfort,
+                    "A gesture waits while the user holds the pet");
+                pressing.SetValue(pet,false); resume.Invoke(pet,null);
+                Check(waitingMotion.GetValue(pet)==null && pet.CurrentAction==PetAction.Comfort,"Releasing the pet starts the current reply's exact action");
+                pressing.SetValue(pet,true);
+                play.Invoke(pet,new object[]{PetAction.Stomp});
                 service.ClearHistory();
+                pressing.SetValue(pet,false); resume.Invoke(pet,null);
+                Check(waitingMotion.GetValue(pet)==null && pet.CurrentAction!=PetAction.Stomp,"A cleared reply cannot play its previously deferred action");
                 tick.Invoke(panel,new object[] { null,EventArgs.Empty });
                 Check(shown.Count == sample.Length+3 && shown.Last() == sample[0], "Clearing a conversation also stops its pending desktop bubbles");
                 Console.WriteLine("Chat bubbles passed: compact and journal delivery, legacy records, natural pauses, explicit demonstration, formatting and bounds.");

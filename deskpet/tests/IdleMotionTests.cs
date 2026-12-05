@@ -29,6 +29,9 @@ namespace ZhihuPet
         static void Invoke(PetWindow pet, string name, params object[] args)
         { typeof(PetWindow).GetMethod(name,BindingFlags.Instance | BindingFlags.NonPublic).Invoke(pet,args); }
 
+        static PetAction DrawAmbient(PetWindow pet)
+        { return (PetAction)typeof(PetWindow).GetMethod("NextAmbient",BindingFlags.Instance | BindingFlags.NonPublic).Invoke(pet,null); }
+
         static void CheckAllSources()
         {
             int[] counts = { 158,226,226,226,223,192,226,226,192,226,158,107,107,
@@ -74,6 +77,34 @@ namespace ZhihuPet
             RunUntil(() => pet.CurrentAction == action && pet.DisplayedFrame > 0,12,reason);
         }
 
+        static void CheckThinkingLoop(PetWindow pet)
+        {
+            int prior = -1, loops = 0;
+            RunUntil(delegate {
+                Check(pet.CurrentAction == PetAction.Think, "Thinking remains active throughout a long wait.");
+                int frame = pet.DisplayedFrame;
+                if (frame < prior) {
+                    Check(prior >= PetWindow.ThinkLoopEnd - 4 && frame >= PetWindow.ThinkLoopStart &&
+                        frame < PetWindow.ThinkLoopStart + 4, "Each loop starts at the matching raised-hand pose.");
+                    loops++;
+                }
+                prior = frame;
+                return loops >= 2;
+            },35,"Two visible thinking loops finish without another model or UI event.");
+
+            // The decoder can fill its queue while the UI is busy. Exercise a tick arriving
+            // part of a frame late, where old scheduling compressed the following interval.
+            var fields = BindingFlags.Instance | BindingFlags.NonPublic;
+            var time = (Stopwatch)typeof(PetWindow).GetField("playbackTime",fields).GetValue(pet);
+            var deadline = typeof(PetWindow).GetField("nextFrameTime",fields);
+            System.Threading.Thread.Sleep(100);
+            var before = time.Elapsed;
+            deadline.SetValue(pet,before-TimeSpan.FromMilliseconds(24));
+            Invoke(pet,"AdvanceMotion");
+            Check(pet.DisplayedFrame == prior + 1 && (TimeSpan)deadline.GetValue(pet) >= before+TimeSpan.FromMilliseconds(40),
+                "After a delayed tick the next frame still gets its entire 25 fps interval.");
+        }
+
         static void CheckReturn(PetWindow pet, PetAction action, double rate)
         {
             int first = pet.DisplayedFrame;
@@ -89,7 +120,7 @@ namespace ZhihuPet
             Invoke(pet,"BeginFigurePress",2); Invoke(pet,"CompleteFigurePress",false,false);
         }
 
-        static void CheckPreviewMenu(PetWindow pet)
+        static void CheckPreviewMenu(PetWindow pet, string directory)
         {
             var build = typeof(PetWindow).GetMethod("BuildPetMenu",BindingFlags.Instance | BindingFlags.NonPublic);
             var menu = (ContextMenu)build.Invoke(pet,null);
@@ -98,8 +129,15 @@ namespace ZhihuPet
                 "Retired actions are absent from the pet's own menu.");
             var entries = preview.Items.OfType<MenuItem>().SelectMany(group => group.Items.OfType<MenuItem>())
                 .ToDictionary(item => (string)item.Header);
-            Check(entries.Count == Enum.GetValues(typeof(PetAction)).Length,
-                "Every installed action can be previewed, including both transitions.");
+            Check(entries.Count == 34 && !entries.ContainsKey("变猫猫") && entries.ContainsKey("猫尾草"),
+                "A legacy save previews all 34 ordinary exports including both transitions; the easter egg stays hidden.");
+            entries["猫尾草"].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            WaitFor(pet, PetAction.Foxtail, "Foxtail remains an ordinary preview.");
+            Invoke(pet,"PlayOneAction",PetAction.Cat);
+            Check(pet.CurrentAction == PetAction.Foxtail, "A locked clip cannot be forced through the preview path.");
+            DoubleTap(pet);
+            Check(pet.CurrentAction == PetAction.Pat && !DesktopPreferences.Load(directory).CatMotionUnlocked,
+                "Ordinary gestures have no easter-egg trigger assigned.");
             string file = Environment.GetEnvironmentVariable("ZHIHUDESKPET_MOTION_MENU_PREVIEW");
             if (!String.IsNullOrEmpty(file))
             {
@@ -123,6 +161,22 @@ namespace ZhihuPet
                     using (var output = File.Create(file)) png.Save(output);
                 } finally { preview.IsSubmenuOpen = false; menu.IsOpen = false; }
             }
+            var bag=(List<PetAction>)typeof(PetWindow).GetField("ambientBag",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(pet);
+            if (bag.Count==0) DrawAmbient(pet);
+            var remainder=bag.ToArray();
+            pet.UnlockCatMotion();
+            pet.UnlockCatMotion();
+            Check(bag.Count==remainder.Length+1 && bag.Contains(PetAction.Cat) && remainder.All(bag.Contains),
+                "Unlock adds one new action immediately without restarting the current draw.");
+            Check(DesktopPreferences.Load(directory).CatMotionUnlocked,"The discovered event survives a preferences reload.");
+            entries=preview.Items.OfType<MenuItem>().SelectMany(group=>group.Items.OfType<MenuItem>()).ToDictionary(item=>(string)item.Header);
+            Check(entries.Count==35 && entries.ContainsKey("变猫猫"),"The existing preview menu receives the unlocked clip once.");
+            var unlockedRound=new HashSet<PetAction>();
+            for (int at=0;at<remainder.Length+1;at++) unlockedRound.Add(DrawAmbient(pet));
+            Check(unlockedRound.SetEquals(remainder.Concat(new[]{PetAction.Cat})),"The new clip is eligible during the same round.");
+            unlockedRound.Clear();
+            for (int at=0;at<32;at++) unlockedRound.Add(DrawAmbient(pet));
+            Check(unlockedRound.Count==32 && unlockedRound.Contains(PetAction.Cat),"Subsequent rounds keep all 32 standalone actions.");
             var additions = new Dictionary<string,PetAction> {
                 { "吹泡泡", PetAction.Bubbles }, { "戴花花", PetAction.Flowers }, { "调戏", PetAction.Tease },
                 { "魔法", PetAction.Magic }, { "起风了", PetAction.Wind }, { "伤心", PetAction.Sad },
@@ -181,16 +235,14 @@ namespace ZhihuPet
                 RunUntil(() => pet.DisplayedFrame >= 0,4,"First frame is available.");
                 long firstMs = startup.ElapsedMilliseconds;
                 Check(pet.CurrentAction == PetAction.Idle2, "The shared pose starts the pet.");
-                var variants = new[] { PetAction.Idle1, PetAction.Cookie, PetAction.Book, PetAction.Spin,
-                    PetAction.Thanks, PetAction.Phone, PetAction.Bubbles, PetAction.Flowers, PetAction.Tease,
-                    PetAction.Magic, PetAction.Wind, PetAction.Dance, PetAction.Pillow, PetAction.Cat, PetAction.Moon,
-                    PetAction.Violin, PetAction.Foxtail, PetAction.Music, PetAction.PlayKanshan, PetAction.Twig, PetAction.Diary };
+                var variants = Enum.GetValues(typeof(PetAction)).Cast<PetAction>()
+                    .Except(new[]{PetAction.Idle2,PetAction.Idle2To1,PetAction.Idle1To2,PetAction.Cat}).ToArray();
+                Check(variants.Length == 31, "31 standalone choices plus the standing pose and two real bridges use all 34 ordinary exports.");
                 RunUntil(() => variants.Contains(pet.CurrentAction),15,"Idle two leads into an ambient variation.");
                 var recent = pet.CurrentAction;
                 var bag = new System.Collections.Generic.HashSet<PetAction> { recent };
-                var nextAmbient = typeof(PetWindow).GetMethod("NextAmbient", BindingFlags.Instance | BindingFlags.NonPublic);
                 for (int draw=1; draw<variants.Length * 3; draw++) {
-                    var next = (PetAction)nextAmbient.Invoke(pet,null);
+                    var next = DrawAmbient(pet);
                     if (draw % variants.Length == 0) bag.Clear();
                     Check(recent != next && bag.Add(next) && variants.Contains(next),"Ambient rounds vary without repetition.");
                     recent = next;
@@ -208,7 +260,11 @@ namespace ZhihuPet
                     setSending.Invoke(panel,new object[]{ pending });
                     WaitFor(pet,PetAction.Idle2To1,"The thinking clip uses the hands-together starting pose.");
                     WaitFor(pet,PetAction.Think,"Waiting for the reply shows the finished thinking animation.");
+                    CheckThinkingLoop(pet);
                     setSending.Invoke(panel,new object[]{ null });
+                    RunUntil(() => pet.CurrentAction == PetAction.Think && pet.DisplayedFrame > 10 && pet.DisplayedFrame < 85,
+                        2,"Return uses the short first sway and lowering gesture.");
+                    CheckReturn(pet,PetAction.Think,1);
                     WaitFor(pet,PetAction.Idle1To2,"The return from thinking crosses back through the dedicated clip.");
                     WaitFor(pet,PetAction.Idle2,"Finishing the reply restores the shared pose.");
                 }
@@ -235,10 +291,13 @@ namespace ZhihuPet
                 panel.SetReadingAllowed(false);
                 Invoke(pet,"PlayReplyExpression",PetAction.Comfort);
                 WaitFor(pet,PetAction.Comfort,"An accepted comforting gesture plays its finished animation.");
+                RunUntil(()=>pet.DisplayedFrame>=2,3,"First chat gesture reaches the screen.");
+                Invoke(pet,"PlayReplyExpression",PetAction.Comfort);
+                Check(pet.CurrentAction==PetAction.Comfort && pet.DisplayedFrame==-1,"A second reply can choose and start the same handshake again.");
                 Invoke(pet,"PlayReplyExpression",PetAction.Stomp);
-                Check(pet.CurrentAction == PetAction.Comfort, "Response gestures respect the shared cooldown.");
+                Check(pet.CurrentAction==PetAction.Stomp,"The model's new choice can play immediately after an earlier reply.");
                 CheckChessReactions(pet,panel,directory);
-                CheckPreviewMenu(pet);
+                CheckPreviewMenu(pet,directory);
                 WaitFor(pet,PetAction.Phone,"Phone starts from its own command while reading is disabled.");
                 panel.SetReadingAllowed(true); panel.SetReadingAllowed(false);
                 Check(pet.CurrentAction == PetAction.Phone,"Changing reading permission leaves an independent phone action alone.");
@@ -267,6 +326,11 @@ namespace ZhihuPet
                 RunUntil(() => pet.CurrentAction == PetAction.Thanks && pet.DisplayedFrame >= 155,12,"Thanks reaches its full bow before rising.");
                 CheckReturn(pet,PetAction.Thanks,1.7*.65);
                 WaitFor(pet,PetAction.Idle2,"Thanks stands back up in the second pose.");
+                Invoke(pet,"RequestAction",PetAction.Sleep);
+                RunUntil(() => pet.CurrentAction == PetAction.Sleep && pet.DisplayedFrame >= PetWindow.SleepLoopEnd-1,18,
+                    "An awake sleeping variation reaches the end of its breathing segment.");
+                WaitFor(pet,PetAction.Idle2,"An awake sleeping variation stands back up after one segment.");
+                Check(!panel.DesktopPrefs.Sleeping,"Seeing the sleeping clip in the ambient rotation does not put the app to sleep.");
                 Invoke(pet,"ToggleSleep");
                 RunSleepLoop(pet);
                 DoubleTap(pet);
