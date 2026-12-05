@@ -26,6 +26,15 @@ if (!$listed.Count -or ($listed -join ',') -ne ($sections -join ',') -or (@($lis
     throw 'Roadmap task numbers in the index must match unique numbered sections.'
 }
 
+# Design tasks use stable explicit anchors so their references survive title edits.
+foreach ($match in [regex]::Matches($roadmap, '\]\(#([a-z0-9-]+-plan)\)')) {
+    $anchor = $match.Groups[1].Value
+    $declaration = '<a\s+(?:id|name)=["'']' + [regex]::Escape($anchor) + '["''][^>]*>'
+    if ([regex]::Matches($roadmap, $declaration).Count -ne 1) {
+        throw "Expected one roadmap section for #$anchor."
+    }
+}
+
 $diaryTask = [regex]::Match($roadmap, '(?ms)^##[ \t]+11[^\S\r\n]+.*?(?=^##[ \t]+|\z)').Value
 $diarySections = @{
     'memory-plugin-comparison.md' = @('diary-writing', 'diary-recall', 'diary-revision', 'diary-screening', 'diary-forgetting')
