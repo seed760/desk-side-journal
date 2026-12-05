@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace ZhihuPet
@@ -123,7 +125,29 @@ namespace ZhihuPet
             string scope=companion.Zhihu.ReadingScope;
             if(disposed || scope==null) return null;
             return new ArchiveVisibility {Scope=scope+"."+companion.ActivePersona.Id,WebOwner=companion.Zhihu.ProfileWebOwner,
-                Allowed=ZhihuAccountService.ProfileSources.Select(s=>s.Key).Where(companion.Zhihu.ProfileAccess).ToArray()};
+                Allowed=ZhihuAccountService.ProfileSources.Select(s=>s.Key).Concat(new[]{companion.Zhihu.WebsitePermission})
+                    .Where(key=>key!=null && companion.Zhihu.ProfileAccess(key)).ToArray()};
+        }
+        internal async Task<bool> VerifyArchiveWebsiteAsync(string personaId,int revision,CancellationToken token)
+        {
+            var zhihu=companion.Zhihu;
+            string grant=zhihu.WebsitePermission;
+            if (!zhihu.WebsiteBrowsingEnabled || grant==null || zhihu.ProfileAccess(grant)) return true;
+            lock (gate) {
+                token.ThrowIfCancellationRequested();
+                if (disposed || zhihu.Revision!=revision || companion.ActivePersona.Id!=personaId) throw new OperationCanceledException();
+                if (zhihu.ReadingScope==null || !File.Exists(ArchivePath)) return true;
+                using (var db=Database())
+                using (var row=db.Query("SELECT 1 FROM posts WHERE scope=? AND instr(required,?)>0 LIMIT 1",zhihu.ReadingScope+"."+personaId,"|"+grant+"|"))
+                    if (!row.Read()) return true;
+            }
+            try { await zhihu.VerifyWebsiteOwnerAsync(revision,token).ConfigureAwait(false); }
+            catch (Exception ex) {
+                token.ThrowIfCancellationRequested();
+                if (ex is OperationCanceledException || !(ex is InvalidOperationException || ex is IOException || ex is TimeoutException)) throw;
+                return false;
+            }
+            return zhihu.ProfileAccess(grant);
         }
         internal ReadingArchivePage ArchivePage(string query=null,DateTime? from=null,DateTime? through=null,int page=1,int size=6,
             string question=null,string source=null,ReadingEntry carryInto=null)

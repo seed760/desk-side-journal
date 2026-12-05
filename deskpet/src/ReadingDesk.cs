@@ -202,7 +202,7 @@ namespace ZhihuPet
                 () => DesktopPrefs.MuteAgendaLetters, v => DesktopPrefs.MuteAgendaLetters = v));
             occasions.Children.Add(LetterSource("北京时间", "按北京日历找话题。",
                 () => DesktopPrefs.MuteTimeLetters, v => DesktopPrefs.MuteTimeLetters = v));
-            occasions.Children.Add(LetterSource("天气", "只用天气页最近查到的观测。",
+            occasions.Children.Add(LetterSource("天气", "让她知道天气页的地点和近期观测，也可以自己刷新。",
                 () => DesktopPrefs.MuteWeatherLetters, v => DesktopPrefs.MuteWeatherLetters = v));
             letters.Click += delegate {
                 bool enabled = letters.IsChecked == true;
@@ -241,7 +241,7 @@ namespace ZhihuPet
             {
                 history = Reader.ArchivePage(archiveQuery,page:archivePageNumber,size:8);
                 archivePageNumber=history.Page;
-                var budget = Paper.Text(String.Format("今天的阅读用量　知乎取帖 {0}/{1} 次 · 模型选帖 {2}/{3} 次 · 心得 {4}/{5} 次",
+                var budget = Paper.Text(String.Format("今天的阅读用量　取页／取帖 {0}/{1} 次 · 模型选读／读页后决定 {2}/{3} 次 · 心得 {4}/{5} 次",
                     Reader.SearchesToday, Reader.SearchLimit, Reader.ChoiceCallsToday, Reader.ChoiceLimit, Reader.ModelCallsToday, Reader.ModelLimit), 12, Paper.Green);
                 budget.Margin = new Thickness(0, 7, 0, 0); controls.Children.Add(budget);
             }

@@ -71,10 +71,13 @@ namespace ZhihuPet
                 if (!profileOutcome.HasValue || outcome>profileOutcome.Value) profileOutcome=outcome;
             }
 
-            internal ChatToolConversation(CompanionService service,CompanionState state,StoredPersona owner,int revision,DesktopPreferences usage,int[] previousVisibleLengths)
+            private readonly bool proactive;
+            internal WeatherAccessReceipt WeatherAccess=new WeatherAccessReceipt();
+            internal ChatToolConversation(CompanionService service,CompanionState state,StoredPersona owner,int revision,DesktopPreferences usage,int[] previousVisibleLengths,bool proactive=false)
             {
                 this.service=service; this.state=state; this.owner=owner; this.revision=revision;
                 this.usage=usage;
+                this.proactive=proactive;
                 this.previousVisibleLengths=previousVisibleLengths;
             }
 
@@ -82,12 +85,15 @@ namespace ZhihuPet
             {
                 return DefinitionsFor(usage,service.Zhihu.WebsiteBrowsingEnabled,service.HasReadingArchive,HasConversationTopics(owner),
                     service.HasAgreements(owner) || pendingDiary!=null && pendingDiary.AgreementEdits.Any(p=>p.Agreement.InForce(DateTime.UtcNow)),
-                    service.HasInnerDiary(owner) || pendingDiary!=null && pendingDiary.AgreementEdits.Any(p=>p.Strength>70));
+                    service.HasInnerDiary(owner) || pendingDiary!=null && pendingDiary.AgreementEdits.Any(p=>p.Strength>70),proactive);
             }
 
-            internal static object[] DefinitionsFor(DesktopPreferences usage,bool website,bool hasReadingArchive=false,bool hasTopics=false,bool hasAgreements=false,bool hasInner=false)
+            internal static object[] DefinitionsFor(DesktopPreferences usage,bool website,bool hasReadingArchive=false,bool hasTopics=false,bool hasAgreements=false,bool hasInner=false,bool proactive=false)
             {
                 var all=new List<object>();
+                if (!proactive || !usage.MuteLetters && !usage.MuteWeatherLetters) all.Add(new {type="function",function=new {
+                    name="read_local_weather",description="查看用户天气页选定的地点、来源、北京时间观测时刻、天气和气温。资料过期时刷新，未选城或没有定位权限时返回实际状态。",
+                    parameters=new {type="object",properties=new Dictionary<string,object>(),additionalProperties=false}}});
                 if (usage.SearchGrade==UsageGrade.Autonomous) all.AddRange(SearchToolDefinitions());
                 if (usage.AllowPublicBrowsing) all.Add(PublicBrowserDefinition());
                 if (usage.ModelProfile) {
@@ -109,6 +115,8 @@ namespace ZhihuPet
             private void CheckCurrent(CancellationToken token)
             {
                 CheckUsage(token);
+                WeatherAccess.Check();
+                if (OpportunityCurrent!=null && !OpportunityCurrent()) throw new OperationCanceledException("开口时的对话或设置已改变。");
                 service.CheckZhihuAccount(revision,token);
                 if (!service.Access(s=>s.ConversationRevision==state.ConversationRevision && s.PersonaRevision==state.PersonaRevision &&
                     s.ModelRevision==state.ModelRevision && s.PersonaId==owner.Id && ReadDiaryStillCurrent(s.Character(owner.Id))) ||
@@ -165,7 +173,7 @@ namespace ZhihuPet
                         textContext[0]=system;
                         return await RequestReply(endpoint,api.Model,key,textContext,token,jsonReply:json,thinkingMode:api.ThinkingMode,onPromptTokens:OnPromptTokens).ConfigureAwait(false);
                     }
-                    if (Used) CheckCurrent(token);
+                    if (proactive || Used) CheckCurrent(token); else WeatherAccess.Check();
                     var payload=new Dictionary<string,object> { {"model",api.Model},{"messages",context.Cast<object>().Concat(transcript).ToArray()},{"stream",false} };
                     if (json) payload["response_format"]=new {type="json_object"};
                     int extra=imageSearchStarted ? 3 : 0;
@@ -243,6 +251,7 @@ namespace ZhihuPet
                     if (message.reasoning_content!=null) assistant["reasoning_content"]=message.reasoning_content;
                     transcript.Add(assistant);
                     foreach (var call in message.tool_calls) {
+                        if (proactive) CheckCurrent(token);
                         var receipt=await ExecuteAsync(call.function,token).ConfigureAwait(false);
                         CheckCurrent(token);
                         object observation;
@@ -286,8 +295,14 @@ namespace ZhihuPet
                 if (!usedPublicHistoryOrBrowser && !readingArchiveUsed && receipts.Count>=MaxCalls+(imageSearchStarted ? 3 : 0))
                     return new ChatEntry {Content="本轮已用完工具步骤，请根据已有回执作答。"};
                 switch (name) {
+                    case "read_local_weather":
+                        if (proactive && !service.AllowsOccasion("weather")) goto default;
+                        if (args.Count!=0) return Note("读取天气无需参数，使用天气页已授权的位置或手动城市。");
+                        result=Note(await LocalWeather.ReadForModelAsync(service.DataDirectory,LocalWeather.Client,
+                            WeatherLocation.ReadWindows,()=>!proactive || service.AllowsOccasion("weather"),token,WeatherAccess).ConfigureAwait(false));
+                        break;
                     case "list_read_posts": case "open_read_post":
-                        result=ReadPostTool(name,args,token); break;
+                        result=await ReadPostToolAsync(name,args,token).ConfigureAwait(false); break;
                     case "list_agreements": case "list_inner_diary": case "search_diary": case "open_diary": case "mark_diary":
                         result=RunDiaryTool(name,args,token); break;
                     case "search_chat_history": case "read_chat_context":

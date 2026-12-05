@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace ZhihuPet
 {
@@ -57,8 +58,9 @@ namespace ZhihuPet
                 var times=new Dictionary<string,DateTime>(StringComparer.Ordinal);
                 foreach(var owner in state.Characters)
                     foreach(var letter in owner.Letters??new List<ChatLetter>()) {
-                        if(!letter.SentAtUtc.HasValue || letter.Binding==null || !ZhihuOfficialClient.IsPostUrl(letter.Url)) continue;
-                        string key=letter.Binding+"."+owner.Id+"|"+ZhihuOfficialClient.PostKey(letter.Url);
+                        string original=letter.Reference==null ? letter.Url : letter.Reference.Url;
+                        if(!letter.SentAtUtc.HasValue || letter.Binding==null || !ZhihuOfficialClient.IsPostUrl(original)) continue;
+                        string key=letter.Binding+"."+owner.Id+"|"+ZhihuOfficialClient.PostKey(original);
                         DateTime previous;
                         if(!times.TryGetValue(key,out previous) || previous<letter.SentAtUtc.Value) times[key]=letter.SentAtUtc.Value;
                     }
@@ -68,6 +70,7 @@ namespace ZhihuPet
         private sealed partial class ChatToolConversation
         {
             private bool readingArchiveUsed;
+            private bool? verifiedArchiveWebsite;
             private static object[] ReadingArchiveDefinitions()
             {
                 return new object[]{
@@ -79,7 +82,7 @@ namespace ZhihuPet
                         type="object",properties=new {id=new {type="string"}},required=new[]{"id"},additionalProperties=false}}}
                 };
             }
-            private ChatEntry ReadPostTool(string name,Dictionary<string,object> args,CancellationToken token)
+            private async Task<ChatEntry> ReadPostToolAsync(string name,Dictionary<string,object> args,CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
                 var reader=service.ReadingArchive;
@@ -90,16 +93,20 @@ namespace ZhihuPet
                 }
                 readingArchiveUsed=true;
                 try {
+                    if (!verifiedArchiveWebsite.HasValue)
+                        verifiedArchiveWebsite=await reader.VerifyArchiveWebsiteAsync(owner.Id,revision,token).ConfigureAwait(false);
+                    CheckCurrent(token);
+                    string unavailable=verifiedArchiveWebsite==false ? "部分登录页记录需要核对「一起看知乎」中的账号，这次没有读到。" : "";
                     if(name=="list_read_posts") {
                         var page=ZhihuReadingService.QueryDirectory(reader,args);
                         publicObservations[receipt]=ZhihuReadingService.ArchiveDirectory(page,6);
                         receipt.ProfilePermissions=page.Permissions.Count==0 ? null : page.Permissions.ToArray();
                         receipt.ProfileWebOwner=page.WebOwner;
-                        receipt.Content="这是当时实际读过的目录。可翻页或展开其中一篇核对摘录和心得。";
+                        receipt.Content="这是当时实际读过的目录。可翻页或展开其中一篇核对摘录和心得。"+unavailable;
                     } else {
                         object id;
                         var entry=args.TryGetValue("id",out id) ? reader.ArchiveEntry(id as string) : null;
-                        if(entry==null) { receipt.Content="目前没有可读的这篇记录。"; return receipt; }
+                        if(entry==null) { receipt.Content="目前没有可读的这篇记录。"+unavailable; return receipt; }
                         var access=ReadingAccess.From(entry);
                         receipt.ProfilePermissions=access.PublicReading ? null : access.Sources;
                         receipt.ProfileWebOwner=access.WebOwner;

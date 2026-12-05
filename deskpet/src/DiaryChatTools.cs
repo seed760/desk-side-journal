@@ -142,6 +142,7 @@ namespace ZhihuPet
             private async Task<string> FinishAfterTools(Uri endpoint,StoredApi api,string key,List<Dictionary<string,string>> context,
                 CancellationToken token)
             {
+                if (proactive) return await FinishLetter(endpoint,api,key,context,null,token).ConfigureAwait(false);
                 if (localEvidence.Count==0) return FactualFallback();
                 if (attemptedLocalFinish) throw new InvalidOperationException("这次翻到了旧记录，但模型没有写完回复。请再试一次。");
                 attemptedLocalFinish=true;

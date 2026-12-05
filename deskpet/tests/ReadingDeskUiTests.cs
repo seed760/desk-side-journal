@@ -54,7 +54,7 @@ namespace ZhihuPet
             }
             internal Task Reply(bool share)
             {
-                return ReplyText(new JavaScriptSerializer().Serialize(new { reflection = Thought, share = share, letter = share ? Letter : "" }));
+                return ReplyText(new JavaScriptSerializer().Serialize(new { reflection = Thought, remember = share, share = share, letter = share ? Letter : "" }));
             }
             internal async Task ReplyThen(string first, string second)
             {
@@ -146,6 +146,16 @@ namespace ZhihuPet
             PetField("nextIdleCard").SetValue(pet,TimeSpan.Zero);
             PetField("nextKnowledge").SetValue(pet,TimeSpan.Zero);
             pet.OnReadingClock(); Pump(pet);
+        }
+
+        private static Button ShowDueReminder(PetWindow pet, DeskPanel panel, string dir, string title)
+        {
+            var now = DateTimeOffset.Now;
+            Func<List<AgendaItem>> add = () => new AgendaStore(dir).Add(title, now.AddMinutes(-1), now.AddMinutes(-3));
+            typeof(AgendaView).GetMethod("TryUpdate", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(panel.Reminders, new object[] { add, false });
+            panel.Reminders.CheckReminders(); pet.UpdateLayout();
+            return Find<Button>(pet).Single(b => b.IsVisible && AutomationProperties.GetAutomationId(b) == "ReadCurrentReminder");
         }
         private static TimeSpan SpeechWait(PetWindow pet, bool fact = false)
         {
@@ -297,8 +307,8 @@ namespace ZhihuPet
                     panel.Show(); panel.Navigate("chat"); Pump(panel);
                     pet = new PetWindow(panel, directory) { Opacity = 0, IsHitTestVisible = false, ShowActivated = false };
                     pet.Show(); Pump(pet);
-                    string[] parts = {"【这一处】","我想留一张。","夹进本子里。","就这儿。","留点空白。","嗯。","靠近页脚。","像个小书签。","不用贴胶带。","这样我喜欢。"};
-                    var received = model.ReplyThen("{\"choice\":\"s0\"}",String.Join("\n",parts));
+                    string[] parts = {"校对纸鹤图样。","我想留一张。","夹进本子里。","就这儿。","留点空白。","嗯。","靠近页脚。","像个小书签。","不用贴胶带。","这样我喜欢。"};
+                    var received = model.ReplyText(new JavaScriptSerializer().Serialize(new {choice="continue",text=String.Join("\n",parts)}));
                     Due(pet, false);
                     Until(pet, () => service.Transcript.Any(t => t.Role == "letter" && t.Content.Contains("校对纸鹤图样")),
                         "The normal pet timer must publish a real agenda-based letter without a Zhihu account.");
@@ -315,6 +325,26 @@ namespace ZhihuPet
                     }
                     Check(service.Transcript.Count(t=>t.Role=="letter")==10 &&
                         service.GetMemoryNodes(service.ActivePersona.Id).Count(n=>n.Kind==MemoryKind.Letter)==1,"Ten short messages share one letter memory");
+                    // Advance the first letter's cooldown without waiting ten real minutes.
+                    var file=Path.Combine(directory,"companion.json");
+                    var state=CompanionService.ReadState(file);
+                    state.LastLetterUtcTicks=DateTime.UtcNow.AddMinutes(-15).Ticks;
+                    File.WriteAllText(file,new JavaScriptSerializer().Serialize(state));
+                    string[] follow={"窗台那只燕子。","又绕回来一圈。","这次停住了。"};
+                    received=model.ReplyText(new JavaScriptSerializer().Serialize(new {choice="continue",response="unknown",
+                        mood=(string)null,keep_waiting=false,text=String.Join("\n",follow)}));
+                    Due(pet,false);
+                    Until(pet,()=>text.Text==follow[0],"The first desktop bubble of a response to an earlier unanswered letter");
+                    received.GetAwaiter().GetResult();
+                    var delivered=(ReadingShare)PetField("bubbleLetter").GetValue(pet);
+                    Check(delivered.Seed.WaitingDecision!=null && !panel.Reader.IsCurrent(delivered) && panel.Reader.CanContinueLetter(delivered),
+                        "The settled wait invalidates the old draft but the committed letter is eligible for display");
+                    advance.Invoke(pet,null);
+                    Check(text.Text==follow[1],"The second bubble uses the saved follow-up after the old wait ended");
+                    service.ClearHistory();
+                    advance.Invoke(pet,null);
+                    Check(text.Text!=follow[2] && !panel.Reader.CanContinueLetter(delivered) &&
+                        PetField("bubbleLetter").GetValue(pet)==null,"Clearing the stored letter suppresses its final queued bubble");
                 }
                 finally {
                     if (pet != null) { pet.Cleanup(); pet.Hide(); }
@@ -462,20 +492,20 @@ namespace ZhihuPet
                     panel.Navigate("chat"); Pump(panel);
                     Find<TextBox>(panel).Single(t => !t.IsReadOnly).Text = "我正在写的草稿";
                     CheckNewWait(pet);
-                    server=model.ReplyText("{\"choice\":\"p0\"}");
+                    server=model.ReplyText(new JavaScriptSerializer().Serialize(new {choice="continue",text=ReadingModel.Letter}));
                     Due(pet,false);
                     Until(pet,()=>service.Transcript.Any(t=>t.Role=="letter"),"The normal pet timer must wait for the model to select the read post.");
                     server.GetAwaiter().GetResult();
                     CheckNewWait(pet);
                     Check(service.Transcript.Where(t => t.Role == "letter").Select(t => t.Content)
                         .SequenceEqual(new[] { ReadingModel.FirstLine, ReadingModel.SecondLine }) &&
-                        service.GetMemoryNodes(persona).Count(n => n.Kind == MemoryKind.Letter && n.Url == entry.Url) == 1 &&
+                        service.GetMemoryNodes(persona).Count(n => n.Kind == MemoryKind.Letter) == 1 &&
                         !panel.Reader.MarkShown(prepared),"Automatic silent delivery writes one real chat letter and one memory.");
                     Until(panel,() => Find<TextBox>(panel).Any(t => t.IsReadOnly && t.IsVisible && t.Text == ReadingModel.SecondLine),
                         "An already-open chat didn't receive the independently delivered letter.");
                     Check(Find<TextBox>(panel).Single(t => !t.IsReadOnly).Text == "我正在写的草稿" &&
-                        Find<Button>(panel).Any(b => b.IsVisible && AutomationProperties.GetName(b) == "打开知乎原帖：" + entry.Title),
-                        "Live delivery keeps the draft and includes the actual source link.");
+                        !service.Transcript.Where(t=>t.Role=="letter").Any(t=>t.Sources!=null),
+                        "Live delivery keeps the draft and respects a text-only letter.");
                     var letterBubble = (Border)PetField("bubble").GetValue(pet);
                     var bubbleText = (TextBlock)PetField("bubbleText").GetValue(pet);
                     Check(letterBubble.IsVisible && bubbleText.Text == ReadingModel.FirstLine &&
@@ -502,9 +532,10 @@ namespace ZhihuPet
                         "Second reflection was not written while chatting.");
                     server.GetAwaiter().GetResult();
                     Check(panel.Reader.PrepareShare(true) == null,"A private model reflection creates no letter.");
+                    PetField("typingUntil").SetValue(pet,Elapsed(pet) + TimeSpan.FromSeconds(5));
                     DueFact(pet);
-                    Check(SpeechWait(pet,true)<=TimeSpan.Zero,"A due knowledge opportunity waits for the user to close the journal");
-                    panel.Hide(); Pump(panel);
+                    Check(SpeechWait(pet,true)<=TimeSpan.Zero,"A knowledge opportunity waits while the user is typing.");
+                    PetField("typingUntil").SetValue(pet,TimeSpan.Zero);
                     var memories = service.GetMemoryNodes(persona).Select(n => n.Id).ToArray();
                     var historyCount = service.Transcript.Count;
                     panel.Knowledge.AcceptHotPage(new[] { new ZhihuKnowledgeCard { Title = "夜空中为什么会有流星？", Author = "看星星",
@@ -549,13 +580,59 @@ namespace ZhihuPet
                         "Model can decline even when knowledge is the only enabled channel.");
                     panel.Knowledge.AcceptHotPage(new[] { new ZhihuKnowledgeCard { Title = "流星为什么有不同颜色？", Author = "看星星",
                         Text = "发光时的化学元素会影响流星在夜空中的颜色。", Url = "https://www.zhihu.com/question/992" } });
-                    server = model.ReplyText("分享");
-                    DueFact(pet);
-                    Until(pet,() => Find<TextBlock>(pet).Any(t => t.IsVisible && t.Text == "看山小知识"), "An idle fact must work with autonomous reading disabled.");
-                    server.GetAwaiter().GetResult();
+                    var tip = (Border)PetField("knowledgeCard").GetValue(pet);
+                    using (var received = new ManualResetEventSlim())
+                    using (var release = new ManualResetEventSlim())
+                    {
+                        server = model.ReplyText("分享", delegate { received.Set(); release.Wait(4000); });
+                        DueFact(pet);
+                        Until(pet, () => received.IsSet, "With the journal open an idle card can still be chosen.");
+                        var receipt = ShowDueReminder(pet, panel, temp, "截稿");
+                        release.Set();
+                        Until(pet, () => server.IsCompleted && SpeechWait(pet, true) <= TimeSpan.Zero,
+                            "A reminder that arrives during the model call keeps the approved card due.");
+                        Check(!tip.IsVisible && receipt.IsVisible, "The reminder wins the desktop without losing the approved result.");
+                        receipt.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                        PetField("nextIdleCard").SetValue(pet, TimeSpan.Zero);
+                        pet.OnReadingClock(); Pump(pet);
+                        Check(panel.IsVisible && tip.IsVisible, "Releasing the desktop displays the already approved card without another model answer.");
+                    }
                     Check(Find<Button>(pet).Any(b => b.IsVisible && Equals(b.Tag,"https://www.zhihu.com/question/992")) &&
                         service.Transcript.Count == historyCount && service.GetMemoryNodes(persona).Select(n => n.Id).SequenceEqual(memories),
                         "Kanshan uses the public hot page and never writes letters, chat or memory.");
+
+                    var shownCard = (Button)PetField("originalLink").GetValue(pet);
+                    var firstUrl = shownCard.Tag;
+                    var interrupted = ShowDueReminder(pet, panel, temp, "交插画");
+                    Check(!tip.IsVisible && interrupted.IsVisible, "An arrived deadline interrupts the card.");
+                    interrupted.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    PetField("nextIdleCard").SetValue(pet, TimeSpan.Zero);
+                    pet.OnReadingClock(); Pump(pet);
+                    Check(tip.IsVisible && Equals(shownCard.Tag, firstUrl),
+                        "The same knowledge card resumes after the deadline even when the next automatic opportunity is far away.");
+                    var hideCard = Find<Button>(tip).Single(b => Equals(b.Content, "×"));
+                    hideCard.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    var prefs = panel.DesktopPrefs;
+                    prefs.SaveChoice(temp, p => p.KnowledgeGrade = UsageGrade.Quick);
+                    panel.Knowledge.AcceptHotPage(new[] { new ZhihuKnowledgeCard { Title = "第一次观星看哪里？", Author = "看星星",
+                        Text = "先从月亮旁边最亮的那颗星开始，慢慢认识夜空。", Url = "https://www.zhihu.com/question/993" } });
+                    DueFact(pet);
+                    Until(pet, () => tip.IsVisible && Equals(shownCard.Tag, "https://www.zhihu.com/question/993"),
+                        "Local interest matching displays a card with no model listener answering.");
+                    panel.SetKnowledgeAllowed(false);
+                    Check(!tip.IsVisible, "Turning off automatic cards cancels automatic display.");
+                    DueFact(pet); Check(!tip.IsVisible, "Off leaves automatic cards out of the chat and desktop.");
+                    panel.Knowledge.AcceptHotPage(new[] { new ZhihuKnowledgeCard { Title = "怎样辨认海鸥？", Author = "看鸟",
+                        Text = "还可以比较嘴的形状和翅膀上的不同斑纹。", Url = "https://www.zhihu.com/question/994" } });
+                    pet.RequestKnowledge(true);
+                    Until(pet, () => tip.IsVisible && Equals(shownCard.Tag,"https://www.zhihu.com/question/994"),
+                        "A manual tap can request a new card when automatic knowledge is off.");
+                    var journal = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(temp,"zhihu-knowledge.json")));
+                    var marks = ((System.Collections.IEnumerable)journal["Events"]).Cast<Dictionary<string,object>>().ToArray();
+                    Check(marks.Count(m => Equals(m["Url"],firstUrl) && Equals(m["Outcome"],"已显示") && Equals(m["Manual"],false)) == 1 &&
+                        marks.Any(m => Equals(m["Outcome"],"等空位")) && marks.Any(m => Equals(m["Outcome"],"略过")) &&
+                        marks.Any(m => Equals(m["Outcome"],"已显示") && Equals(m["Manual"],true)),
+                        "History distinguishes waiting, editorial silence, manual and automatic delivery, and counts resuming only once.");
                     panel.SetReadingAllowed(true);
                     panel.DesktopPrefs.Sleeping = true;
                     Due(pet,true); Check(panel.Reader.Recent().Count == 2,"Sleep suppresses reading.");

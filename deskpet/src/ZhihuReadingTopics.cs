@@ -65,6 +65,7 @@ namespace ZhihuPet
                 if (before == saved.Count && p.Title.Length >= 2 && p.Title.Length <= 36 && !p.Title.Any(Char.IsControl))
                     Add(saved, p.Title, "主人的收藏", false);
             }
+            foreach (var topic in saved) topic.ProfileSource = "favorites";
             // Interleave sources before topic rotation so a long list of saved posts
             // cannot crowd out the character's own preferences or remembered interests.
             var result = new List<ReadingTopic>();

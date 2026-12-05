@@ -216,7 +216,9 @@ namespace ZhihuPet
                 return new {id=id,role=line.Role,beijing_time=line.Utc.HasValue ?
                     BeijingTime.FromUtc(line.Utc.Value).ToString("yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture) : null,
                     text=line.Text.Substring(offset,Math.Min(length,line.Text.Length-offset)),offset=offset,characters=line.Text.Length,
-                    forwarded_quote=line.Quoted,had_image=line.HasPicture};
+                    forwarded_quote=line.Quoted,had_image=line.HasPicture || line.Letter!=null && (line.Letter.PictureId!=null || line.Letter.Artwork!=null),
+                    letter_source=line.Letter==null ? null : line.Letter.Reference??LetterLink(line.Letter),
+                    link_was_sent=line.Letter!=null && LetterLink(line.Letter)!=null};
             }
         }
     }

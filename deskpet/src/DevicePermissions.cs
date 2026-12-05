@@ -96,7 +96,7 @@ namespace ZhihuPet
             if (owner != null && owner.IsVisible) { dialog.Owner = owner; dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner; }
             var body = new StackPanel { Margin = new Thickness(17,14,17,15) };
             body.Children.Add(Paper.Text(location ? "想看你附近的天气吗？" : "允许用麦克风听写吗？", 19, Paper.Ink, true));
-            var info = Paper.Text(location ? "允许后优先使用 Windows 大致位置。定位关闭或无结果时，用 IP 向 ipwho.is 估算城市，再向 Open-Meteo 查询天气。"
+            var info = Paper.Text(location ? "允许后优先使用 Windows 大致位置。无结果时用 IP 向 ipwho.is 估算城市，再向 Open-Meteo 查天气。聊天中她能看到天气地点和观测，也能刷新。"
                 : "点话筒才开始听写，默认使用本机中文识别。也可自行切换至微软在线语音键入。文字先放进输入框，由你决定是否发送。", 13, Paper.Soft);
             info.Margin = new Thickness(0,8,0,12); body.Children.Add(info);
             bool? result = null;

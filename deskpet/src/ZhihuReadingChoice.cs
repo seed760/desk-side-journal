@@ -24,8 +24,9 @@ namespace ZhihuPet
             try {
                 var publicInterests=new ReadingPersonaSnapshot {Persona=visit.Persona.Persona,Revision=visit.Persona.Revision,
                     Memory=visit.Persona.Memory.Where(n=>n.Binding==null && n.ReadAccess==null).ToList()};
-                var topics=ZhihuReadingTopics.Make(publicInterests,companion.Zhihu.ProfileAccess("favorites") ? visit.Source.Favorites : new List<ZhihuPost>());
-                foreach (var topic in topics.Where(t=>t.Source=="主人的收藏")) topic.ProfileSource="favorites";
+                // Named personal collections are available through the explicitly selected
+                // profile section. Keep the initial public menu independent of their contents.
+                var topics=ZhihuReadingTopics.Make(publicInterests,new List<ZhihuPost>());
                 var options=new List<ReadingOption>();
                 lock (gate) {
                     CheckChoice(visit,model,token);
@@ -81,7 +82,7 @@ namespace ZhihuPet
                 lock (gate) {
                     CheckChoice(visit,model,token);
                     var ledger=Load();
-                    return Record(visit,ledger,ledger.Entries.Where(e=>e.Scope==visit.Scope).ToList(),topicChoice,topics,choice.Post,topicChoice.ProfileSource,true);
+                    return Record(visit,ledger,ledger.Entries.Where(e=>e.Scope==visit.Scope).ToList(),topicChoice,choice.Post,topicChoice.ProfileSource,true);
                 }
             } catch (Exception ex) {
                 if (!(ex is IOException || ex is InvalidOperationException || ex is TimeoutException || ex is WebException ||
@@ -140,9 +141,7 @@ namespace ZhihuPet
             while(true) {
                 lock(gate) {
                     CheckChoice(visit,model,token);
-                    var ledger=Load();
-                    if(ledger.ChoiceCalls>=ChoiceLimit) throw new InvalidOperationException("今天的模型选帖额度已用完。");
-                    ledger.ChoiceCalls++; Save(ledger);
+                    ReserveReadingChoice(Load());
                 }
                 string input=new JavaScriptSerializer().Serialize(new {question=question,interests=interests.ToArray(),
                     mood=mood,choices=choices,reading_archive=archive});
@@ -157,22 +156,36 @@ namespace ZhihuPet
                 if(answer==null || !answer.TryGetValue("archive",out request)) break;
                 var lookup=request as Dictionary<string,object>;
                 if(lookup==null) throw new InvalidDataException("手帐查询条件格式不正确。");
-                object requestedId;
-                if(lookup.TryGetValue("id",out requestedId)) {
-                    var e=ArchiveEntry(requestedId as string);
-                    if(e!=null) { visit.ConsultedPermissions.UnionWith(ReadingAccess.From(e).Sources); archive=ArchiveDetail(e); }
-                    else archive=new {message="目前没有可读的这一篇。"};
-                } else try {
-                    var results=QueryDirectory(this,lookup);
-                    visit.ConsultedPermissions.UnionWith(results.Permissions); archive=ArchiveDirectory(results,6);
-                }
-                  catch(ArgumentException ex) { archive=new {message=ex.Message}; }
+                archive=ReadingChoiceArchive(visit,lookup);
             }
             object value; string id=answer!=null && answer.TryGetValue("pick",out value) ? value as string : null;
             if (id=="skip") return null;
             var selected=options.FirstOrDefault(o=>o.Id==id);
             if (selected==null) throw new InvalidDataException("她选的编号不在这一页里。");
             return selected;
+        }
+
+        private void ReserveReadingChoice(Ledger ledger)
+        {
+            if (ledger.ChoiceCalls >= ChoiceLimit) throw new InvalidOperationException("今天的模型选读额度已用完。");
+            ledger.ChoiceCalls++;
+            Save(ledger);
+        }
+
+        private object ReadingChoiceArchive(ReadingVisit visit,Dictionary<string,object> lookup)
+        {
+            object id;
+            if (lookup.TryGetValue("id",out id)) {
+                var entry=ArchiveEntry(id as string);
+                if (entry==null) return new {message="目前没有可读的这一篇。"};
+                visit.ConsultedPermissions.UnionWith(ReadingAccess.From(entry).Sources);
+                return ArchiveDetail(entry);
+            }
+            try {
+                var result=QueryDirectory(this,lookup);
+                visit.ConsultedPermissions.UnionWith(result.Permissions);
+                return ArchiveDirectory(result,6);
+            } catch(ArgumentException ex) { return new {message=ex.Message}; }
         }
     }
 }

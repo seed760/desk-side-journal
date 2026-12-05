@@ -348,8 +348,12 @@ namespace ZhihuPet
             return selection;
         }
 
-        private bool CurrentAgreements(StoredPersona p,AgreementSelection selection,DateTime now)
-        { return selection==null || selection.Pages.Count==0 && selection.InnerPages.Count==0 || selection.PermissionRevision==Zhihu.Revision && selection.Current(p,now); }
+        internal bool CurrentAgreements(StoredPersona p,AgreementSelection selection,DateTime now)
+        {
+            if (selection==null || selection.Pages.Count==0 && selection.InnerPages.Count==0 &&
+                selection.ToolPages.Count==0 && selection.ActiveToolAgreements.Count==0) return true;
+            return selection.PermissionRevision==Zhihu.Revision && selection.Current(p,now);
+        }
 
         private static void CarryLetterAgreements(AgreementSelection selection,HashSet<string> evidence,ref string binding,ref ReadingAccess read)
         {

@@ -124,7 +124,9 @@ namespace ZhihuPet
                 !String.IsNullOrWhiteSpace(node.Text) && node.Text.Length <= MaxMemoryText &&
                 !String.IsNullOrWhiteSpace(node.Source) && Enum.IsDefined(typeof(MemoryKind), node.Kind) &&
                 node.Kind != MemoryKind.Identity && node.UpdatedUtc != default(DateTime) &&
-                (!IsPostMemory(node.Kind) || (ZhihuOfficialClient.IsPostUrl(node.Url) &&
+                (!IsPostMemory(node.Kind) || node.Kind==MemoryKind.Letter && node.Source==OpportunityLetterSource &&
+                    (node.Binding==null || node.ReadAccess!=null) && (node.Url==null || PublicWebsiteSession.AllowedAddress(node.Url)) ||
+                    (ZhihuOfficialClient.IsPostUrl(node.Url) &&
                     (!String.IsNullOrEmpty(node.Binding) || (node.Kind == MemoryKind.Reading && node.LearningKind == "discussion"))) ||
                     (node.Kind == MemoryKind.Letter && node.Source == OccasionLetterSource && node.Binding != null &&
                         node.ReadAccess != null && ZhihuOfficialClient.IsChatSourceUrl(node.Url)) ||

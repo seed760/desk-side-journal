@@ -83,8 +83,9 @@ namespace ZhihuPet
             AutomationProperties.SetAutomationId(knowledgeCard, "KanshanKnowledge");
             knowledgeCard.BorderThickness = new Thickness(1); knowledgeCard.Padding = new Thickness(10, 6, 8, 7);
             knowledgeCard.Visibility = Visibility.Hidden;
-            knowledgeCard.MouseEnter += delegate { knowledgeHide.Stop(); };
-            knowledgeCard.MouseLeave += delegate { if (knowledgeCard.IsVisible) knowledgeHide.Start(); };
+            knowledgeCard.MouseEnter += delegate { PauseKnowledgeTimer(); };
+            knowledgeCard.MouseLeave += delegate { StartKnowledgeTimer(); };
+            InputManager.Current.PreProcessInput += ObserveKnowledgeInput;
             scene.Children.Add(knowledgeCard);
             knowledgeHide.Tick += delegate { HideKnowledge(); };
             knowledgeClock.Tick += delegate { OnReadingClock(); };
@@ -96,17 +97,17 @@ namespace ZhihuPet
             };
             IsVisibleChanged += delegate {
                 UpdateSpeakingAvailability();
-                DelayKnowledge(); if (!IsVisible) HideKnowledge();
+                if (!IsVisible) InterruptKnowledge();
             };
         }
 
-        void SpeakingActivityChanged(string activityName) { UpdateSpeakingAvailability(); DelayKnowledge(); }
+        void SpeakingActivityChanged(string activityName) { UpdateSpeakingAvailability(); }
 
         void KnowledgePreferenceChanged()
         {
             ++knowledgeRequest;
-            HideKnowledge();
-            DelayKnowledge();
+            waitingKnowledge.RemoveAll(n => !n.Manual);
+            if (visibleKnowledge != null && !visibleKnowledge.Manual) HideKnowledge();
         }
 
         IntPtr OnPowerMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -155,6 +156,7 @@ namespace ZhihuPet
         {
             var old = awakeSession;
             awakeSession = null;
+            InterruptKnowledge();
             SaveSpeechProgress(at);
             nextSpeech = nextKnowledge = TimeSpan.MaxValue;
             if (bubbleLetter != null && activeReminder == null) { bubbleTimer.Stop(); bubble.Visibility = Visibility.Hidden; }
@@ -193,7 +195,7 @@ namespace ZhihuPet
             return !token.IsCancellationRequested && awakeSession != null;
         }
 
-        void DelayKnowledge() { nextIdleCard = knowledgeTime.Elapsed.Add(TimeSpan.FromMinutes(1)); }
+        void DelayKnowledge() { nextIdleCard = knowledgeTime.Elapsed.Add(TimeSpan.FromSeconds(2)); }
 
         TimeSpan AfterMinutes(int min, int max)
         { return knowledgeTime.Elapsed.Add(TimeSpan.FromSeconds(random.Next(min * 60, max * 60 + 1))); }
@@ -244,6 +246,7 @@ namespace ZhihuPet
             var now = knowledgeTime.Elapsed;
             try
             {
+                PresentWaitingKnowledge();
                 if (now >= nextRead && prefs.AllowZhihuReading && panel.ZhihuAccount.ReadingScope != null && !reading)
                 {
                     if (panel.Reader.ModelAvailable)
@@ -262,16 +265,27 @@ namespace ZhihuPet
                 if (!letterDue && now < nextKnowledge) return;
                 // An occupied desk defers an already-due knowledge card. It must not
                 // consume another 10–45 minutes merely because the journal is still open.
-                if (!letterDue && !prefs.MuteKnowledge && !CanOfferKnowledge()) return;
+                if (!letterDue && !prefs.MuteKnowledge) {
+                    if (fetchingKnowledge || knowledgeCard.IsVisible || waitingKnowledge.Count != 0) return;
+                    string reason = KnowledgeWait(false);
+                    if (reason != null) {
+                        panel.Knowledge.NoteEvent(false, "等空位", reason);
+                        return;
+                    }
+                }
                 if (letterDue) nextSpeech = TimeSpan.MaxValue;
                 else nextKnowledge = TimeSpan.MaxValue;
                 SaveSpeechProgress(knowledgeTime.Elapsed);
                 bool waitingForChat = false;
+                bool factFinished = prefs.MuteKnowledge;
                 try
                 {
                     if (!letterDue)
                     {
-                        if (CanOfferKnowledge()) await OfferKnowledgeAsync(session.Token);
+                        if (!prefs.MuteKnowledge) {
+                            factFinished = true; // On provider failure, follow the normal cooldown.
+                            factFinished = await OfferKnowledgeAsync(session.Token);
+                        }
                     }
                     else if (!prefs.MuteLetters && prefs.ModelInitiative)
                     {
@@ -285,7 +299,8 @@ namespace ZhihuPet
                     {
                         now = knowledgeTime.Elapsed;
                         if (letterDue) nextSpeech = now + (waitingForChat ? TimeSpan.FromMinutes(2) : SpeechDelay(true));
-                        else nextKnowledge = now + SpeechDelay(false);
+                        else if (nextKnowledge == TimeSpan.MaxValue)
+                            nextKnowledge = factFinished ? now + SpeechDelay(false) : now;
                         SaveSpeechProgress(now);
                     }
                 }
@@ -305,7 +320,7 @@ namespace ZhihuPet
             }
             outcome = LetterOutcome.Changed;
             try {
-                var letter = await panel.Reader.PrepareOpportunityAsync(opening,prefs.AllowZhihuReading,
+                var letter = await panel.Reader.PrepareOpportunityAsync(opening,
                     panel.CurrentReplyExposure(),token,reason => outcome=reason);
                 if (!CanFinishSpeech(token) || prefs.MuteLetters || !prefs.ModelInitiative) return false;
                 if (PresentShare(letter)) outcome = LetterOutcome.Delivered;
@@ -324,32 +339,19 @@ namespace ZhihuPet
             return true;
         }
 
-        bool CanShareIdleKnowledge()
-        {
-            return IsVisible && !prefs.Sleeping && !pressing && !IsMouseOver &&
-                !menuOpen && !panel.IsVisible && !panel.IsMiniChatVisible && !panel.IsPocketVisible && !panel.FocusSessionRunning &&
-                !panel.IsBrowsingZhihu && (weather == null || !weather.IsVisible) && bubble.Visibility != Visibility.Visible;
-        }
-
-        bool CanOfferKnowledge()
-        {
-            return !cleaned && !fetchingKnowledge && !prefs.MuteKnowledge && !knowledgeCard.IsVisible &&
-                knowledgeTime.Elapsed >= nextIdleCard && CanShareIdleKnowledge();
-        }
-
-        async Task OfferKnowledgeAsync(CancellationToken token)
+        async Task<bool> OfferKnowledgeAsync(CancellationToken token)
         {
             int request = ++knowledgeRequest;
             var card = await panel.Knowledge.PreviewAsync(token);
-            if (!CanFinishSpeech(token) || request != knowledgeRequest || !CanOfferKnowledge()) return;
+            if (!CanFinishSpeech(token) || request != knowledgeRequest || prefs.MuteKnowledge) return false;
             bool share = await panel.Reader.ShouldShareKnowledgeAsync(card, token);
-            if (!CanFinishSpeech(token) || request != knowledgeRequest || !CanOfferKnowledge()) return;
-            if (share)
-            {
-                DisplayKnowledge(card);
-                panel.Knowledge.Shown(card);
+            if (!CanFinishSpeech(token) || request != knowledgeRequest || prefs.MuteKnowledge) return false;
+            if (!share) {
+                panel.Knowledge.Declined(card);
+                return true;
             }
-            else panel.Knowledge.Declined(card);
+            QueueKnowledge(card, false);
+            return false; // The next interval starts on actual display, even if delivery has to wait.
         }
 
         void AccountSourceChanged()
@@ -367,9 +369,9 @@ namespace ZhihuPet
             fetchingKnowledge = true;
             try
             {
-                var card = await panel.Knowledge.NextAsync(knowledgeLifetime.Token);
+                var card = await panel.Knowledge.PreviewAsync(knowledgeLifetime.Token, true);
                 if (cleaned || !IsVisible || prefs.Sleeping) return;
-                DisplayKnowledge(card);
+                QueueKnowledge(card, true);
             }
             catch (OperationCanceledException) { }
             catch (Exception) { if (!cleaned && manual) ShowBubble("这条小知识暂时打不开，稍后再点看山试试。", 5); }
@@ -390,7 +392,7 @@ namespace ZhihuPet
             AutomationProperties.SetName(originalLink, "打开知乎原帖：" + card.Title);
             knowledgeCard.Visibility = Visibility.Visible;
             knowledgeHide.Stop();
-            if (!knowledgeCard.IsMouseOver) knowledgeHide.Start();
+            if (!knowledgeCard.IsMouseOver) StartKnowledgeTimer();
         }
 
         void OpenKnowledgeOriginal()
@@ -402,12 +404,14 @@ namespace ZhihuPet
         void HideKnowledge()
         {
             knowledgeHide.Stop();
+            visibleKnowledge = null;
             knowledgeCard.Visibility = Visibility.Hidden;
             originalLink.Tag = null;
         }
 
         void StopKnowledge()
         {
+            InputManager.Current.PreProcessInput -= ObserveKnowledgeInput;
             panel.ZhihuAccount.Changed -= AccountSourceChanged;
             panel.ReadingPreferenceChanged -= ReadingPreferenceChanged;
             panel.KnowledgePreferenceChanged -= KnowledgePreferenceChanged;

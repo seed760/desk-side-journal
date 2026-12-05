@@ -3,12 +3,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -83,15 +80,13 @@ namespace ZhihuPet
 
     public sealed partial class WeatherWindow : Window
     {
-        private static readonly HttpClient Client = MakeClient();
         private readonly HttpClient http;
         private readonly Func<CancellationToken, Task<WeatherPlace>> deviceLocation;
         private readonly DevicePermissions permissions;
-        private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 128 * 1024, RecursionLimit = 16 };
         private CancellationTokenSource activeQuery;
         private string activeKind;
         private bool closing, opened;
-        private readonly string cacheFile;
+        private readonly string weatherDirectory;
         private readonly TextBox city = Paper.Input();
         private readonly ComboBox matches = Paper.Choice();
         private readonly TextBlock status = Paper.Text("", 13, Paper.Soft);
@@ -101,8 +96,8 @@ namespace ZhihuPet
         private readonly Border card;
         private WeatherReading latest;
 
-        public WeatherWindow(string dataDirectory) : this(dataDirectory, Client, WeatherLocation.ReadWindows, null) { }
-        internal WeatherWindow(string directory, DevicePermissions access) : this(directory, Client, WeatherLocation.ReadWindows, access) { }
+        public WeatherWindow(string dataDirectory) : this(dataDirectory, LocalWeather.Client, WeatherLocation.ReadWindows, null) { }
+        internal WeatherWindow(string directory, DevicePermissions access) : this(directory, LocalWeather.Client, WeatherLocation.ReadWindows, access) { }
 
         internal WeatherWindow(string dataDirectory, HttpClient http, Func<CancellationToken, Task<WeatherPlace>> deviceLocation,
             DevicePermissions access = null)
@@ -111,7 +106,7 @@ namespace ZhihuPet
             this.deviceLocation = deviceLocation;
             var directory = dataDirectory ?? ProjectStorage.PrepareDefault();
             permissions = access ?? new DevicePermissions(directory);
-            cacheFile = Path.Combine(directory, "weather.json");
+            weatherDirectory = directory;
             Title = "知乎娘 · 查天气";
             Width = 420; MinWidth = 340; Height = 375; MinHeight = 305;
             FontFamily = Paper.Face; UseLayoutRounding = true;
@@ -172,12 +167,6 @@ namespace ZhihuPet
             };
         }
 
-        private static HttpClient MakeClient()
-        {
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            return new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
-                { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 128 * 1024 };
-        }
         private static Grid Pair(Control input, Button action)
         {
             var g = new Grid(); g.ColumnDefinitions.Add(Paper.Col(true)); g.ColumnDefinitions.Add(Paper.Col());
@@ -222,7 +211,7 @@ namespace ZhihuPet
                 if (place == null)
                 {
                     Feedback("正在估算网络所在城市…");
-                    var ip = await Get<NetworkCity>(WeatherLocation.CityUrl, token);
+                    var ip = await LocalWeather.Get<NetworkCity>(http, WeatherLocation.CityUrl, token);
                     place = WeatherLocation.FromNetwork(ip);
                     if (place == null) throw new WeatherLocationException("暂时无法估算所在城市，可以手动选择。");
                 }
@@ -255,7 +244,7 @@ namespace ZhihuPet
             await RunQuery("search", "正在查找城市…", async token =>
             {
                 string uri = "https://geocoding-api.open-meteo.com/v1/search?count=8&language=zh&format=json&name=" + Uri.EscapeDataString(query);
-                var body = await Get<CityMatches>(uri, token);
+                var body = await LocalWeather.Get<CityMatches>(http, uri, token);
                 var results = (body.results ?? new List<WeatherPlace>()).Where(p => p != null && p.Valid).ToList();
                 if (results.Count == 0)
                 {
@@ -277,39 +266,16 @@ namespace ZhihuPet
 
         private async Task ReadForecast(WeatherPlace place, CancellationToken token)
         {
-            string uri = string.Format(CultureInfo.InvariantCulture,
-                "https://api.open-meteo.com/v1/forecast?latitude={0:R}&longitude={1:R}&current=temperature_2m,weather_code&temperature_unit=celsius&timezone=Asia%2FShanghai",
-                place.latitude.Value, place.longitude.Value);
-            var observation = await Get<WeatherResponse>(uri, token);
+            var result = await LocalWeather.Forecast(http, place, token);
             token.ThrowIfCancellationRequested();
-            var result = new WeatherReading { Place = place, Observation = observation,
-                SavedUtc = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture) };
-            if (!result.Valid) throw new InvalidDataException();
             latest = result;
             RenderReading(false);
             Feedback("");
-            try { SaveCache(); }
+            try { LocalWeather.Store(weatherDirectory, result); }
             catch (IOException) { Feedback("天气已取得，本次结果未能保存到本机。", true); }
             catch (UnauthorizedAccessException) { Feedback("天气已取得，本机缓存目录不可写。", true); }
         }
 
-        private async Task<T> Get<T>(string url, CancellationToken token) where T : class
-        {
-            using (var response = await http.GetAsync(url, token))
-            {
-                if ((int)response.StatusCode == 429) throw new InvalidOperationException("天气服务繁忙，请稍后再试。");
-                response.EnsureSuccessStatusCode();
-                var data = await response.Content.ReadAsStringAsync();
-                token.ThrowIfCancellationRequested();
-                T result;
-                try { result = json.Deserialize<T>(data); }
-                catch (FormatException) { throw new InvalidDataException(); }
-                catch (OverflowException) { throw new InvalidDataException(); }
-                catch (InvalidCastException) { throw new InvalidDataException(); }
-                if (result == null) throw new InvalidDataException();
-                return result;
-            }
-        }
         private async Task RunQuery(string kind, string progress, Func<CancellationToken, Task> request)
         {
             if (closing || activeKind == kind) return;
@@ -376,13 +342,10 @@ namespace ZhihuPet
         private void LoadCache()
         {
             Feedback("");
-            if (!File.Exists(cacheFile)) return;
             try
             {
-                if (new FileInfo(cacheFile).Length > 64 * 1024) throw new InvalidDataException();
-                var cached = json.Deserialize<WeatherReading>(File.ReadAllText(cacheFile, Encoding.UTF8));
-                if (cached == null || !cached.Valid) throw new InvalidDataException();
-                latest = cached;
+                latest = LocalWeather.ReadCache(weatherDirectory);
+                if (latest == null) return;
                 RenderReading(true);
             }
             catch (Exception ex)
@@ -392,18 +355,6 @@ namespace ZhihuPet
                     ex is InvalidOperationException || ex is UnauthorizedAccessException)) throw;
                 Feedback("上次的天气记录无法读取，可以重新查询。", true);
             }
-        }
-        private void SaveCache()
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(cacheFile));
-            string temporary = cacheFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(temporary, json.Serialize(latest), new UTF8Encoding(false));
-                if (File.Exists(cacheFile)) File.Replace(temporary, cacheFile, null);
-                else File.Move(temporary, cacheFile);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
         internal static string Describe(int code)
         {

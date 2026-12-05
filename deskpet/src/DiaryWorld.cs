@@ -304,7 +304,7 @@ namespace ZhihuPet
                 migrated=EnsureDiaryAddresses(owner);
                 var archive=new DiaryArchive(this,owner);
                 var batch=NewDiaryBatch(s,owner,archive);
-                Func<DiaryEvidence,bool> marked=e=>e.Entry!=null && (e.Entry.DiaryMarked || e.Partner.DiaryMarked);
+                Func<DiaryEvidence,bool> marked=e=>e.OriginLetter!=null ? e.OriginLetter.DiaryMarked : e.Entry!=null && (e.Entry.DiaryMarked || e.Partner.DiaryMarked);
                 var pending=archive.Ordered.Where(e=>!e.Considered && (!markedOnly || marked(e))).ToList();
                 int limit=Math.Max(1,Math.Min(80,maxSources));
                 var ordinary=archive.World.Revision%2==0 ? pending.AsEnumerable().Reverse() : pending.AsEnumerable();
@@ -314,6 +314,7 @@ namespace ZhihuPet
                 var nearby=new HashSet<int>(fresh.SelectMany(e=>Enumerable.Range(Math.Max(0,e.Order-3),e.Order-Math.Max(0,e.Order-3))));
                 batch.Previous=archive.Ordered.Where(e=>nearby.Contains(e.Order) && !freshIds.Contains(e.Id)).Take(16).ToList();
                 var targets=new HashSet<string>(fresh.Where(e=>e.Entry!=null).SelectMany(e=>new[]{e.Entry.DiaryReviewTarget,e.Partner.DiaryReviewTarget}).Where(id=>id!=null));
+                targets.UnionWith(fresh.Where(e=>e.OriginLetter!=null && e.OriginLetter.DiaryReviewTarget!=null).Select(e=>e.OriginLetter.DiaryReviewTarget));
                 var pairedIds=new HashSet<string>(fresh.Where(e=>e.Partner!=null).Select(e=>e.Partner.DiaryMessageId));
                 batch.Pages=archive.World.Pages.Where(p=>targets.Contains(p.Id)).Concat(archive.World.Pages.Where(p=>p.EvidenceIds.Any(pairedIds.Contains)))
                     .Concat(archive.World.Pages.Where(p=>p.Strength>70).OrderByDescending(p=>p.Strength)).Distinct().Take(14).ToList();

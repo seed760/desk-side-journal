@@ -34,7 +34,7 @@ namespace ZhihuPet
             GradeRow(reading, "她自己看知乎", p => p.ReadingGrade, (p, v) => p.ReadingGrade = v,
                 new[] { "不主动看", "半自动", "自主阅读" },
                 new[] { "暂停后台选帖，仍可手动一起看知乎。", "本机按兴趣挑帖，她读摘录、写心得，再决定想不想分享。",
-                    "当前由她选择来源和候选帖子，也可跳过。自主连续翻页将在后续接入。" },
+                    "她能从知乎首页或热榜打开网页、翻页和接着读，也能随时离开。已授权整站时读登录页，也可用公开访客页。两种网页都关闭时，仅从可用的知乎接口选帖。" },
                 delegate { ReadingChoiceSaved(true); });
             GradeRow(reading, "看山小知识", p => p.KnowledgeGrade, (p, v) => p.KnowledgeGrade = v,
                 new[] { "不自动弹", "本机挑", "她来决定" },

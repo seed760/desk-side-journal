@@ -13,6 +13,7 @@ namespace ZhihuPet
         private static void Check(bool ok,string message) { if(!ok) throw new Exception(message); }
         private static async Task Run(string dir)
         {
+            new DesktopPreferences {AllowPublicBrowsing=false, AllowZhihuReading=true}.Save(dir);
             var json=new JavaScriptSerializer();
             var token=CancellationToken.None;
             var account=new ZhihuAccountService(dir,new ZhihuOfficialClient((u,k,t)=>

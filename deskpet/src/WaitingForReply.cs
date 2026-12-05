@@ -90,6 +90,7 @@ namespace ZhihuPet
     internal sealed class WaitingAssessment
     {
         internal readonly string Id=Guid.NewGuid().ToString("N");
+        internal readonly WeatherAccessReceipt WeatherAccess=new WeatherAccessReceipt();
         internal string SourceId,PreviousId,PreviousReviewId,Binding,Context,Text,Choice,Response,Reason;
         internal QuietLetterSeed QuietSeed;
         internal AgreementSelection Agreements;
@@ -260,7 +261,7 @@ namespace ZhihuPet
                     var receipt=MakeDiaryReceipt(p,diary.Value,new[]{page.Id});
                     return !receipt.ExcludeFromContext && receipt.ReadingScope==null && receipt.ProfilePermissions==null;
                 }).Select(page=>{a.Evidence.Add(page.NotebookSource==null ? page.Id : page.NotebookSource.Id);return CloseDiaryThought(page);}).ToList();
-                var weather=DesktopOccasion.FromDesk(this,now).FirstOrDefault(o=>o.Kind=="weather");
+                string weather=AllowsOccasion("weather") ? LocalWeather.CachedContext(DataDirectory,now,a.WeatherAccess) : null;
                 long? minutes=anchor==null ? (long?)null : Math.Max(0,(online-anchor.OnlineStart)/TimeSpan.TicksPerMinute);
                 if (anchor!=null && minutes>0 && later==0 && !anchor.UnansweredBondRecorded) a.UnansweredMinutes=minutes;
                 var last=p.LastWaitReview;
@@ -272,7 +273,7 @@ namespace ZhihuPet
                     last_review=last!=null && last.SourceId==a.SourceId ? new {last.Feeling,last.Reason,last.Response,last.Action,
                         time=BeijingTime.FromUtc(last.AtUtc).ToString("yyyy-MM-dd HH:mm")} : null,
                     situation=DescribeLetterSituation(p,now,a.Agreements),diary=memories,
-                    agenda=AllowsOccasion("agenda") ? AgendaChat.Read(DataDirectory) : null,weather=weather==null ? null : weather.Fact
+                    agenda=AllowsOccasion("agenda") ? AgendaChat.Read(DataDirectory) : null,weather=weather
                 });
                 return a;
             });
@@ -280,7 +281,7 @@ namespace ZhihuPet
 
         private bool WaitingCurrent(CompanionState s,WaitingAssessment a)
         {
-            if (!CurrentModel(s,a.Model) || !SameReadingPersona(s,a.Persona) || sendGate.CurrentCount==0 ||
+            if (!a.WeatherAccess.Current || !CurrentModel(s,a.Model) || !SameReadingPersona(s,a.Persona) || sendGate.CurrentCount==0 ||
                 s.ConversationRevision!=a.Revision || Zhihu.Revision!=a.AccountRevision) return false;
             var p=s.Character(s.PersonaId);
             if (!CurrentAgreements(p,a.Agreements,DateTime.UtcNow)) return false;
@@ -316,7 +317,7 @@ namespace ZhihuPet
                 DialogueBond.Record(p,a.Bond,joy);
                 if (w!=null && a.Bond.WaitingEvidence) w.UnansweredBondRecorded=true;
             }
-            p.LastWaitReview=new WaitReview {Id=a.Id,IndependentSilence=a.QuietSeed!=null,SourceId=a.SourceId,EvidenceIds=a.Evidence.ToArray(),AtUtc=now.ToUniversalTime(),Online=a.Online,Response=a.Response,Action=a.Choice,Reason=a.Reason,
+            p.LastWaitReview=new WaitReview {Id=a.Id,IndependentSilence=a.QuietSeed!=null,SourceId=a.SourceId,EvidenceIds=a.Evidence.ToArray(),AtUtc=now.ToUniversalTime(),Online=a.Online,Response=a.Response,Action=a.Choice,Reason=a.WeatherAccess.UsedDeviceLocation ? null : a.Reason,
                 Feeling=a.Mood==null ? null : a.Mood.first};
         }
 
@@ -398,7 +399,8 @@ namespace ZhihuPet
                     if (a.UnansweredMinutes.HasValue && direction=="hurt" && String.IsNullOrWhiteSpace(userQuote))
                         a.Bond=new BondChange {TurnId="wait/"+a.SourceId,AtUtc=a.SourceAt,Change=-1,
                             Quote="她的话送出后，桌宠在线等了 "+a.UnansweredMinutes.Value+" 分钟，期间未收到新消息。"};
-                } else if (witness!=null && userQuote.Length<=96 && witness.PictureId==null) {
+                } else if (witness!=null && userQuote.Length<=96 && witness.PictureId==null &&
+                    witness.ReadingScope==null && witness.ProfilePermissions==null && witness.ProfileRequestKey==null) {
                     // Reuse the originating dialogue receipt: re-reading one promise cannot move the score twice.
                     var q=new ChatEntry {Role="user",Content=witness.Content,LearningId=witness.LearningId??witness.DiaryMessageId,SentAtUtc=witness.SentAtUtc};
                     a.Bond=GroundBond(q,direction,userQuote);

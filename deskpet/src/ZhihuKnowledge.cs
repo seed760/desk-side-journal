@@ -35,6 +35,7 @@ namespace ZhihuPet
         private readonly List<ZhihuKnowledgeCard> seeds = ZhihuKnowledgeSeeds.Create();
         private readonly List<string> seen = new List<string>();
         private readonly List<string> declined = new List<string>();
+        private readonly List<KnowledgeEvent> recentEvents = new List<KnowledgeEvent>();
         private List<ZhihuKnowledgeCard> online = new List<ZhihuKnowledgeCard>();
         private bool loaded;
         private bool liveThisRun;
@@ -65,12 +66,12 @@ namespace ZhihuPet
 
         // Opening a card never waits for the network. A single refresh updates the following cards.
         public Task<ZhihuKnowledgeCard> NextAsync(CancellationToken token)
-        { return ChooseAsync(false, token); }
+        { return ChooseAsync(false, true, token); }
 
-        internal Task<ZhihuKnowledgeCard> PreviewAsync(CancellationToken token)
-        { return ChooseAsync(true, token); }
+        internal Task<ZhihuKnowledgeCard> PreviewAsync(CancellationToken token, bool manual = false)
+        { return ChooseAsync(!manual, false, token); }
 
-        private Task<ZhihuKnowledgeCard> ChooseAsync(bool preview, CancellationToken token)
+        private Task<ZhihuKnowledgeCard> ChooseAsync(bool automatic, bool markShown, CancellationToken token)
         {
             return Task.Run(() => {
                 lock (gate)
@@ -78,11 +79,11 @@ namespace ZhihuPet
                     token.ThrowIfCancellationRequested();
                     if (!loaded) LoadCache();
                     DateTime now = utcNow();
-                    var hot = HotCard(now, preview);
+                    var hot = HotCard(now, automatic);
                     BeginHotRefresh(now, token);
                     if (hot != null)
                     {
-                        if (!preview) RememberDisplay(hot.Url);
+                        if (markShown) Shown(hot, true);
                         return hot;
                     }
                     if (refresh.IsCompleted && now >= retryUtc && now - fetchedUtc >= TimeSpan.FromHours(12))
@@ -96,10 +97,10 @@ namespace ZhihuPet
                     var candidates = new List<ZhihuKnowledgeCard> { seeds[0] };
                     candidates.AddRange(online.Where(card => !curated.Contains(card.Url)));
                     candidates.AddRange(seeds.Skip(1));
-                    ZhihuKnowledgeCard chosen = candidates.OrderBy(card => preview ? declined.IndexOf(ZhihuOfficialClient.PostKey(card.Url)) : -1)
+                    ZhihuKnowledgeCard chosen = candidates.OrderBy(card => automatic ? declined.IndexOf(ZhihuOfficialClient.PostKey(card.Url)) : -1)
                         .ThenBy(card => SeenPosition(card.Url)).First();
                     bool fromFeed = !curated.Contains(chosen.Url);
-                    if (!preview) RememberDisplay(chosen.Url);
+                    if (markShown) Shown(chosen, true);
                     return new ZhihuKnowledgeCard {
                         Title = chosen.Title, Text = chosen.Text, Author = chosen.Author, Url = chosen.Url,
                         SourceLabel = fromFeed ? (liveThisRun ? "知乎日报 · 原文摘句" : "日报缓存 · 原文摘句") : "知乎 · 本地精选"
@@ -108,9 +109,13 @@ namespace ZhihuPet
             }, token);
         }
 
-        internal void Shown(ZhihuKnowledgeCard card)
+        internal void Shown(ZhihuKnowledgeCard card, bool manual = false)
         {
-            lock (gate) RememberDisplay(card.Url);
+            lock (gate) {
+                if (!loaded) LoadCache();
+                RememberDisplay(card.Url);
+                NoteEvent(manual, "已显示", null, card.Url);
+            }
         }
 
         internal void Declined(ZhihuKnowledgeCard card)
@@ -120,6 +125,21 @@ namespace ZhihuPet
                 string key = ZhihuOfficialClient.PostKey(card.Url);
                 declined.Remove(key); declined.Add(key);
                 if (declined.Count > 12) declined.RemoveAt(0);
+                NoteEvent(false, "略过", null, card.Url);
+            }
+        }
+
+        internal void NoteEvent(bool manual, string outcome, string reason, string url = null)
+        {
+            lock (gate) {
+                if (!loaded) LoadCache();
+                var last = recentEvents.LastOrDefault();
+                if (outcome == "等空位" && last != null && last.Manual == manual && last.Outcome == outcome &&
+                    last.Reason == reason && last.Url == url) return;
+                recentEvents.Add(new KnowledgeEvent { UtcTicks = utcNow().Ticks, Manual = manual,
+                    Outcome = outcome, Reason = reason, Url = url });
+                if (recentEvents.Count > 32) recentEvents.RemoveAt(0);
+                SaveCache();
             }
         }
 
@@ -130,7 +150,6 @@ namespace ZhihuPet
             seen.RemoveAll(previous => ZhihuOfficialClient.PostKey(previous) == key);
             seen.Add(url);
             if (seen.Count > 40) seen.RemoveAt(0);
-            SaveCache();
         }
 
         private int SeenPosition(string url)
@@ -262,6 +281,7 @@ namespace ZhihuPet
                 var state = new JavaScriptSerializer().Deserialize<Cache>(File.ReadAllText(cachePath, Encoding.UTF8));
                 if (state == null) return;
                 if (state.Seen != null) seen.AddRange(state.Seen.Where(ZhihuOfficialClient.IsPostUrl).Distinct().Take(40));
+                if (state.Events != null) recentEvents.AddRange(state.Events.Where(e => e != null).Take(32));
                 if (state.Cards == null) return;
                 online = state.Cards.Where(card => card != null && IsOriginalUrl(card.Url) &&
                     !String.IsNullOrWhiteSpace(card.Text) && card.Text.Length <= 64 &&
@@ -285,7 +305,7 @@ namespace ZhihuPet
             string temp = cachePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                var data = new Cache { UtcTicks = fetchedUtc.Ticks, Cards = online, Seen = seen };
+                var data = new Cache { UtcTicks = fetchedUtc.Ticks, Cards = online, Seen = seen, Events = recentEvents };
                 File.WriteAllText(temp, new JavaScriptSerializer().Serialize(data), new UTF8Encoding(false));
                 if (File.Exists(cachePath)) File.Replace(temp, cachePath, null);
                 else File.Move(temp, cachePath);
@@ -302,6 +322,13 @@ namespace ZhihuPet
 
         private sealed class Feed { public List<Story> stories { get; set; } public List<Story> top_stories { get; set; } }
         private sealed class Story { public long id { get; set; } public int type { get; set; } public string title { get; set; } public string body { get; set; } }
-        private sealed class Cache { public List<ZhihuKnowledgeCard> Cards { get; set; } public List<string> Seen { get; set; } public long UtcTicks { get; set; } }
+        private sealed class KnowledgeEvent {
+            public long UtcTicks { get; set; }
+            public bool Manual { get; set; }
+            public string Outcome { get; set; }
+            public string Reason { get; set; }
+            public string Url { get; set; }
+        }
+        private sealed class Cache { public List<ZhihuKnowledgeCard> Cards { get; set; } public List<string> Seen { get; set; } public long UtcTicks { get; set; } public List<KnowledgeEvent> Events { get; set; } }
     }
 }

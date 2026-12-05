@@ -285,7 +285,7 @@ namespace ZhihuPet
         {
             if (activeReminder != null || String.IsNullOrWhiteSpace(text)) return;
             StopLetterBubbles();
-            HideKnowledge();
+            InterruptKnowledge();
             DelayKnowledge();
             bubble.Background = DesktopBalloon.Speech;
             bubble.BorderBrush = DesktopBalloon.Outline;
@@ -494,7 +494,7 @@ namespace ZhihuPet
         internal void OpenPage(string route)
         {
             panel.NoteDesktopInput();
-            HideKnowledge(); DelayKnowledge();
+            DelayKnowledge();
             DismissTools();
             if (prefs.Sleeping && route != "notices") ToggleSleep();
             CloseCompactWeather();
@@ -596,7 +596,7 @@ namespace ZhihuPet
 
         private void ShowWeatherPocket()
         {
-            HideKnowledge(); DelayKnowledge();
+            DelayKnowledge();
             DismissTools();
             panel.HideCompacts();
             if (panel.IsVisible) panel.Hide();

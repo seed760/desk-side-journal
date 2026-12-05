@@ -524,6 +524,7 @@ namespace ZhihuPet
                 bool officialTextChat = toolChat && CompletionEndpoint(api.BaseUrl).Host.Equals("developer.zhihu.com",StringComparison.OrdinalIgnoreCase) &&
                     !requestedTool();
                 using (var tools=toolChat && !officialTextChat ? new ChatToolConversation(this,atStart,persona,accountRevision,usage,question.PreviousVisibleLengths) : null) {
+                var weatherAccess=tools==null ? new WeatherAccessReceipt() : tools.WeatherAccess;
                 ChatEntry answer;
                 int promptTokens=0;
                 Action<int> reportUsage=count => {
@@ -584,7 +585,7 @@ namespace ZhihuPet
                         if (diarySource.ProfilePermissions!=null) requestedProfilePermissions.UnionWith(diarySource.ProfilePermissions);
                     }
                     context[0]["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
-                    AddLiveAgenda(context);
+                    AddLiveAgenda(context,weatherAccess:weatherAccess);
                     bool personalChat = !forwarded && image == null && discussion == null;
                     string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
                     context[0]["content"] += timeline.Describe(userText,personalChat,letterStatus);
@@ -657,9 +658,11 @@ namespace ZhihuPet
                     string conversationSystem = context[0]["content"];
                     if (personalChat && !inChat && !persona.PauseEmotionalContinuity)
                         context[0]["content"]+=OwnSpeechFeeling.TagGuide;
-                    Func<bool,Task<string>> write=json=>tools!=null
-                        ? tools.ReplyAsync(endpoint,api,key,context,json,requestedTool,cancellation)
-                        : RequestReply(endpoint,api.Model,key,context,cancellation,image:image,jsonReply:json,thinkingMode:api.ThinkingMode,onPromptTokens:reportUsage);
+                    Func<bool,Task<string>> write=json=>{
+                        weatherAccess.Check();
+                        return tools!=null ? tools.ReplyAsync(endpoint,api,key,context,json,requestedTool,cancellation)
+                            : RequestReply(endpoint,api.Model,key,context,cancellation,image:image,jsonReply:json,thinkingMode:api.ThinkingMode,onPromptTokens:reportUsage);
+                    };
                     if (inChat) {
                         var spoken = await RequestSpokenReactionAsync(json => {
                             context[0]["content"] = conversationSystem + ReactionInstructions(json,offerFeeling,offerBond) +
@@ -685,6 +688,7 @@ namespace ZhihuPet
                     if (selfWords==null && inChat && moodReceipt!=null) selfWords=moodReceipt.Own;
                     if ((tools==null || !tools.Used) && timeline.Contradicts(reply)) {
                         cancellation.ThrowIfCancellationRequested();
+                        weatherAccess.Check();
                         if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
                         context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
                         try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation,thinkingMode:api.ThinkingMode,onPromptTokens:reportUsage).ConfigureAwait(false); }
@@ -748,6 +752,7 @@ namespace ZhihuPet
                 Access(s => {
                     cancellation.ThrowIfCancellationRequested();
                     if (tools!=null) tools.CheckUsage(cancellation);
+                    weatherAccess.Check();
                     CheckDirectUsage(directSearch,directImage,cancellation);
                     if (boundWeb || search!=null || lookup != null || discussion != null || answer.ReadingScope != null) CheckZhihuAccount(accountRevision, cancellation);
                     if (!CanUseProfileEntry(answer, Zhihu.ReadingScope))
@@ -869,7 +874,7 @@ namespace ZhihuPet
             string scope, List<MemoryNode> recalled, out bool usesScopedHistory, bool sharedPost = false, int[] previousVisibleLengths = null,
             ISet<string> requestedProfilePermissions = null, bool imageAttached = false, bool? forwardedQuote = null,
             Action<SharedMoment> usingRelationship = null, ChatTemporalContext timeline = null, DateTime? sentAtUtc = null,
-            ConversationHistoryLines historyLines = null)
+            ConversationHistoryLines historyLines = null,bool proactive=false)
         {
             usesScopedHistory = false;
             var messages = new List<Dictionary<string, string>>();
@@ -926,11 +931,16 @@ namespace ZhihuPet
                     (history[i+1].Sources == null || history[i+1].Sources.Count == 0))
                     lastOwnMessage = history[i].Content;
                 if (pairs.Count == 0) lastReplyWasQuestion = ConversationVoice.EndsWithQuestion(reply);
+                if (timeline != null && history[i].PictureId != null)
+                    question += "\n【用户当时附了一张图片，本段记录只提供文字。】";
+                bool hadReplyImage=timeline!=null && reply==history[i+1].Content && !unrelatedReading &&
+                    (history[i+1].PictureId!=null || history[i+1].Artwork!=null);
                 if (timeline != null && reply.Length > 0 && reply == history[i+1].Content && history[i+1].Sources != null) {
                     var links = ChatSource.Displayed(history[i+1].Sources).Select(s => new { title=Clip(s.Title,160), url=s.Url,
                         excerpt=String.IsNullOrWhiteSpace(s.Excerpt) ? null : Clip(s.Excerpt,400) }).ToArray();
                     if (links.Length>0) reply += "\n【随这条回复附上的来源链接和摘录】" + Serializer().Serialize(links);
                 }
+                if (hadReplyImage) reply += "\n【知乎娘当时随这条回复发了一张图片。】";
                 if (timeline != null) {
                     timeline.NoteHistory(history[i],history[i+1],i == history.Count - 2);
                     question = timeline.Label("用户发送",history[i].SentAtUtc,question);
@@ -953,8 +963,8 @@ namespace ZhihuPet
             }
             bool useDefaultExamples = persona.Id == "default" && persona.Prompt == defaultPersona &&
                 persona.CompletedRounds == 0 && history.Count == 0;
-            messages.Add(Message("system", ConversationVoice.SystemPrompt(persona.Prompt, useDefaultExamples,
-                lastReplyWasQuestion, zhihuConnected) + (ChatReplyBubbles.Requested(input)
+            messages.Add(Message("system", (proactive ? persona.Prompt : ConversationVoice.SystemPrompt(persona.Prompt, useDefaultExamples,
+                lastReplyWasQuestion, zhihuConnected)) + (!proactive && ChatReplyBubbles.Requested(input)
                     ? "\n对方这次明确提到分条，直接用独占一行的 [[next]] 实际发几条给对方。"
                     : "")));
             SharedMoment relationshipSource = null;
@@ -977,7 +987,8 @@ namespace ZhihuPet
                 if (latestLetter.ReadAccess != null && requestedProfilePermissions != null)
                     requestedProfilePermissions.UnionWith(latestLetter.ReadAccess.Sources);
                 input = "【你刚发给主人的来信，可以接着这句话聊】" +
-                    Serializer().Serialize(new { title = latestLetter.Title, sent = timeline == null ? null : timeline.Stamp(latestLetter.SentAtUtc),
+                    Serializer().Serialize(new { title = latestLetter.Title, source=latestLetter.Reference??LetterLink(latestLetter),
+                        attached_link=LetterLink(latestLetter)!=null, sent = timeline == null ? null : timeline.Stamp(latestLetter.SentAtUtc),
                         letter = Clip(latestLetter.Body, MaxLetterBodyLength) }) +
                     "\n【主人回复】" + input;
             }
@@ -1247,7 +1258,7 @@ namespace ZhihuPet
         }
 
         private T Access<T>(Func<CompanionState, T> action, bool persist = false, Func<T,bool> persistIf = null,
-            bool cleanPictures = false, ChatImageAttachment newPicture = null, ChatEntry sharePictureWith = null)
+            bool cleanPictures = false, ChatImageAttachment newPicture = null, ChatEntry sharePictureWith = null,Func<ChatLetter> letterForPicture=null)
         {
             // Keep short read/modify/write transactions atomic, also across two app processes.
             using (var mutex = new Mutex(false, mutexName))
@@ -1283,10 +1294,16 @@ namespace ZhihuPet
                     {
                         // Only the user turn returned by this locked transaction can acquire media.
                         var pictureTurn = result as ChatEntry;
-                        if (newPicture != null) pictureTurn.PictureId = StoreChatPicture(newPicture);
+                        string savedPicture=null;
+                        var pictureLetter=letterForPicture==null ? null : letterForPicture();
+                        if (newPicture!=null && (pictureTurn!=null || pictureLetter!=null)) {
+                            savedPicture=StoreChatPicture(newPicture);
+                            if (pictureLetter!=null) pictureLetter.PictureId=savedPicture;
+                            else pictureTurn.PictureId=savedPicture;
+                        }
                         if (sharePictureWith != null) sharePictureWith.PictureId = pictureTurn.PictureId;
                         try { SaveState(statePath, state); }
-                        catch { if (newPicture != null) RemoveChatPicture(pictureTurn.PictureId); throw; }
+                        catch { if (savedPicture != null) RemoveChatPicture(savedPicture); throw; }
                         if (cleanPictures) SweepChatPictures(state);
                         NotifyContextUsage();
                     }

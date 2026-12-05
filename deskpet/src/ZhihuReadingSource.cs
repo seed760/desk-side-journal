@@ -47,7 +47,7 @@ namespace ZhihuPet
         {
             lock (gate)
                 return new ReadingSource { Scope = ReadingScope, Revision = revision,
-                    Favorites = favorites == null ? new List<ZhihuPost>() : favorites.ToList() };
+                    Favorites = favorites == null || !ProfileAccess("favorites") ? new List<ZhihuPost>() : favorites.ToList() };
         }
 
         internal Task<List<ZhihuPost>> SearchForReading(int expectedRevision, string topic, CancellationToken token)

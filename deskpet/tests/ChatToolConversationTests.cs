@@ -322,7 +322,7 @@ internal static class ChatToolConversationTests
 
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
-            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"browse_public_web","fetch_image","mark_diary","open_diary","read_chat_context","read_zhihu_profile","search_chat_history","search_diary","search_history","search_images","search_public","send_image"}) &&
+            Check(names.OrderBy(s=>s).SequenceEqual(new[]{"browse_public_web","fetch_image","mark_diary","open_diary","read_chat_context","read_local_weather","read_zhihu_profile","search_chat_history","search_diary","search_history","search_images","search_public","send_image"}) &&
                 (string)p["reasoning_effort"]=="high" && ((string)Messages(p).Last()["content"]).Contains("搜搜柯南"),
                 "Mixed colloquial message and the available tools reach the default official model");
             return Calls(Call("go","search_public",new {query="柯南",source="web"}));
@@ -444,7 +444,7 @@ internal static class ChatToolConversationTests
         api.Next(Speech("嗯，古河渚。"));
         await send("上次那张是小鸟游六花，我想看的是古河渚。");
         const string imageQuery="古河渚 (Nagisa Furukawa) CLANNAD";
-        string[] imageNames={"fetch_image","mark_diary","open_diary","read_chat_context","search_chat_history","search_diary","search_images","send_image"};
+        string[] imageNames={"fetch_image","mark_diary","open_diary","read_chat_context","read_local_weather","search_chat_history","search_diary","search_images","send_image"};
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
             Check(names.OrderBy(n=>n).SequenceEqual(imageNames),"Pictures are the only external tools; local history remains available");
@@ -494,7 +494,7 @@ internal static class ChatToolConversationTests
             new DesktopPreferences{ModelImages=false,ModelSearch=!profileOnly,ModelProfile=profileOnly,AllowPublicBrowsing=false}.Save(dir);
             api.Expected.Enqueue(p=>{
                 var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]).ToArray();
-                Check(names.SequenceEqual((profileOnly ? new[]{"read_zhihu_profile"} : new[]{"search_public","search_history"})
+                Check(names.SequenceEqual(new[]{"read_local_weather"}.Concat(profileOnly ? new[]{"read_zhihu_profile"} : new[]{"search_public","search_history"})
                     .Concat(new[]{"search_chat_history","read_chat_context","search_diary","open_diary","mark_diary"})),"Only local history, diary and user-enabled external schemas are advertised");
                 return Calls(Call("unavailable","send_image",new{id="portrait"}));
             });
@@ -563,7 +563,7 @@ internal static class ChatToolConversationTests
         restart.StopMemoryLearning();
         api.Expected.Enqueue(p=>{
             var schemas=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>((Dictionary<string,object>)d["function"])["name"]).ToArray();
-            Check(schemas.SequenceEqual(new[]{"search_chat_history","read_chat_context","search_diary","open_diary","mark_diary"}),"History and diary work with all external capabilities off");
+            Check(schemas.SequenceEqual(new[]{"read_local_weather","search_chat_history","read_chat_context","search_diary","open_diary","mark_diary"}),"History and diary work with all external capabilities off");
             return Calls(Call("locate","search_chat_history",new{query=clue,date="2025-07-23",role="user"}));
         });
         string id=null;
@@ -681,6 +681,175 @@ internal static class ChatToolConversationTests
         }
         account.StopFavoritesSync();
     }
+    private static async Task LetterFromReadPost(string dir, ChatApi api, bool sendLink, bool correctDraft=false)
+    {
+        const string thought="原来逆着折会冒出这么多毛边。";
+        var account=new ZhihuAccountService(dir,new ZhihuOfficialClient((u,k,t)=>Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+        var pet=new CompanionService("喜欢纸艺。",dir,account);
+        pet.StopMemoryLearning();
+        pet.SaveProfile(null,"本机","http://127.0.0.1:8450","archive","",true);
+        new DesktopPreferences{AllowZhihuReading=false, ModelProfile=false, ModelBond=false, AllowPublicBrowsing=false}.Save(dir);
+        try {
+            await account.ConnectAsync("fictional-reading",None);
+            account.SetProfileAccess("favorites",true);
+            var old=new ReadingEntry{Scope=account.ReadingScope+"."+pet.ActivePersona.Id,Title="试着横折信纸",Topic="手工",Reason="翻收藏",
+                Url="https://www.zhihu.com/question/49/answer/62",Summary="纸纹顺着光最容易看见。",Reflection=thought,
+                ReadUtc=DateTime.UtcNow.AddYears(-1),ProfileSource="favorites",WantsToShare=false};
+            File.WriteAllText(Path.Combine(dir,"zhihu-reading.json"),Json.Serialize(new {Entries=new[]{old}}));
+            using (var reader=new ZhihuReadingService(pet)) {
+                api.Expected.Enqueue(p=>{
+                    string schema=Json.Serialize(p["tools"]), initial=Json.Serialize(Messages(p));
+                    Check(schema.Contains("list_read_posts") && schema.Contains("search_diary") && schema.Contains("read_local_weather") &&
+                        !schema.Contains("browse_public_web") && !initial.Contains(thought) && initial.Contains("开口机会"),
+                        "A genuine letter opportunity can look up the archive without a forced nominee or a synthetic user question.");
+                    return Calls(Call("list","list_read_posts",new {query="横折"}));
+                });
+                api.Expected.Enqueue(p=>{
+                    Check(Result(p).Contains("answer/62") && !Result(p).Contains(thought),"Letter can find the year-old title by browsing the archive.");
+                    return Calls(Call("opened","open_read_post",new {id="answer/62"}));
+                });
+                api.Expected.Enqueue(p=>{
+                    Check(Result(p).Contains(thought) && Result(p).Contains(old.Url),"Only opening the archive entry returns the original thought and source.");
+                    if (correctDraft) return Speech("横纹这事还真有点意思。\n[[next]]\n我再想想。");
+                    return Speech(Json.Serialize(new {choice="continue",text="折纸的时候我又想起那个毛边了。",reference_url=old.Url,
+                        link_url=sendLink ? old.Url : null}));
+                });
+                if (correctDraft) api.Expected.Enqueue(p=>{
+                    var messages=Messages(p);
+                    var results=messages.Where(m=>Equals(m["role"],"tool")).ToArray();
+                    Check(!p.ContainsKey("tools") && results.Length==2 && results.Select(m=>(string)m["tool_call_id"]).SequenceEqual(new[]{"list","opened"}) &&
+                        ((string)results[1]["content"]).Contains(thought) && Json.Serialize(messages).Contains("横纹这事还真有点意思") && pet.Transcript.Count==0,
+                        "The corrective request has the draft and actual archive observations, with no callable tools or prematurely delivered speech.");
+                    return Speech(Json.Serialize(new {choice="continue",text="折纸的时候我又想起那个毛边了。",reference_url=old.Url}));
+                });
+                int before=api.Requests;
+                var draft=await reader.PrepareOpportunityAsync(LetterOpening.Either,null,None,r=>{});
+                Check(api.Requests-before==(correctDraft ? 4 : 3) && api.Expected.Count==0,
+                    "One archive directory call and one actual open suffice; a malformed draft uses just one extra request.");
+                Check(draft!=null && pet.Transcript.Count==0 && reader.MarkShown(draft) && !reader.MarkShown(draft),
+                    "A letter using old reading material is delivered once independently of new reading permission.");
+                var visible=pet.Transcript.Single();
+                Check(visible.Role=="letter" && visible.Content=="折纸的时候我又想起那个毛边了。" &&
+                    (sendLink ? visible.Sources!=null && visible.Sources.Single().Url==old.Url : visible.Sources==null) &&
+                    pet.CountUnreadLetters(false)==1 && reader.ArchiveEntry("answer/62").SharedUtc.HasValue,
+                    "Sharing a thought and attaching its source are independent decisions, with one unread letter.");
+                var saved=CompanionService.ReadState(Path.Combine(dir,"companion.json")).Character(pet.ActivePersona.Id).Letters.Single();
+                Check(saved.Reference!=null && saved.Reference.Url==old.Url && saved.ReadAccess.Sources.Contains("favorites"),
+                    "A delivered source stays traceable even if the visible letter has no link.");
+                if (!sendLink) {
+                    api.Expected.Enqueue(p=>{
+                        Check(Json.Serialize(Messages(p)).Contains(old.Url),"A user following up on a link-free thought can recover its real address.");
+                        return Speech("就是那篇纸纹的。");
+                    });
+                    await pet.SendTurnAsync("你说的那篇还有出处吗？",None,DateTime.UtcNow,null);
+                }
+                account.SetProfileAccess("favorites",false);
+                Check(!pet.Transcript.Any(t=>t.Role=="letter") && reader.ArchiveEntry("answer/62")==null &&
+                    pet.CountUnreadLetters(false)==0,"Revoking the source hides its letter, even when the user never saw a link.");
+            }
+        } finally {account.StopFavoritesSync();}
+    }
+
+    private static async Task WaitingAfterReading(string dir,ChatApi api,string basis)
+    {
+        var now=DateTime.UtcNow;
+        const string secret="收藏摘录里的薄荷色火车票", promise="留给你的那张纸我已经扔了。";
+        var account=new ZhihuAccountService(dir,new ZhihuOfficialClient((u,k,t)=>Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+        var pet=new CompanionService("喜欢纸艺。",dir,account);
+        pet.StopMemoryLearning(); pet.SaveProfile(null,"本机","http://127.0.0.1:8450","archive","",true);
+        new DesktopPreferences{AllowZhihuReading=false,ModelProfile=false,AllowPublicBrowsing=false,SpeechOnlineTicks=TimeSpan.FromMinutes(15).Ticks}.Save(dir);
+        try {
+            await account.ConnectAsync("fictional-reading",None);
+            account.SetProfileAccess("favorites",true);
+            var statePath=Path.Combine(dir,"companion.json");
+            var state=CompanionService.ReadState(statePath); var owner=state.Character(state.PersonaId);
+            var at=now.AddMinutes(-30);
+            owner.Turns.Add(new ChatEntry{Role="user",Content="我等会试试那张纸。",DiaryMessageId="user-paper",SentAtUtc=at});
+            owner.Turns.Add(new ChatEntry{Role="assistant",Content="想听你讲讲。",DiaryMessageId="answer-paper",SentAtUtc=at,DiaryShown=new[]{-1}});
+            owner.ChatWait=new WaitingForReply{SourceId="answer-paper",AtUtc=at,OnlineStart=0};
+            if(basis!="unanswered") {
+                owner.Turns.Add(new ChatEntry{Role="user",Content=promise,DiaryMessageId="user-later",SentAtUtc=now.AddMinutes(-7)});
+                owner.Turns.Add(new ChatEntry{Role="assistant",Content="嗯。",DiaryMessageId="answer-later",SentAtUtc=now.AddMinutes(-6),DiaryShown=new[]{-1}});
+            }
+            owner.CompletedRounds=owner.Turns.Count/2; File.WriteAllText(statePath,Json.Serialize(state));
+            var old=new ReadingEntry{Scope=account.ReadingScope+"."+owner.Id,Title="票根",Topic="手工",Reason="翻收藏",
+                Url="https://www.zhihu.com/question/49/answer/62",Summary=secret,Reflection="票背的字很细。",ReadUtc=at.AddYears(-1),ProfileSource="favorites"};
+            File.WriteAllText(Path.Combine(dir,"zhihu-reading.json"),Json.Serialize(new {Entries=new[]{old}}));
+            using (var reader=new ZhihuReadingService(pet,()=>now)) {
+                api.Next(Calls(Call("private-read","open_read_post",new{id="answer/62"})));
+                api.Expected.Enqueue(p=>{
+                    Check(Result(p).Contains(secret),"The wait judgment has actually consulted an additional protected source.");
+                    return Speech(Json.Serialize(new {choice="quiet",response="unknown",keep_waiting=true,
+                        reason=basis=="dialogue" ? secret : null,mood=new {first="失落",strength="轻",reason=secret},
+                        rapport="hurt",basis=basis=="declared_unanswered" ? "unanswered" : basis,
+                        user_quote=basis=="dialogue" ? promise : basis=="foreign" ? secret : ""}));
+                });
+                LetterOutcome outcome=LetterOutcome.None;
+                var result=await reader.PrepareOpportunityAsync(LetterOpening.Either,null,None,r=>outcome=r);
+                var saved=CompanionService.ReadState(statePath).Character(owner.Id);
+                Check(result==null && outcome==LetterOutcome.Declined && saved.LastWaitReview!=null && saved.LastWaitReview.Feeling=="失落" &&
+                    String.IsNullOrEmpty(saved.LastWaitReview.Reason),"Mixed-source mood is kept without either a nested or top-level private explanation.");
+                var changes=saved.BondChanges??new List<BondChange>();
+                Check(basis=="dialogue" ? changes.Count==1 && changes[0].Quote==promise :
+                    basis=="unanswered" ? changes.Count==1 && changes[0].WaitingEvidence && changes[0].Quote.Contains("15 分钟") : changes.Count==0,
+                    "Only an actual local utterance or a verified unanswered interval can move rapport: "+basis);
+                account.SetProfileAccess("favorites",false);
+                Check(!(pet.MoodJournalFor(owner.Id,now).Status??"").Contains(secret) && !File.ReadAllText(statePath).Contains(secret),
+                    "The withdrawn excerpt cannot appear in a permanent mood explanation or a relationship quote.");
+            }
+        } finally {account.StopFavoritesSync();}
+    }
+
+    private static async Task LetterFromBrowser(string dir, ChatApi api, string interrupt)
+    {
+        var pet=new CompanionService("喜欢走路。",dir);
+        pet.StopMemoryLearning();
+        var profile=pet.ActiveProfile;
+        pet.SaveProfile(profile.Id,profile.Name,profile.BaseUrl,profile.Model,"BROWSER-FIXTURE",true);
+        var prefs=new DesktopPreferences {SearchGrade=UsageGrade.Off,ImageGrade=UsageGrade.Autonomous,ModelProfile=false,ModelBond=false};
+        prefs.Save(dir);
+        var pages=new Pages();
+        pet.OpenPublicBrowser=d=>pages;
+        api.Expected.Enqueue(p=>{
+            var defs=Json.Serialize(p["tools"]);
+            Check(defs.Contains("browse_public_web") && defs.Contains("send_image") && !defs.Contains("search_public"),
+                "Proactive browser and image tools follow the same usage grades as a normal reply.");
+            return Calls(Call("river","browse_public_web",new{url=Pages.Next}));
+        });
+        if (interrupt=="permission") pages.AfterRead=()=>{prefs.AllowPublicBrowsing=false; prefs.Save(dir);};
+        else if (interrupt=="chat") {
+            api.Next(Speech("我也喜欢蓝的。"));
+            pages.AfterRead=()=>pet.SendTurnAsync("我把信纸换成蓝色了。",None,DateTime.UtcNow,null).GetAwaiter().GetResult();
+        } else {
+            api.Expected.Enqueue(p=>{
+                Check(Result(p).Contains("pageimg1"),"The letter sees the actual visitor image candidate.");
+                return Calls(Call("pixels","fetch_image",new{id="pageimg1"}));
+            });
+            api.Expected.Enqueue(p=>{
+                Check(Json.Serialize(Messages(p).Last()["content"]).Contains("data:image/png;base64,"),"Letter writer receives the decoded image.");
+                return Calls(Call("enclose","send_image",new{id="pageimg1"}));
+            });
+            api.Next(Speech(Json.Serialize(new {choice="continue",text=""})));
+        }
+        using (var reader=new ZhihuReadingService(pet)) {
+            ReadingShare letter=null;
+            try { letter=await reader.PrepareOpportunityAsync(LetterOpening.Either,null,None,r=>{}); }
+            catch (OperationCanceledException) { if(interrupt==null) throw; }
+            Check(pages.Closed && pages.Reads.SequenceEqual(new[]{Pages.Next}) && api.Expected.Count==0,
+                "Each proactive browser operation receives only the expected requests and releases its visitor tab.");
+            if (interrupt==null) {
+                Check(letter!=null && pet.Transcript.Count==0 && reader.MarkShown(letter),"An image-only letter can be delivered with no caption.");
+                var item=pet.Transcript.Single();
+                Check(item.Role=="letter" && item.PictureId!=null && item.Sources==null &&
+                    File.Exists(pet.ChatPicturePath(item.PictureId)) && pet.CountUnreadLetters(false)==1 &&
+                    new CompanionService("喜欢走路。",dir).Transcript.Single().PictureId==item.PictureId,
+                    "A proactive photo survives restart without a forced link, extra user question or extra letter.");
+            } else Check(letter==null && !pet.Transcript.Any(t=>t.Role=="letter") && pet.CountUnreadLetters(false)==0 &&
+                pet.History.Count==(interrupt=="chat" ? 2 : 0) && !pet.GetMemoryNodes(pet.ActivePersona.Id).Any(n=>n.Kind==MemoryKind.Letter),
+                "A revoked browser or actual new user message invalidates the draft before delivery.");
+        }
+    }
+
     private static async Task FitToolResults(string dir,ChatApi api)
     {
         var pet=new CompanionService("工具窗口",dir);
@@ -940,6 +1109,85 @@ internal static class ChatToolConversationTests
             "A grounded later reaction commits once alongside the diary, including when the writer leaves every page unchanged: "+pet.MemoryLearningStatus);
     }
 
+    private static async Task LocalObservation(string dir,ChatApi api)
+    {
+        var pet=new CompanionService("同桌",dir);
+        pet.StopMemoryLearning();
+        var profile=pet.ActiveProfile;
+        pet.SaveProfile(profile.Id,profile.Name,profile.BaseUrl,profile.Model,"WEATHER-FIXTURE",true);
+        new DesktopPreferences{MuteWeatherLetters=true}.Save(dir);
+        DateTime now=DateTime.UtcNow;
+        var reading=new WeatherReading {Place=WeatherLocation.Approximate("西湖区","manual",30.2,120.1),SavedUtc=now.ToString("o"),
+            Observation=new WeatherResponse {timezone="Asia/Shanghai",current=new WeatherNow {
+                time=BeijingTime.FromUtc(now).ToString("yyyy-MM-dd'T'HH:mm"),temperature_2m=11.5,weather_code=61}}};
+        LocalWeather.Store(dir,reading);
+        api.Expected.Enqueue(p=>{
+            var system=(string)Messages(p)[0]["content"];
+            Check(system.Contains("西湖区") && system.Contains("11.5℃") && system.Contains("小雨") && !system.Contains("120.1"),
+                "Normal chat sees the current place, dated observation and no coordinates with proactive weather off");
+            return Calls(Call("weather","read_local_weather",new{}));
+        });
+        api.Expected.Enqueue(p=>{
+            string receipt=(string)Messages(p).Last()["content"];
+            Check(receipt.Contains("西湖区") && receipt.Contains("小雨") && receipt.Contains("北京时间"),"The actual tool result is returned to the conversation");
+            return Speech("西湖区这会儿在下小雨。");
+        });
+        var answer=await pet.SendTurnAsync("我这里天气怎么样？",None,now,null);
+        Check(answer.Content.Contains("小雨") && api.Expected.Count==0,"Weather tool round trip completed");
+        var permission=new DevicePermissions(dir);
+        permission.Set(DeviceFeature.Location,true);
+        reading.Place=WeatherLocation.Approximate("核验城市","ip",30.2,120.1);
+        LocalWeather.Store(dir,reading);
+        int saved=pet.History.Count;
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p)[0]["content"]).Contains("核验城市"),"Authorized network city was offered to the chat model");
+            permission.Set(DeviceFeature.Location,false);
+            return Speech("核验城市在下雨。");
+        });
+        bool cancelled=false;
+        try { await pet.SendTurnAsync("纸伞要带吗？",None,now.AddMinutes(1),null); }
+        catch (OperationCanceledException) { cancelled=true; }
+        Check(cancelled && pet.History.Count==saved,"Revoking device location while the model thinks cancels the response before it is stored");
+
+        string letterDir=Path.Combine(dir,"proactive");
+        var pen=new CompanionService("同桌",letterDir);
+        pen.StopMemoryLearning();
+        pen.SaveProfile(null,"本机","http://127.0.0.1:8450","fixture","",true);
+        var prefs=new DesktopPreferences {MuteWeatherLetters=true,ModelProfile=false,ModelBond=false};
+        prefs.Save(letterDir);
+        var letterPermission=new DevicePermissions(letterDir);
+        letterPermission.Set(DeviceFeature.Location,true);
+        LocalWeather.Store(letterDir,reading);
+        using (var reader=new ZhihuReadingService(pen)) {
+            api.Expected.Enqueue(p=>{
+                Check(!Json.Serialize(p["tools"]).Contains("read_local_weather") && !Json.Serialize(Messages(p)).Contains("核验城市"),
+                    "Muting weather excludes both the actual weather and tool from a spontaneous opportunity");
+                return Speech(Json.Serialize(new {choice="continue",text="有一点想和你说话。"}));
+            });
+            var muted=await reader.PrepareOpportunityAsync(LetterOpening.Either,null,None,r=>{});
+            Check(muted!=null,"A muted source still allows an unrelated letter");
+        }
+        letterDir=Path.Combine(dir,"proactive-allowed");
+        pen=new CompanionService("同桌",letterDir);
+        pen.StopMemoryLearning();
+        pen.SaveProfile(null,"本机","http://127.0.0.1:8450","fixture","",true);
+        prefs.MuteWeatherLetters=false; prefs.Save(letterDir);
+        letterPermission=new DevicePermissions(letterDir);
+        letterPermission.Set(DeviceFeature.Location,true);
+        LocalWeather.Store(letterDir,reading);
+        using (var reader=new ZhihuReadingService(pen)) {
+            api.Expected.Enqueue(p=>{
+                Check(Json.Serialize(p["tools"]).Contains("read_local_weather") && Json.Serialize(Messages(p)).Contains("核验城市"),
+                    "An enabled letter receives the authorized cache and the weather tool");
+                return Speech(Json.Serialize(new {choice="continue",text="窗边似乎听得清雨声。"}));
+            });
+            var draft=await reader.PrepareOpportunityAsync(LetterOpening.Either,null,None,r=>{});
+            Check(draft!=null,"Expected a weather-informed draft");
+            letterPermission.Set(DeviceFeature.Location,false);
+            Check(!reader.MarkShown(draft) && pen.CountUnreadLetters(false)==0,"Revocation after a letter was drafted prevents its delivery");
+        }
+    }
+
     public static void Main()
     {
         var dir=Path.Combine(Path.GetTempPath(),"Deskpet-chat-tools-"+Guid.NewGuid().ToString("N"));
@@ -951,10 +1199,19 @@ internal static class ChatToolConversationTests
             SearchOriginals(Path.Combine(dir,"originals"),api).GetAwaiter().GetResult();
             ReadCompactedTopic(Path.Combine(dir,"topic-originals"),api).GetAwaiter().GetResult();
             ReadOldPost(Path.Combine(dir,"read-archive"),api).GetAwaiter().GetResult();
+            LetterFromReadPost(Path.Combine(dir,"letter-aside"),api,false).GetAwaiter().GetResult();
+            LetterFromReadPost(Path.Combine(dir,"letter-link"),api,true).GetAwaiter().GetResult();
+            LetterFromReadPost(Path.Combine(dir,"letter-correct"),api,false,true).GetAwaiter().GetResult();
+            foreach (var basis in new[]{"unanswered","dialogue","foreign","declared_unanswered"})
+                WaitingAfterReading(Path.Combine(dir,"wait-"+basis),api,basis).GetAwaiter().GetResult();
+            LetterFromBrowser(Path.Combine(dir,"letter-photo"),api,null).GetAwaiter().GetResult();
+            LetterFromBrowser(Path.Combine(dir,"letter-revoked"),api,"permission").GetAwaiter().GetResult();
+            LetterFromBrowser(Path.Combine(dir,"letter-interrupted"),api,"chat").GetAwaiter().GetResult();
             FitToolResults(Path.Combine(dir,"tool-window"),api).GetAwaiter().GetResult();
             DiaryFromChat(Path.Combine(dir,"diary"),api).GetAwaiter().GetResult();
             GradedNotebookFromChat(Path.Combine(dir,"graded-notebook"),api).GetAwaiter().GetResult();
             DiaryRecoversMissingFeeling(Path.Combine(dir,"diary-feeling"),api).GetAwaiter().GetResult();
+            LocalObservation(Path.Combine(dir,"local-weather"),api).GetAwaiter().GetResult();
             Console.WriteLine("Normal chat tool protocol, source/receipt persistence, scope revocation, retries, fallback and quick mode passed.");
         }} catch (Exception ex) {
             Console.Error.WriteLine(ex.GetType().Name+" "+ex.Message);

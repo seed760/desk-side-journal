@@ -23,6 +23,7 @@ namespace ZhihuPet
         public List<ChatSource> Links { get; set; }
         public List<ChatSource> Images { get; set; }
         public List<PublicWebsiteControl> Controls { get; set; }
+        public ZhihuPost Post { get; set; }
     }
 
     // One tool conversation owns one guest tab. Continuing a long page keeps its DOM and scroll position.

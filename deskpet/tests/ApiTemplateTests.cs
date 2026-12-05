@@ -114,7 +114,7 @@ internal static class ApiTemplateTests
             Usage(root, "公开搜索", "快速查询").IsChecked = true;
             Usage(root, "搜图与发图", "关闭").IsChecked = true;
             Usage(root, "她自己看知乎", "自主阅读").IsChecked = true;
-            Check(VisibleMessage(root, "连续翻页", "后续"), "Autonomous reading states its currently available behavior");
+            Check(VisibleMessage(root, "翻页", "公开访客页", "知乎接口"), "Autonomous reading explains navigation and the fallback when browser access is off");
             Usage(root, "她自己看知乎", "半自动").IsChecked = true;
             Usage(root, "看山小知识", "本机挑").IsChecked = true;
             Usage(root, "公开网页", "关闭").IsChecked = true;

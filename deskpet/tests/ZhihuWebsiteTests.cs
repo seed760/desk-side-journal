@@ -257,7 +257,8 @@ namespace ZhihuPet
                     if(addr.TrimEnd('/')==owner || addr==owner+"?from=home") html+="<div class=ProfileHeader><a href='"+owner+"/edit'>编辑个人资料</a><span class='ProfileHeader-name' "+(showName ? "" : "hidden")+">本人昵称</span><div class='UserAvatarEditor ProfileHeader-avatar'>"+
                         "<img class='Avatar Avatar--large UserAvatar-inner' "+(showAvatar ? "" : "hidden")+" width=64 height=64 src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Crect width='64' height='64' fill='red'/%3E%3C/svg%3E\"></div></div>"+
                         "<a href='"+Post+"'>实际可见原帖</a><a href='https://example.org'>外站内容</a><div hidden>看不见的内容</div>";
-                    else html+="<div class=ProfileHeader><span class=ProfileHeader-name>别人昵称</span></div><article>"+new string('甲',3300)+"第二段里真实文字</article>";
+                    else html+="<div class=ProfileHeader><span class=ProfileHeader-name>别人昵称</span></div><article><h1>墨痕</h1><p>这页的原文。</p><p>"+
+                        new string('甲',3300)+"第二段里真实文字</p></article><aside>相关推荐文案</aside>";
                     e.Response=core.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html+"</main></html>")),200,"OK","Content-Type: text/html; charset=utf-8");
                 };
             };
@@ -286,6 +287,9 @@ namespace ZhihuPet
             var next=await ZhihuWebsite.ReadOnDesktop(dir,Self,Post,2,false,CancellationToken.None,ready);
             Check(next.Url==Post && next.Text.Contains("第二段里真实文字") && next.ProfileName==null && !next.Describe(2).Contains("本人主页公开 ID"),
                 "Other pages can be paginated without reporting their names as the owner's identity");
+            Check(next.Post!=null && next.Post.Url==Post && next.Post.Title=="墨痕" && next.Post.Summary.StartsWith("这页的原文。") &&
+                !next.Post.Summary.Contains("相关推荐") && page.Post==null,
+                "The same rendered page exposes a verified article excerpt to autonomous reading, keeping profiles and sidebars apart");
             int prior=visits.Count;
             owner="https://www.zhihu.com/people/switched";
             try { await ZhihuWebsite.ReadOnDesktop(dir,Self,Post,1,false,CancellationToken.None,ready); throw new Exception("Switched owner read page"); }

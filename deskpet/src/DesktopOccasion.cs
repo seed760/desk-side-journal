@@ -95,12 +95,8 @@ namespace ZhihuPet
             }
             if (pet.AllowsOccasion("weather")) {
                 try {
-                    var file = new FileInfo(Path.Combine(pet.DataDirectory,"weather.json"));
-                    if (file.Exists && file.Length <= 65536) {
-                        var saved = new JavaScriptSerializer().Deserialize<WeatherReading>(File.ReadAllText(file.FullName,Encoding.UTF8));
-                        var weather = FromWeather(saved,pet.DataDirectory,now);
-                        if (weather != null) occasions.Add(weather);
-                    }
+                    var weather = FromWeather(LocalWeather.ReadCache(pet.DataDirectory),pet.DataDirectory,now);
+                    if (weather != null) occasions.Add(weather);
                 } catch (Exception ex) { if (!Unreadable(ex)) throw; }
             }
             if (pet.AllowsOccasion("time")) {
@@ -116,20 +112,16 @@ namespace ZhihuPet
 
         private static DesktopOccasion FromWeather(WeatherReading reading, string directory, DateTime now)
         {
-            if (reading == null || !reading.Valid) return null;
+            if (!LocalWeather.Fresh(reading,now)) return null;
             var place = reading.Place;
-            if (place.Source != "manual" &&
-                ((place.Source != "windows" && place.Source != "ip") || new DevicePermissions(directory).Get(DeviceFeature.Location) != true)) return null;
+            if (!LocalWeather.Allowed(place,new DevicePermissions(directory).Get(DeviceFeature.Location))) return null;
             var seen = reading.Observation.BeijingObservationTime();
-            DateTimeOffset stored = DateTimeOffset.Parse(reading.SavedUtc,CultureInfo.InvariantCulture);
             var wall = BeijingTime.FromUtc(now);
             var city = ShortLabel(place.name,12);
             var current = reading.Observation.current;
             double temp = current.temperature_2m.Value;
             string conditions = WeatherWindow.Describe(current.weather_code.Value);
-            if (!seen.HasValue || city == null || seen.Value > wall || wall-seen.Value>TimeSpan.FromHours(2) ||
-                stored.UtcDateTime>now || now-stored.UtcDateTime>TimeSpan.FromHours(2) ||
-                Double.IsNaN(temp) || temp < -95 || temp > 65 || conditions.Contains("代码")) return null;
+            if (city==null) return null;
             string observed = seen.Value.ToString(seen.Value.Date == wall.Date ? "HH:mm" : "M月d日 HH:mm",CultureInfo.InvariantCulture);
             string fact = city+" "+observed+" 的天气记录是"+conditions+"，"+
                 temp.ToString("0.#",CultureInfo.InvariantCulture)+"℃。";

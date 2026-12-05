@@ -57,7 +57,7 @@ namespace ZhihuPet
                 Account = new ZhihuAccountService(path, client);
                 Companion = new CompanionService("你喜欢玩游戏。", path, Account);
                 if (configureModel) ConfigureModel();
-                Model = input => Task.FromResult(Decision(true));
+                Model = input => Task.FromResult(Decision(true, ReflectionRequests == 1));
             }
 
             internal void ConfigureModel()
@@ -74,11 +74,11 @@ namespace ZhihuPet
             }
         }
 
-        private static string Decision(bool share)
+        private static string Decision(bool share,bool? remember=null)
         {
             return new JavaScriptSerializer().Serialize(new {
                 reflection = "比起过关本身，我更好奇作者试错时怎么想到换一种走法。",
-                share = share, letter = share ? "想起你也喜欢找自己的走法。这篇里试错的过程比结果更打动我。" : null
+                remember = remember ?? share, share = share, letter = share ? "想起你也喜欢找自己的走法。这篇里试错的过程比结果更打动我。" : null
             });
         }
 
@@ -626,19 +626,19 @@ namespace ZhihuPet
             string longDraft = new string('长', CompanionService.MaxLetterLength + 1);
             string reflection = "我想再看看它是怎么得出这个结论的。";
             var json = new JavaScriptSerializer();
-            f.Model = input => Task.FromResult(json.Serialize(new { reflection = reflection, share = true, letter = longDraft }));
+            f.Model = input => Task.FromResult(json.Serialize(new { reflection = reflection, remember=false, share = true, letter = longDraft }));
             using (var reader = f.Reader())
             {
                 reader.SetEnabled(true);
                 var result = await reader.ReadAsync(token);
-                Check(result.Entry.Reflection == reflection && !result.Entry.WantsToShare && reader.PrepareShare(true) == null &&
-                    reader.ModelCallsToday == 1, "An oversized post draft stays out of the mail queue but keeps the reflection");
+                Check(result.Entry.Reflection == reflection && result.Entry.WantsToShare && reader.PrepareShare(true) == null &&
+                    reader.ModelCallsToday == 1, "Feeling like sharing is independent of whether an old draft could be posted");
                 string path = Path.Combine(dir, "zhihu-reading.json");
                 var ledger = json.Deserialize<InterruptedLedger>(File.ReadAllText(path));
                 ledger.Entries[0].WantsToShare = true;
                 ledger.Entries[0].LetterText = longDraft;
                 File.WriteAllText(path, json.Serialize(ledger));
-                Check(reader.PrepareShare(true) == null && reader.Recent().Single().ReflectionStatusLabel == "留在手帐" &&
+                Check(reader.PrepareShare(true) == null && reader.Recent().Single().ReflectionStatusLabel == "读时想和你聊聊" &&
                     !f.Companion.Transcript.Any(t => t.Role == "letter"), "Legacy oversized unsent drafts never resurface");
             }
         }
@@ -707,7 +707,7 @@ namespace ZhihuPet
             var active = new ZhihuPost { Url = "https://www.zhihu.com/answer/701", Title = title, Summary = "眼前页面的补充片段。" };
             var sibling = new ZhihuPost { Url = "https://www.zhihu.com/question/555/answer/702", Title = "同题的第二篇回答", Summary = siblingText };
             f.Now = DateTime.UtcNow;
-            f.Model = input => Task.FromResult(new JavaScriptSerializer().Serialize(new { reflection = thought, share = true,
+            f.Model = input => Task.FromResult(new JavaScriptSerializer().Serialize(new { reflection = thought, remember=true, share = true,
                 letter = "看到石壁上那道白痕了。" }));
             f.Search = q => Task.FromResult(Rows(q, 9011));
             server.Start();

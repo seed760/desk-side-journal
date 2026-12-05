@@ -44,7 +44,7 @@ namespace ZhihuPet
             if (activeReminder != null) return;
             var share = bubbleLetter; var parts = letterParts; int index = nextPart;
             StopLetterBubbles();
-            if (parts == null || index >= parts.Length || prefs.MuteLetters || awakeSession == null || !panel.Reader.IsCurrent(share)) return;
+            if (parts == null || index >= parts.Length || prefs.MuteLetters || awakeSession == null || !panel.Reader.CanContinueLetter(share)) return;
             PaintLetterBubble(parts[index], index + 1 < parts.Length);
             bubbleLetter = share; letterParts = parts; nextPart = index + 1;
         }

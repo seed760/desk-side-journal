@@ -88,7 +88,8 @@ namespace ZhihuPet
         private void SweepChatPictures(CompanionState state)
         {
             var retained = new HashSet<string>(state.Characters.SelectMany(p => p.Turns)
-                .Select(t => t.PictureId).Where(IsPictureId), StringComparer.OrdinalIgnoreCase);
+                .Select(t => t.PictureId).Concat(state.Characters.SelectMany(p=>p.Letters??new List<ChatLetter>()).Select(l=>l.PictureId))
+                .Where(IsPictureId), StringComparer.OrdinalIgnoreCase);
             foreach (string folder in AllPictureFolders())
             {
                 try

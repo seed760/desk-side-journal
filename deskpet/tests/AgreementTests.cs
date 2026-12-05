@@ -384,6 +384,44 @@ namespace ZhihuPet
                 "Revoking a source removes even an always-on agreement from both archive and proactive prompts");
         }
 
+        private static void OpportunityWindow(string dir)
+        {
+            var service=new CompanionService("同桌",dir);
+            var owner=new StoredPersona {Diary=new StoredDiary()};
+            DateTime now=new DateTime(2026,12,4,15,58,0,DateTimeKind.Utc);
+            const string words="今天先别提排练。", cue="今晚暂时放下排练。";
+            var page=new DiaryPage {Id="rehearsal",Title="晚上的排练",Text="她想留个安静的晚上",UpdatedAtUtc=now.AddMinutes(-1).ToString("o"),
+                Strength=40,Agreement=new LivingAgreement {Status="active",Until="2026-12-05 00:00",Scope="scene",Kind="boundary",
+                    Speaker="user",Line=cue,Scene="今天晚上",Quotes=new List<AgreementQuote>{new AgreementQuote {Id="u1",Quote=words}}}};
+            owner.Diary.Pages.Add(page);
+            var world=new DiaryWorldSnapshot {Pages=owner.Diary.Pages};
+            var history=new ConversationHistoryLines();
+            Func<string,string,Dictionary<string,string>> message=(role,text)=>new Dictionary<string,string>{{"role",role},{"content",text}};
+            var context=new List<Dictionary<string,string>> {message("system","你们正在聊天。")};
+            Action<int,string,string,string> add=(round,id,role,text)=>{
+                var line=message(role,text);
+                context.Add(line); history.Add(new ConversationHistoryLine {EndIndex=round,Entry=new ChatEntry{DiaryMessageId=id,Role=role},
+                    EvidenceId=id,Message=line});
+            };
+            add(2,"u1","user",words); add(2,"a1","assistant","这段原回答应该跟问题一起移除");
+            add(4,"u2","user",new string('蓝',520)); add(4,"a2","assistant","第二轮");
+            add(6,"u3","user","再坐一会。"); add(6,"a3","assistant","嗯。");
+            context.Add(message("user","这是一份主动开口决定。"));
+            int all=ContextWindowBudget.MeasureMessages(context);
+            Check(CompanionService.FitOpportunityAgreements(owner,world,context,history,"",now,480,all).Pages.Count==0 && history.Count==6,
+                "There is enough room for the genuine original quote; the letter does not repeat the cue.");
+            var catalog=CompanionService.FitOpportunityAgreements(owner,world,context,history,"",now,480,all-1);
+            Check(catalog.Pages.Single().Id==page.Id && context[0]["content"].Contains(cue) && context.All(m=>!m["content"].Contains(words)) &&
+                history.Select(h=>h.EvidenceId).SequenceEqual(new[]{"u3","a3"}) && ContextWindowBudget.MeasureMessages(context)<=all-1,
+                "Dropping the original restores the cue; if the extra cue crosses the limit, another whole older round leaves first.");
+            var toolOnly=new AgreementSelection {PermissionRevision=service.Zhihu.Revision};
+            toolOnly.ToolPages.Add(page); toolOnly.ActiveToolAgreements.Add(page);
+            Check(service.CurrentAgreements(owner,toolOnly,now) && !service.CurrentAgreements(owner,toolOnly,now.AddMinutes(2)),
+                "A letter's only agreement can be one it chose with a tool; its Beijing deadline still invalidates the draft.");
+            owner.Diary.Pages.Clear();
+            Check(!service.CurrentAgreements(owner,toolOnly,now),"Removing a tool-only star invalidates an undelivered draft.");
+        }
+
         public static void Main()
         {
             string dir=Path.Combine(Path.GetTempPath(),"agreements-"+Guid.NewGuid().ToString("N"));
@@ -399,6 +437,7 @@ namespace ZhihuPet
                     PermissionChange(Path.Combine(dir,"scoped"));
                     BudgetSetting(Path.Combine(dir,"budget"),api);
                     RelativeExpiry(Path.Combine(dir,"relative"),api);
+                    OpportunityWindow(Path.Combine(dir,"letter-window"));
                 }
                 finally { field.SetValue(null,old); if(Directory.Exists(dir)) Directory.Delete(dir,true); }
             }

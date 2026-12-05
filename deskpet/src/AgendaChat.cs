@@ -42,7 +42,26 @@ namespace ZhihuPet
 
     public sealed partial class CompanionService
     {
-        private void AddLiveAgenda(List<Dictionary<string,string>> messages)
+        private void AddLiveAgenda(List<Dictionary<string,string>> messages,bool proactive=false,WeatherAccessReceipt weatherAccess=null)
+        {
+            var prefs = DesktopPreferences.Read(DataDirectory);
+            if (!proactive || prefs!=null && !prefs.MuteLetters && !prefs.MuteWeatherLetters)
+                messages[0]["content"] += "\n【本次天气页】"+LocalWeather.CachedContext(DataDirectory,DateTime.UtcNow,weatherAccess);
+            if (!proactive || prefs!=null && !prefs.MuteLetters && !prefs.MuteAgendaLetters) AddAgendaRows(messages);
+
+            if (prefs == null) { messages[0]["content"] += "\n主动来信来源的设置这次读取失败。"; return; }
+            if (prefs.MuteLetters) { messages[0]["content"] += "\n主动来信总开关已关闭。"; return; }
+            messages[0]["content"] += "\n主动来信可用来源开关：待办" + (prefs.MuteAgendaLetters ? "关" : "开") +
+                "，时间" + (prefs.MuteTimeLetters ? "关" : "开") + "，天气" + (prefs.MuteWeatherLetters ? "关" : "开") +
+                "；知乎自主阅读" + (prefs.AllowZhihuReading ? "开" : "关") + "。";
+            if (prefs.ModelProfile && Zhihu.IsConnected) {
+                var allowed = ZhihuAccountService.ProfileSources.Where(s => Zhihu.ProfileAccess(s.Key)).Select(s => s.Label).ToArray();
+                messages[0]["content"] += allowed.Length == 0 ? "主页没有授权栏目。" :
+                    "主页近期可作为话题的记录限已授权栏目：" + String.Join("、",allowed) + "。";
+            }
+        }
+
+        private void AddAgendaRows(List<Dictionary<string,string>> messages)
         {
             var rows = AgendaChat.Read(DataDirectory);
             string status = rows == null ? "这次读取失败，当前事项未知。" : rows.Count == 0 ? "读取成功，目前是空的。" :
@@ -53,18 +72,6 @@ namespace ZhihuPet
             if (rows != null && rows.Count != 0)
                 messages.Insert(1,Message("user","【程序附上的待办资料；独立于聊天记录】\n" + Serializer().Serialize(rows)));
 
-            // These are capabilities, not evidence that a weather observation or a profile was read.
-            var prefs = DesktopPreferences.Read(DataDirectory);
-            if (prefs == null) { messages[0]["content"] += "\n主动来信来源的设置这次读取失败。"; return; }
-            if (prefs.MuteLetters) { messages[0]["content"] += "\n主动来信总开关已关闭。"; return; }
-            messages[0]["content"] += "\n主动来信可用来源开关：待办" + (prefs.MuteAgendaLetters ? "关" : "开") +
-                "，时间" + (prefs.MuteTimeLetters ? "关" : "开") + "，天气" + (prefs.MuteWeatherLetters ? "关" : "开") +
-                "（需要天气页近期实际观测）；知乎自主阅读" + (prefs.AllowZhihuReading ? "开" : "关") + "。";
-            if (prefs.AllowZhihuReading && Zhihu.IsConnected) {
-                var allowed = ZhihuAccountService.ProfileSources.Where(s => Zhihu.ProfileAccess(s.Key)).Select(s => s.Label).ToArray();
-                messages[0]["content"] += allowed.Length == 0 ? "主页没有授权栏目。" :
-                    "主页近期可作为话题的记录限已授权栏目：" + String.Join("、",allowed) + "。";
-            }
         }
     }
 }

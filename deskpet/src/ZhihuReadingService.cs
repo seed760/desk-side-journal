@@ -52,9 +52,8 @@ namespace ZhihuPet
         internal string Text;
         internal QuietLetterSeed Seed;
         internal OwnSpeechFeeling SelfFeeling;
-        internal QuietLetterSeed ChoiceStamp;
-        internal bool FromArchive;
         internal int InitiativeRevision;
+        internal string DeliveredMessageId;
     }
 
     internal sealed class ReadingResult
@@ -80,6 +79,7 @@ namespace ZhihuPet
         private readonly CompanionService companion;
         private readonly Func<ModelTaskProfile, string, string, int, CancellationToken, Task<string>> runModel;
         private readonly Func<ModelTaskProfile, string, string, int, CancellationToken, Task<string>> letterModel;
+        private readonly Func<ModelTaskProfile,string,string,int,CancellationToken,Task<string>> opportunityModel;
         private readonly string file;
         private readonly Func<DateTime> clock;
         private readonly Dictionary<string, Batch> batches = new Dictionary<string, Batch>(StringComparer.Ordinal);
@@ -119,8 +119,9 @@ namespace ZhihuPet
             var prefs=DesktopPreferences.Read(companion.DataDirectory);
             initiativeEnabled=prefs!=null && prefs.ModelInitiative && !prefs.MuteLetters;
             this.clock = clock;
+            opportunityModel=runModel;
             this.runModel = runModel ?? ((profile, system, user, budget, token) =>
-                companion.RunModelTaskAsync(profile, system, user, budget, token, true));
+                companion.RunModelTaskAsync(profile, system, user, budget, token, true, expandedContext:true));
             letterModel=runModel ?? ((profile,system,user,budget,token)=>
                 companion.RunModelTaskAsync(profile,system,user,budget,token,true,expandedContext:true));
             file = Path.Combine(companion.DataDirectory, "zhihu-reading.json");
@@ -250,12 +251,17 @@ namespace ZhihuPet
         internal bool IsCurrent(ReadingShare share)
         {
             lock (gate) return !disposed && share != null && (!share.IsLetter || initiativeEnabled && share.InitiativeRevision==initiativeRevision) &&
-                (share.ChoiceStamp==null || companion.IsQuietLetterCurrent(share.ChoiceStamp)) &&
-                (share.FromArchive ? ArchiveOfferCurrent(share) : share.Seed == null ? Current(share.Visit) : companion.IsQuietLetterCurrent(share.Seed) &&
+                (share.Seed == null ? Current(share.Visit) : companion.IsQuietLetterCurrent(share.Seed) &&
                     (share.Seed.Occasion == null || (share.Seed.Occasion.Kind != "profile" || enabled &&
                     share.Visit.Generation == generation) && companion.CurrentOccasion(share.Seed.Occasion,clock())));
         }
         internal bool IsCurrent(ReadingResult result) { lock (gate) return result != null && Current(result.Visit); }
+
+        internal bool CanContinueLetter(ReadingShare share)
+        {
+            lock (gate) return !disposed && initiativeEnabled && share!=null && share.IsLetter &&
+                share.InitiativeRevision==initiativeRevision && companion.CanShowDeliveredLetter(share);
+        }
 
         private ReadingResult Status(ReadingVisit visit, string text)
         {
@@ -310,6 +316,8 @@ namespace ZhihuPet
                     {
                         var prefs=DesktopPreferences.Read(companion.DataDirectory);
                         if (prefs==null) return Status(visit,"本次未能读取用量设置，稍后再翻。");
+                        if (prefs.ModelReadingChoice && (companion.Zhihu.WebsiteBrowsingEnabled || prefs.AllowPublicBrowsing))
+                            return await BrowseReadingAsync(visit,model,request.Token).ConfigureAwait(false);
                         var read = prefs.ModelReadingChoice
                             ? await ChooseReadingAsync(visit,model,request.Token).ConfigureAwait(false)
                             : await FindPostAsync(visit, request.Token).ConfigureAwait(false);
@@ -355,7 +363,7 @@ namespace ZhihuPet
                     }
                     var cached = Choose(batch.Posts, visit, topics, ledger);
                     if (cached != null)
-                        return Record(visit, ledger, recent, t, topics, cached);
+                        return Record(visit, ledger, recent, t, cached);
                 }
                 if (ledger.RetryAfterTicks > clock().Ticks)
                     return Status(visit, "知乎请求正在退避，稍后再翻。已读的帖子还在阅读记录里。");
@@ -396,7 +404,7 @@ namespace ZhihuPet
                 batches[BatchKey(visit, selected)] = new Batch { Posts = posts, ExpiresUtc = clock().AddHours(3) };
                 var post = Choose(posts, visit, topics, ledger);
                 if (post == null) return Status(visit, "这次没有找到带新摘要的相关原帖。");
-                return Record(visit, ledger, recent, selected, topics, post);
+                return Record(visit, ledger, recent, selected, post);
             }
         }
 
@@ -417,13 +425,12 @@ namespace ZhihuPet
         }
 
         private ReadingResult Record(ReadingVisit visit, Ledger ledger, List<ReadingEntry> recent, ReadingTopic topic,
-            List<ReadingTopic> topics, ZhihuPost post, string profileSource = null, bool modelSelected = false)
+            ZhihuPost post, string profileSource = null, bool modelSelected = false, bool excerptOnly = false)
         {
-            bool favorite = ZhihuReadingTopics.Affinity(post, topics) >= 3 && !recent.AsEnumerable().Reverse().Take(2).Any(e => e.Remembered);
             var entry = new ReadingEntry { Scope = visit.Scope, ProfileSource = profileSource ?? topic.ProfileSource,
                 ActivitySource = post.ActivitySource ?? topic.ActivitySource, Title = post.Title, Url = post.Url, Author = post.Author,
                 Summary = Clip(post.Summary, 1200), ParentQuestion=post.ParentQuestion, Topic = topic.Query, Reason = topic.Reason, ReadUtc = clock(),
-                ReflectionVersion = 1, MayRemember = !modelSelected && favorite, ModelSelected = modelSelected };
+                ReflectionVersion = excerptOnly ? ReadingEntry.ExcerptOnly : 1, ModelSelected = modelSelected };
             if(visit.ConsultedPermissions.Count>0) entry.ArchivePermissions=visit.ConsultedPermissions.ToArray();
             if (ZhihuAccountService.UsesWebProfile(ReadingAccess.From(entry).Sources))
                 entry.ProfileWebOwner = companion.Zhihu.ProfileWebOwner;
@@ -470,20 +477,6 @@ namespace ZhihuPet
                 var words = CompanionService.LetterKeywords(article);
                 return topics.Any(note => note.Words.Count(words.Contains) >= 2) ? 1 : 0;
             });
-        }
-
-        private List<ReadingShare> PreparedPostLetters()
-        {
-            var found=new List<ReadingShare>();
-            if (!enabled) return found;
-            var visit=Capture();
-            if (!Current(visit)) return found;
-            var ledger=Load();
-            FlushMemoryWrites(visit,ledger);
-            var recent=ledger.Entries.Where(e=>e.Scope==visit.Scope && Permitted(e)).Reverse();
-            foreach (var entry in OrderedPostLetters(recent,visit.Persona,clock()).Take(3))
-                found.Add(new ReadingShare{Visit=visit,Entry=entry,IsLetter=true,Text=entry.LetterText,InitiativeRevision=initiativeRevision});
-            return found;
         }
 
         private static bool HasTopic(string text, string topic)
@@ -593,9 +586,16 @@ namespace ZhihuPet
             lock (gate)
             {
                 if (!IsCurrent(share)) return false;
-                if (share.FromArchive) return DeliverArchiveLetter(share);
-                if (share.Seed != null) return companion.DeliverLetter(share.Visit.Persona, null, null,
-                    share.Text, share.Seed.Receipt, clock(), share.Seed,selfFeeling:share.SelfFeeling) == LetterDelivery.Added;
+                if (share.Seed != null) {
+                    var now=clock();
+                    var delivered=companion.DeliverLetter(share.Visit.Persona,null,null,share.Text,share.Seed.Receipt,now,share.Seed,
+                        selfFeeling:share.SelfFeeling,onCommitted:id=>share.DeliveredMessageId=id);
+                    if (delivered!=LetterDelivery.Added) return false;
+                    var material=share.Seed.Media;
+                    if (material!=null && material.Reference!=null && material.Receipt.ReadingScope!=null && ZhihuOfficialClient.IsPostUrl(material.Reference.Url))
+                        MarkArchiveLetter(share.Visit.Persona.Persona.Id,material.Receipt.ReadingScope,ZhihuOfficialClient.PostKey(material.Reference.Url),now);
+                    return true;
+                }
                 var ledger = Load();
                 var entry = ledger.Entries.Find(e => e.Scope == share.Visit.Scope && e.Url == share.Entry.Url);
                 if (entry == null || !Permitted(entry) || entry.LetterShown || (!share.IsLetter && entry.FactShown)) return false;
@@ -607,7 +607,7 @@ namespace ZhihuPet
                     Save(ledger);
                     var delivery = companion.DeliverLetter(share.Visit.Persona, share.Visit.Source.Scope, entry.Post(),
                         share.Text, ZhihuOfficialClient.PostKey(entry.Url), clock(), access: ReadingAccess.From(entry),
-                        autonomousPost: true, selectionStamp: share.ChoiceStamp,selfFeeling:share.SelfFeeling);
+                        autonomousPost: true, selfFeeling:share.SelfFeeling,onCommitted:id=>share.DeliveredMessageId=id);
                     entry.LetterShown = delivery == LetterDelivery.Added || delivery == LetterDelivery.Existing;
                     if(delivery==LetterDelivery.Added) entry.SharedUtc=clock();
                     entry.LetterMemoryPending = null;

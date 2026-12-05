@@ -144,7 +144,7 @@ namespace ZhihuPet
 
         private void PaintReminder()
         {
-            HideKnowledge(); bubbleTimer.Stop(); bubbleOpensHistory = false;
+            InterruptKnowledge(); bubbleTimer.Stop(); bubbleOpensHistory = false;
             bubble.Background = DesktopBalloon.Reminder;
             bubble.Child = ReminderContent(activeReminder); bubble.Cursor = System.Windows.Input.Cursors.Arrow;
             bubble.ToolTip = activeReminder.Title;

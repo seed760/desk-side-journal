@@ -171,7 +171,7 @@ internal static class WebChatTests
                 var payload=(Dictionary<string,object>)Json.DeserializeObject(first);
                 var names=((object[])payload["tools"]).Cast<Dictionary<string,object>>()
                     .Select(tool=>(string)((Dictionary<string,object>)tool["function"])["name"]).OrderBy(name=>name);
-                Check(names.SequenceEqual(new[]{"mark_diary","open_diary","read_chat_context","search_chat_history","search_diary"}) &&
+                Check(names.SequenceEqual(new[]{"mark_diary","open_diary","read_chat_context","read_local_weather","search_chat_history","search_diary"}) &&
                     !first.Contains("[[web_search]]") && index.Queries.Count==0,
                     "Disabling external lookup offers only local chat history and never executes the retired text protocol");
             }

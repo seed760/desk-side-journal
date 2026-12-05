@@ -68,7 +68,7 @@ namespace ZhihuPet
                 }
                 if (post == null) return null;
                 return Record(visit,ledger,recent,new ReadingTopic { Query=source.Label, Source="主人的知乎主页" },
-                    topics,post,source.Key);
+                    post,source.Key);
             }
         }
     }

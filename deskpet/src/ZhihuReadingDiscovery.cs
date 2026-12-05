@@ -65,7 +65,7 @@ namespace ZhihuPet
 
                 var page = pageExpiresUtc > clock() ? Choose(pagePosts, visit, topics, ledger) : null;
                 if (page != null)
-                    return Record(visit, ledger, recent, new ReadingTopic { Query = PageTopic, Source = "随手翻翻" }, topics, page);
+                    return Record(visit, ledger, recent, new ReadingTopic { Query = PageTopic, Source = "随手翻翻" }, page);
 
                 // A successful search gives the recommendations the next turn.
                 // Keep manual repeated reads responsive and preserve the two API calls
@@ -76,7 +76,7 @@ namespace ZhihuPet
                 if (!refresh)
                 {
                     var cached = Choose(questionAnswers.Values.SelectMany(x => x).ToList(), visit, topics, ledger);
-                    if (cached != null) return RecordQuestionAnswer(visit, topics, ledger, recent, cached);
+                    if (cached != null) return RecordQuestionAnswer(visit, ledger, recent, cached);
                 }
                 if (ledger.RetryAfterTicks > clock().Ticks || ReadingRequests(ledger) + (refresh ? 2 : 1) > SearchLimit) return null;
                 question = refresh ? null : NextQuestion();
@@ -112,7 +112,7 @@ namespace ZhihuPet
                     var ledger = Load();
                     var post = Choose(posts, visit, topics, ledger);
                     if (post == null) return null;
-                    return RecordQuestionAnswer(visit, topics, ledger, ledger.Entries.Where(e => e.Scope == visit.Scope).ToList(), post);
+                    return RecordQuestionAnswer(visit, ledger, ledger.Entries.Where(e => e.Scope == visit.Scope).ToList(), post);
                 }
             }
             catch (Exception error)
@@ -140,10 +140,10 @@ namespace ZhihuPet
             Save(ledger);
         }
 
-        private ReadingResult RecordQuestionAnswer(ReadingVisit visit, List<ReadingTopic> topics, Ledger ledger,
+        private ReadingResult RecordQuestionAnswer(ReadingVisit visit, Ledger ledger,
             List<ReadingEntry> recent, ZhihuPost post)
         {
-            return Record(visit, ledger, recent, new ReadingTopic { Query = QuestionTopic, Source = "问题推荐 · 回答摘要" }, topics, post);
+            return Record(visit, ledger, recent, new ReadingTopic { Query = QuestionTopic, Source = "问题推荐 · 回答摘要" }, post);
         }
     }
 }

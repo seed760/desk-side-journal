@@ -27,6 +27,8 @@ namespace ZhihuPet
         {
             internal readonly List<Uri> Requests = new List<Uri>();
             internal bool Offline;
+            internal string Observed="2026-11-23T19:15";
+            internal Action BeforeForecast;
             internal string NetworkReply = "{\"success\":true,\"city\":\"北京\",\"region\":\"北京市\",\"country\":\"中国\",\"latitude\":39.9042,\"longitude\":116.4074}";
 
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -41,7 +43,8 @@ namespace ZhihuPet
                     case "geocoding-api.open-meteo.com":
                         body = "{\"results\":[{\"name\":\"北京\",\"latitude\":39.9,\"longitude\":116.4}]}"; break;
                     case "api.open-meteo.com":
-                        body = "{\"timezone\":\"Asia/Shanghai\",\"current\":{\"temperature_2m\":2.7,\"weather_code\":0,\"time\":\"2026-11-23T19:15\"}}"; break;
+                        if (BeforeForecast!=null) BeforeForecast();
+                        body = "{\"timezone\":\"Asia/Shanghai\",\"current\":{\"temperature_2m\":2.7,\"weather_code\":0,\"time\":\""+Observed+"\"}}"; break;
                     default: throw new Exception("Unexpected request: " + uri.Host);
                 }
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
@@ -287,6 +290,45 @@ namespace ZhihuPet
             }
         }
 
+        private static void ModelWeather(string directory)
+        {
+            DateTime now=DateTime.UtcNow;
+            var source=new WeatherServer {Observed=BeijingTime.FromUtc(now).ToString("yyyy-MM-dd'T'HH:mm",CultureInfo.InvariantCulture)};
+            var permissions=new DevicePermissions(directory);
+            var place=WeatherLocation.Approximate("西湖区","manual",30.2,120.1);
+            int lookups=0;
+            bool enabled=true;
+            using (var http=new HttpClient(source)) {
+                Func<Task<string>> read=()=>LocalWeather.ReadForModelAsync(directory,http,ct=>{
+                    lookups++; return Task.FromResult<WeatherPlace>(null);
+                },()=>enabled,CancellationToken.None);
+                Check(read().GetAwaiter().GetResult().Contains("暂无可用") && lookups==0 && source.Requests.Count==0,
+                    "A model request cannot implicitly ask for device or network location");
+                var old=new WeatherReading {Place=place,SavedUtc=now.AddDays(-1).ToString("o"),Observation=new WeatherResponse {
+                    timezone="Asia/Shanghai",current=new WeatherNow{time=source.Observed,temperature_2m=39,weather_code=63}}};
+                LocalWeather.Store(directory,old);
+                string cached=LocalWeather.CachedContext(directory,now);
+                Check(cached.Contains("西湖区") && !cached.Contains("39℃") && !cached.Contains("中雨"),"Place remains known without relabeling old weather as current");
+                permissions.Set(DeviceFeature.Location,false);
+                string updated=read().GetAwaiter().GetResult();
+                Check(updated.Contains("手动选择") && updated.Contains("2.7℃") && !updated.Contains("120.1") &&
+                    read().GetAwaiter().GetResult()==updated && source.Requests.Count==1 && lookups==0,
+                    "Manual choice refreshes via forecast only, is cached, and sends no coordinates to the model");
+                enabled=false;
+                Check(read().GetAwaiter().GetResult().Contains("关闭") && source.Requests.Count==1,"A muted letter cannot use the weather tool");
+                enabled=true;
+                old.Place=WeatherLocation.Approximate("私有位置","windows",30.2,120.1);
+                LocalWeather.Store(directory,old);
+                Check(!LocalWeather.CachedContext(directory,now).Contains("私有位置") && !read().GetAwaiter().GetResult().Contains("私有位置") &&
+                    source.Requests.Count==1 && lookups==0,"Device permission revocation hides cached location and avoids all lookups");
+                permissions.Set(DeviceFeature.Location,true);
+                source.BeforeForecast=()=>permissions.Set(DeviceFeature.Location,false);
+                string cancelled=read().GetAwaiter().GetResult();
+                Check(lookups==1 && source.Requests.Count==3 && !cancelled.Contains("北京") && !cancelled.Contains("℃") &&
+                    LocalWeather.ReadCache(directory).Place.name=="私有位置","Revocation in flight discards the located city before saving or returning it");
+            }
+        }
+
         [STAThread]
         public static int Main()
         {
@@ -324,6 +366,7 @@ namespace ZhihuPet
                 PocketForecast(directory);
                 PocketExclusivity(Path.Combine(directory, "pocket-routing"));
                 FirstChoice(Path.Combine(directory,"consent"));
+                ModelWeather(Path.Combine(directory,"model"));
             }
             finally
             {

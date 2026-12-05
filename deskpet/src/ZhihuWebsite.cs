@@ -20,6 +20,7 @@ namespace ZhihuPet
         public string ProfileName { get; set; }
         public bool More { get; set; }
         public List<ChatSource> Links { get; set; }
+        public ZhihuPost Post { get; set; }
         internal bool WantedAvatar;
         internal ChatImageAttachment Avatar;
         internal bool IsOwnerProfile
@@ -157,7 +158,7 @@ namespace ZhihuPet
                 links.push({Title:title.slice(0,80),Url:u});seen.add(u);
             }
             const start=(part-1)*chunk, linkStart=(part-1)*16;
-            return {Url:location.href,Title:(document.title||location.pathname).slice(0,130),ProfileName:visibleName,Text:text.slice(start,start+chunk)||
+            return {Post:" + ZhihuBrowserWindow.DiscussionScript + @",Url:location.href,Title:(document.title||location.pathname).slice(0,130),ProfileName:visibleName,Text:text.slice(start,start+chunk)||
                 (linkStart<links.length?'可继续阅读本页链接。':''),More:text.length>start+chunk||links.length>linkStart+16,Links:links.slice(linkStart,linkStart+16)};})()";
     }
 }

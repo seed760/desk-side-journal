@@ -58,7 +58,9 @@ namespace ZhihuPet
                 pictured.add(url); images.push({Title:title, ThumbnailUrl:url});
                 if (images.length > (part + 1) * 8) break;
             }
-            return {Url: location.href, Title: label(document.title) || location.hostname,
+            return {Post: ['www.zhihu.com','zhihu.com','zhuanlan.zhihu.com'].includes(location.hostname) ?
+                    " + ZhihuBrowserWindow.DiscussionScript + @" : null,
+                Url: location.href, Title: label(document.title) || location.hostname,
                 Text: text.slice(part * 3000, (part + 1) * 3000),
                 More: text.length > (part + 1) * 3000 || links.length > (part + 1) * 20 || images.length > (part + 1) * 8 || moreControls,
                 Controls: controls, Links: links.slice(part * 20, (part + 1) * 20), Images: images.slice(part * 8, (part + 1) * 8)};

@@ -16,7 +16,7 @@ namespace ZhihuPet
 
         // Read only the visible text of this post. A question with several answers is
         // distinct from a permalink to one answer; never include the next answer or comments.
-        private const string DiscussionScript = @"(() => {
+        internal const string DiscussionScript = @"(() => {
             const path = location.pathname.replace(/\/$/,'');
             const visible = n => n && n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden';
             const find = (root, selectors) => {

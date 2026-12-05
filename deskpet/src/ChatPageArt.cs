@@ -211,6 +211,7 @@ namespace ZhihuPet
             DockPanel.SetDock(avatar, mine ? Dock.Right : Dock.Left); row.Children.Add(avatar);
             var stack = new StackPanel { HorizontalAlignment = side, MaxWidth = 500 };
             string text = turn.Content;
+            if (!mine && turn.Role=="letter" && (turn.PictureId!=null || turn.Artwork!=null) && text=="［图片］") text="";
             var pending = turn == pendingMessage ? pendingImage : null;
             if (mine && (pending != null || !String.IsNullOrEmpty(turn.PictureId) || CompanionService.CanRelinkPicture(turn)))
             {

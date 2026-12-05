@@ -1,7 +1,7 @@
 ﻿# Optional paid comparison. Run once normally and once with -Legacy in separate PowerShell processes.
-param([switch]$Legacy,[switch]$TopicsOnly,[switch]$ReviewExistingDiary)
+param([switch]$Legacy,[switch]$TopicsOnly,[switch]$ReviewExistingDiary,[switch]$ReviewPatrol)
 $ErrorActionPreference = 'Stop'
-if ($ReviewExistingDiary -and ($Legacy -or $TopicsOnly)) { throw 'Choose either the existing-diary review or a compaction comparison.' }
+if (($ReviewExistingDiary -or $ReviewPatrol) -and ($Legacy -or $TopicsOnly) -or ($ReviewExistingDiary -and $ReviewPatrol)) { throw 'Choose exactly one type of diary review or a compaction comparison.' }
 $project = Split-Path $PSScriptRoot -Parent
 $version = [regex]::Match([IO.File]::ReadAllText((Join-Path $project 'src/ReleaseInfo.cs')), 'Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
 if ($Legacy) { $version = '0.33.1' }
@@ -107,7 +107,7 @@ try {
     if ($service.History.Count) { throw 'Expected an empty synthetic history.' }
     $null = $service.SaveProfile($service.ActiveProfile.Id,'Synthetic','https://api.deepseek.com','deepseek-flash','synthetic-placeholder',$true)
     $store = Join-Path $path 'companion.json'
-    if ($ReviewExistingDiary) {
+    if ($ReviewExistingDiary -or $ReviewPatrol) {
         # Old-style diary pages with real chat sources but no structured agreement on any page.
         # Mark the originals as already processed so this reaches the same old-page review as the UI.
         $events = @(
@@ -133,6 +133,20 @@ try {
         $persona['Diary']=@{Pages=$pages; Links=@(); Visits=@(); ReviewOffset=0}
         [IO.File]::WriteAllText($store,$json.Serialize($state))
         $service=New-FixtureService $path -Writing
+        if ($ReviewPatrol) {
+            $watch=[Diagnostics.Stopwatch]::StartNew()
+            $result=$serviceType.GetMethod('ReviewDiaryAsync',$flags).Invoke($service,@($ct)).GetAwaiter().GetResult()
+            $watch.Stop()
+            Usage 'ordinary patrol / 3 old pages' @(0,0,0,0)
+            Write-Output ('Elapsed {0:N1} seconds' -f $watch.Elapsed.TotalSeconds)
+            $diary=$json.DeserializeObject([IO.File]::ReadAllText($store))['Characters'][0]['Diary']
+            $visits=@($diary['Visits'] | Where-Object { $_['Kind'] -eq '复核' } | ForEach-Object { $_['PageId'] } | Sort-Object -Unique)
+            if ($result -lt 0 -or !$meter.Calls -or (Compare-Object @($pages | ForEach-Object { $_['Id'] }) $visits)) {
+                throw ('Expected a complete patrol of the three synthetic pages. '+$serviceType.GetProperty('MemoryLearningStatus',$flags).GetValue($service,$null))
+            }
+            if (@($diary['Pages'] | Where-Object { $_['Agreement'] }).Count) { throw 'Ordinary patrol unexpectedly extracted a structured agreement.' }
+            return
+        }
         $result=$serviceType.GetMethod('BackfillLegacyAgreementsAsync',$flags).Invoke($service,@($ct)).GetAwaiter().GetResult()
         Usage 'backfill of old compressed dialogue' @(0,0,0,0)
         if ($result -lt 0) {
