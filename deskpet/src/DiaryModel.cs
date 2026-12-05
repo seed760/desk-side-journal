@@ -19,8 +19,7 @@ namespace ZhihuPet
             "strength 是日常聊天想起这件事的频度，0到100。大于70是愿意常带在身上的习惯、经历，50到70按需翻，低于50保存在外围；约定可以待续而低频。" +
             "关联新线索时可以唤起、减弱、维持或补记，过去很久、没人再提、被翻到都不等于不重要或已经兑现。没有新线索的旧页复核不升分。" +
             "需要联想到更早的事时可先只返回 {\"search\":[\"你选择的描述或别称\"]}，最多三个查词。想核对旧页出处或长消息后半段，可返回 {\"read\":[{\"id\":\"出处id\",\"offset\":0}]}，再读原话。相似的事可以分别记，拿不准就不连。" +
-            "完成时返回 JSON {\"pages\":[{\"id\":\"p1\",\"title\":\"页名\",\"text\":\"我写的正文\",\"kind\":\"promise\",\"state\":\"待续\",\"strength\":62,\"reason\":\"我为什么这样记\",\"aliases\":[\"几种将来找得到的线索\"],\"evidence\":[\"实际出处id\"]}],\"links\":[{\"from\":\"p1\",\"to\":\"旧页id\",\"kind\":\"后续\",\"reason\":\"为什么有关\",\"evidence\":[\"来源id\"]}]}。" +
-            "每次至多三页五条线。kind 可选 promise/preference/experience/interest/plan/reflection。原话用本批 s 开头的短号，已有页用 d 开头的号，新页用 p1、p2、p3；补记要用已有页号。写出含原意和后续的完整正文。" +
+            "完成时返回含 pages 和 links 两个数组的 JSON，每次至多三页五条线。kind 可选 promise/preference/experience/interest/plan/reflection。原话用本批 s 开头的短号，修订旧页用 old_pages 中已有的 d 号。只补相处约定可仅填 id 和 agreement，约定中的引文同样算这页的出处。其余未变的页名、正文、记忆度、别称等字段可省略。改正文时写出含原意和后续的完整正文。" +
             "证据选所有实际涉及的完整双方发言（可跨轮）；只有一方说过就仅选这一方。不得造编号、引文、已发生的事。为有意义的连线标出两端真实来源。" +
             "旧页没有不同见解时不必重复输出。没有可写就返回 {\"pages\":[],\"links\":[]}。";
 
@@ -95,11 +94,20 @@ namespace ZhihuPet
             { return name=="p1" || name=="p2" || name=="p3" ? name : Resolve(name,'d'); }
         }
 
+        private const int DiaryTextPreview=420,DiaryReasonPreview=120,DiaryAliasPreview=8;
+
+        // Echoing the excerpt sent for review leaves the complete saved field in place.
+        private static string DiaryRevisionText(string submitted,string original,int previewLimit)
+        {
+            if (submitted==null || original!=null && original.Length>previewLimit && submitted==Clip(original,previewLimit)) return original;
+            return submitted;
+        }
+
         private static object DiaryCard(DiaryPage p,DiaryReferences refs=null)
         {
-            return new {id=refs==null ? p.Id : refs.Page(p.Id),title=p.Title,text=Clip(p.Text??"",420),kind=p.Kind,state=p.State,strength=p.Strength,
+            return new {id=refs==null ? p.Id : refs.Page(p.Id),title=p.Title,text=Clip(p.Text??"",DiaryTextPreview),kind=p.Kind,state=p.State,strength=p.Strength,
                 agreement=AgreementCard(p.Agreement,refs),
-                reason=Clip(p.Reason??"",120),aliases=(p.Aliases??new List<string>()).Take(8).ToArray(),
+                reason=Clip(p.Reason??"",DiaryReasonPreview),aliases=(p.Aliases??new List<string>()).Take(DiaryAliasPreview).ToArray(),
                 evidence=(p.Agreement==null || p.Agreement.Quotes==null ? Enumerable.Empty<string>() : p.Agreement.Quotes.Select(q=>q.Id))
                     .Concat(p.EvidenceIds??new List<string>()).Distinct().Take(18)
                     .Select(id=>refs==null ? id : refs.Source(id)).ToArray()};
@@ -234,14 +242,20 @@ namespace ZhihuPet
                     ? batch.Sources.Where(e=>e.Role=="user" && e.Entry!=null && e.Partner!=null && !e.Forwarded && !e.HasImage &&
                         e.Entry.SentAtUtc.HasValue && e.Entry.SentAtUtc>=DateTime.UtcNow.AddHours(-2) && CanOfferFeeling(e.Text) &&
                         (e.Partner.MoodReview=="unconfirmed" || e.Partner.MoodReview==null)).Select(e=>e.Id).ToArray() : new string[0];
-                string input=Serializer().Serialize(new {task=review ? "复看旧页。保留原状也可以。" : "写新页或补一笔",
-                    agreement_format=AgreementInstructions+AgreementRevisionGuide+AgreementDurationGuide,
+                string input=Serializer().Serialize(new {task=review ?
+                    "复看旧页。只改 old_pages 中的 d 号，一次可以不改任何页。即使没有新发言，也请看看旧页中有没有漏记的边界、承诺、习惯或许可，可以依据这页留存的当事人原话补上约定。若要升分，evidence 要引用 later_clues 中属于这页、确实支持升分的原话。" :
+                    "写新页或补一笔。新建用 p1、p2 或 p3，填 title、text、strength、reason、evidence。修订用 old_pages 里的 d 号。",
+                    agreement_format=AgreementInstructions,
                     sources=batch.Sources.Select(line).ToArray(),previous=previous.Take(12).Select(line).ToArray(),
+                    later_clues=review ? batch.ReviewClues.Select(group=>new {page=refs.Page(group.Key),sources=group.Distinct().Select(refs.Source).ToArray()}).ToArray() : null,
                     old_pages=shown.Values.Select(p=>DiaryCard(p,refs)).ToArray(),existing_links=batch.Links.Where(l=>shown.ContainsKey(l.FromId) && shown.ContainsKey(l.ToId))
                         .Take(6).Select(l=>new {from=refs.Page(l.FromId),to=refs.Page(l.ToId),kind=l.Kind,reason=Clip(l.Reason??"",80)}).ToArray(),
                     source_sections=sections.ToArray(),lookup_available=canLookup,missing_feeling_sources=moodSources.Select(refs.Source).ToArray(),
                     correction=repair,prior_draft=previousDraft});
-                string prompt=DiaryPrompt+(!canLookup ? "本次请直接返回完整的 pages 和 links，资料不足可以留空。" : "")+
+                string prompt=DiaryPrompt+(review ?
+                    "复核写法示例：{\"pages\":[{\"id\":\"d1\",\"text\":\"我重新理解了那句话。\",\"reason\":\"重读原话后的感受。\",\"evidence\":[\"s1\"]}],\"links\":[]}。用实际 d、s 号。" :
+                    "新建示例：{\"pages\":[{\"id\":\"p1\",\"title\":\"页名\",\"text\":\"我写的正文\",\"kind\":\"promise\",\"state\":\"待续\",\"strength\":62,\"reason\":\"我为什么这样记\",\"aliases\":[],\"evidence\":[\"s1\"]}],\"links\":[]}。")+
+                    "连线填 from、to、kind、reason、evidence。"+(!canLookup ? "本次请直接返回完整的 pages 和 links，资料不足可以留空。" : "")+
                     (repair!=null ? "上一份草稿未保存。请按 correction 的原因更正，重新提交。" : "");
                 if (moodSources.Length>0) prompt+="\nmissing_feeling_sources 是当时漏记心情的真人原话。若其中某件具体经历仍令你有所触动，"+
                     "同一个 JSON 可额外给 feeling={source:其中一个id,quote:对方逐字原话,first:我的感受,second:可空,strength:轻或明显或强}。感受选自"+FeelingNames+"，可省略。";
@@ -261,7 +275,8 @@ namespace ZhihuPet
                     if (!canLookup) throw new InvalidDataException("这次请完成日记草稿。");
                     if (read) foreach (var pick in decision.read.Where(x=>x!=null)) pick.id=refs.Resolve(pick.id,'s');
                 } catch (InvalidDataException e) {
-                    if (repair!=null) throw;
+                    if (repair!=null) throw new InvalidDataException((review ? "旧页复核草稿" : "新发言的草稿")+
+                        "更正后仍未保存。这批素材和进度已保留。"+(review ? "" : "本次尚未复核旧页。")+e.Message);
                     repair=e.Message; previousDraft=Clip(raw,6800); continue;
                 }
                 foreach (string clue in (decision.search??new List<string>()).Where(q=>!String.IsNullOrWhiteSpace(q)).Take(3)) {
@@ -294,20 +309,41 @@ namespace ZhihuPet
             Dictionary<string,DiaryPage> shown,DiaryReferences refs,DiaryDecision decision,CancellationToken token)
         {
             if (decision==null || decision.pages==null || decision.links==null || decision.pages.Count>3 || decision.links.Count>5)
-                throw new InvalidDataException("没有收到完整的日记决定。");
+                throw new InvalidDataException("请给出 pages 和 links 数组，每批至多三页、五条连线。");
             var pages=new List<DiaryPage>();
             var links=new List<DiaryLink>();
             foreach (var p in decision.pages) {
-                if (p!=null) p.id=refs.PageOrDraft(p.id);
-                if (p==null || String.IsNullOrWhiteSpace(p.id) || String.IsNullOrWhiteSpace(p.title) || String.IsNullOrWhiteSpace(p.text) ||
-                    String.IsNullOrWhiteSpace(p.reason) || !p.strength.HasValue || p.strength<0 || p.strength>100 ||
-                    p.evidence==null || p.evidence.Count==0 || pages.Any(x=>x.Id==p.id) ||
-                    (!shown.ContainsKey(p.id) && (review || !new[]{"p1","p2","p3"}.Contains(p.id))) ||
-                    (review && shown[p.id].Strength<p.strength.Value))
-                    throw new InvalidDataException("日记修订的对象、强度或出处无效。");
-                pages.Add(new DiaryPage{Id=p.id,Title=p.title,Text=p.text,Kind=p.kind,State=p.state,Reason=p.reason,
-                    Agreement=ReadAgreement(p.agreement,refs),
-                    Strength=p.strength.Value,Aliases=p.aliases??new List<string>(),EvidenceIds=p.evidence.Select(id=>refs.Resolve(id,'s')).ToList()});
+                string label="第 "+(pages.Count+1)+" 页：";
+                if (p==null || String.IsNullOrWhiteSpace(p.id)) throw new InvalidDataException(label+"缺少页号 id。");
+                if (review && !p.id.StartsWith("d",StringComparison.Ordinal))
+                    throw new InvalidDataException(label+"本次只复核旧页，请从 old_pages 复制实际 d 号。");
+                string id=refs.PageOrDraft(p.id);
+                if (pages.Any(x=>x.Id==id)) throw new InvalidDataException(label+"同一页号出现了两次，请合并这两处修改。");
+                DiaryPage old;
+                if (!shown.TryGetValue(id,out old)) old=new DiaryPage();
+                LivingAgreement agreement;
+                List<string> evidence;
+                try {
+                    agreement=ReadAgreement(p.agreement,refs);
+                    evidence=(p.evidence??new List<string>()).Select(s=>refs.Resolve(s,'s')).ToList();
+                } catch (InvalidDataException error) { throw new InvalidDataException(label+error.Message); }
+                if (agreement!=null) {
+                    var quotes=(agreement.Quotes??new List<AgreementQuote>()).Concat(new[]{agreement.DailyBasis,agreement.Care,agreement.ReleasedCare});
+                    evidence.AddRange(quotes.Where(q=>q!=null).Select(q=>q.Id));
+                }
+                if (evidence.Count==0) throw new InvalidDataException(label+"请在 evidence 或 agreement.quotes 里填写依据的 s 号，可引用旧页已有的原话。");
+                int? strength=p.strength ?? (old.Id==null ? (int?)null : old.Strength);
+                if (!strength.HasValue || strength<0 || strength>100) throw new InvalidDataException(label+"strength 须为 0 到 100 的整数，旧页可沿用原分。");
+                var aliases=p.aliases??old.Aliases??new List<string>();
+                if (old.Aliases!=null && old.Aliases.Count>DiaryAliasPreview && aliases.SequenceEqual(old.Aliases.Take(DiaryAliasPreview)))
+                    aliases=old.Aliases;
+                var page=new DiaryPage{Id=id,Title=p.title??old.Title,Text=DiaryRevisionText(p.text,old.Text,DiaryTextPreview),Kind=p.kind??old.Kind,State=p.state??old.State,
+                    Reason=DiaryRevisionText(p.reason,old.Reason,DiaryReasonPreview)??(agreement==null ? null : agreement.Reason),Agreement=agreement,
+                    Strength=strength.Value,Aliases=aliases,EvidenceIds=evidence.Distinct().ToList()};
+                if (String.IsNullOrWhiteSpace(page.Title)) throw new InvalidDataException(label+"缺少页名 title。");
+                if (String.IsNullOrWhiteSpace(page.Text)) throw new InvalidDataException(label+"缺少日记正文 text。");
+                if (String.IsNullOrWhiteSpace(page.Reason)) throw new InvalidDataException(label+"缺少判断理由 reason。");
+                pages.Add(page);
             }
             foreach (var l in decision.links) {
                 if (l==null || String.IsNullOrWhiteSpace(l.reason) || l.evidence==null || l.evidence.Count==0)

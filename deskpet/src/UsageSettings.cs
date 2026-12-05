@@ -57,6 +57,14 @@ namespace ZhihuPet
                 "本机整理", "智能整理", "用本机规则把交代拆成草稿，加入前可编辑。",
                 "复杂交代可交给模型拆分。已有待办和简单倒计时由本机处理。");
             var diary = UsageGroup(form, "她的日记本");
+            var budgets = DesktopPreferences.AgreementBudgets;
+            UsageRow(diary, "每轮约定篇幅", p => Array.IndexOf(budgets, p.AgreementBudgetTokens),
+                (p, i) => p.AgreementBudgetTokens = budgets[i],
+                new[] { "轻量 · 480", "均衡 · 1200", "宽裕 · 2400" },
+                new[] { "聊天和来信自动带入的约定短句最多约 480 token。她还可以翻有效约定目录。",
+                    "约定较多时，每轮可带入最多约 1200 token 的相关短句。",
+                    "每轮为约定短句留出最多约 2400 token，只按实际带入的内容占用上下文。" },
+                ScheduleContextRead);
             var frequencies = new[] { "manual", "light", "normal", "frequent" };
             UsageRow(diary, "回看旧日记", p => Array.IndexOf(frequencies, p.DiaryReviewFrequency),
                 (p, i) => p.DiaryReviewFrequency = frequencies[i],

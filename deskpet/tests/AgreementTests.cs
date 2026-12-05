@@ -108,6 +108,86 @@ namespace ZhihuPet
             Check(service.ForgetDiaryPage(who,current.Id) && service.GetDiaryWorld(who).Pages.Count==0 && api.Steps.Count==0,"Deleting the page retires the cue");
         }
 
+        private static void PartialReview(string dir,Api api)
+        {
+            var pet=new CompanionService("测试日记。",dir);
+            pet.SaveProfile(null,"回环","http://127.0.0.1:8140","diary-test","",true);
+            string path=Path.Combine(dir,"companion.json"),who=pet.ActivePersona.Id;
+            var state=CompanionService.ReadState(path); var owner=state.Character(who);
+            string words="平常叫我小陈就好。",body=new string('旧',950)+"应完整保留。";
+            string reason=new string('忆',170)+"完整的判断理由。";
+            var aliases=Enumerable.Range(1,12).Select(i=>"别称"+i).ToList();
+            owner.PauseEmotionalContinuity=true;
+            owner.Turns.Add(new ChatEntry{Role="user",Content=words,DiaryMessageId="q",SentAtUtc=DateTime.UtcNow.AddDays(-3),DiaryConsidered=true});
+            owner.Turns.Add(new ChatEntry{Role="assistant",Content="好",DiaryMessageId="a",SentAtUtc=DateTime.UtcNow.AddDays(-3).AddSeconds(1),DiaryShown=new[]{-1},DiaryConsidered=true});
+            owner.CompletedRounds=1; owner.Diary=new StoredDiary();
+            owner.Diary.Pages.Add(new DiaryPage{Id="diary-legacy",Title="称呼",Text=body,State="旧页",Kind="experience",
+                Reason=reason,Strength=42,Aliases=aliases,EvidenceIds=new List<string>{"q"}});
+            File.WriteAllText(path,Json.Serialize(state));
+            api.Steps.Enqueue(m=>"{\"pages\":[{\"id\":\"p1\"}],\"links\":[]}");
+            api.Steps.Enqueue(m=>{
+                var data=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                var page=Rows(data,"old_pages").Single();
+                string format=(string)data["agreement_format"];
+                int start=format.IndexOf("{\"status\"",StringComparison.Ordinal),end=format.IndexOf("。必填",StringComparison.Ordinal);
+                var example=(Dictionary<string,object>)Json.DeserializeObject(format.Substring(start,end-start));
+                Check(Equals(example["duration"],"ongoing") && example["daily_basis"] is Dictionary<string,object> &&
+                    format.Contains("scope=scene"),"The actual example is complete JSON with duration and evidence for the daily scope.");
+                var source=Rows(data,"previous").Single(row=>Equals(row["text"],words));
+                Check(((string)data["correction"]).Contains("old_pages") && ((string)data["correction"]).Contains("d 号"),
+                    "A new-page id in review produces actionable feedback without guessing a target.");
+                var proof=new {id=(string)source["id"],quote=words};
+                return Json.Serialize(new {pages=new[]{new {id=(string)page["id"],agreement=new {status="active",scope="daily",
+                    duration="ongoing",kind="habit",speaker="user",line="平日叫他小陈",reason="他告诉过我这样叫",quotes=new[]{proof},daily_basis=proof}}},
+                    links=new object[0]});
+            });
+            Check(pet.ReviewDiaryAsync(CancellationToken.None).GetAwaiter().GetResult()==1,"Review attaches just an agreement: "+pet.MemoryLearningStatus);
+            var saved=pet.GetDiaryWorld(who).Pages.Single();
+            Check(saved.Id=="diary-legacy" && saved.Strength==42 && saved.Agreement.InForce(DateTime.UtcNow) && saved.Text==body &&
+                saved.Aliases.SequenceEqual(aliases) && saved.Reason==reason && saved.Revisions.Single().Text==body,
+                "An agreement-only revision carries forward the complete original, strength, aliases and history without duplicating its quotes.");
+            // Reproduce a model retaining the old shape: several new required daily fields are missing.
+            api.Steps.Enqueue(m=>{
+                var data=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                var page=Rows(data,"old_pages").Single();
+                var agreement=(Dictionary<string,object>)page["agreement"];
+                agreement.Remove("duration"); agreement.Remove("daily_basis"); agreement.Remove("reason");
+                return Json.Serialize(new {pages=new[]{page},links=new object[0]});
+            });
+            api.Steps.Enqueue(m=>{
+                var data=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                var page=Rows(data,"old_pages").Single();
+                string fix=(string)data["correction"];
+                Check(new[]{"第 1 页","agreement","duration","daily_basis","reason"}.All(fix.Contains),
+                    "One redraft explains all missing fields on the affected agreement page.");
+                Check(((string)page["text"]).Length<body.Length && ((string)page["reason"]).Length<reason.Length &&
+                    ((object[])page["aliases"]).Length<aliases.Count,"Fixture sees the same truncated previews as the actual writer.");
+                page["strength"]=40;
+                return Json.Serialize(new {pages=new[]{page},links=new object[0]});
+            });
+            Check(pet.ReviewDiaryAsync(CancellationToken.None).GetAwaiter().GetResult()==1,"Review can echo the old card while changing a different field.");
+            saved=pet.GetDiaryWorld(who).Pages.Single();
+            Check(saved.Strength==40 && saved.Text==body && saved.Reason==reason && saved.Aliases.SequenceEqual(aliases) &&
+                saved.Agreement!=null && saved.Revisions.All(r=>r.Text==body),"Repeating a preview cannot truncate a long saved page, reason or alias list.");
+
+            Func<Dictionary<string,object>[],string> invalid=m=>"{\"pages\":[{\"id\":\"d1\",\"evidence\":[\"s999\"]}],\"links\":[]}";
+            api.Steps.Enqueue(invalid); api.Steps.Enqueue(invalid);
+            long revision=pet.GetDiaryWorld(who).Revision;
+            Check(pet.ReviewDiaryAsync(CancellationToken.None).GetAwaiter().GetResult()<0 && pet.MemoryLearningStatus.Contains("旧页复核") &&
+                pet.MemoryLearningStatus.Contains("出处") && pet.GetDiaryWorld(who).Revision==revision,
+                "A second invalid draft identifies the failed stage and keeps this page and its review progress untouched.");
+
+            state=CompanionService.ReadState(path); owner=state.Character(who);
+            owner.Turns.Add(new ChatEntry{Role="user",Content="有一件新事。",SentAtUtc=DateTime.UtcNow});
+            owner.Turns.Add(new ChatEntry{Role="assistant",Content="嗯",SentAtUtc=DateTime.UtcNow,DiaryShown=new[]{-1}}); owner.CompletedRounds++;
+            File.WriteAllText(path,Json.Serialize(state));
+            Func<Dictionary<string,object>[],string> missing=m=>"{\"pages\":[{\"id\":\"p1\",\"strength\":45,\"evidence\":[\"s1\"]}],\"links\":[]}";
+            api.Steps.Enqueue(missing); api.Steps.Enqueue(missing);
+            Check(pet.ReviewDiaryAsync(CancellationToken.None).GetAwaiter().GetResult()<0 && pet.MemoryLearningStatus.Contains("title") &&
+                pet.MemoryLearningStatus.Contains("尚未复核旧页") && pet.GetDiaryWork(who,12).Sources.Count>0 && api.Steps.Count==0,
+                "A failed fresh batch tells the user which field failed and that the requested review of old pages was not reached.");
+        }
+
         private static void BrightHistory(string dir,Api api)
         {
             var service=new CompanionService("我会记得那些经历。",dir);
@@ -134,6 +214,51 @@ namespace ZhihuPet
             service.SendTurnAsync("晚上好",CancellationToken.None,DateTime.UtcNow,null).GetAwaiter().GetResult();
         }
 
+        private static void BudgetSetting(string dir,Api api)
+        {
+            var service=new CompanionService("我记得我们的习惯。",dir);
+            service.SaveProfile(null,"本机","http://127.0.0.1:8140","diary-test","",true);
+            string who=service.ActivePersona.Id,path=Path.Combine(dir,"companion.json");
+            var state=CompanionService.ReadState(path); var owner=state.Character(who);
+            var now=DateTime.UtcNow;
+            owner.PauseEmotionalContinuity=true; owner.CompletedRounds=1; owner.Diary=new StoredDiary();
+            owner.Turns.Add(new ChatEntry {Role="user",Content="我们整理过这些相处习惯。",DiaryMessageId="q",SentAtUtc=now.AddDays(-2)});
+            owner.Turns.Add(new ChatEntry {Role="assistant",Content="嗯。",DiaryMessageId="a",DiaryShown=new[]{-1},SentAtUtc=now.AddDays(-2)});
+            for(int i=0;i<25;i++) {
+                var id="habit"+i.ToString("D2");
+                owner.Diary.Pages.Add(new DiaryPage {Id=id,Title=id,Text="当时的日记",Strength=30,EvidenceIds=new List<string>{"q"},
+                    Agreement=new LivingAgreement {Status="active",Scope="daily",Kind="habit",Line=id+" "+new string('蓝',65)}});
+            }
+            File.WriteAllText(path,Json.Serialize(state));
+            var seed=new QuietLetterSeed {OwnThought=true};
+            var counts=new Dictionary<int,int>();
+            int previousCount=0,previousMeter=0,previousPlan=0;
+            foreach (int budget in new[]{480,1200,2400}) {
+                DesktopPreferences.Load(dir).SaveChoice(dir,p=>p.AgreementBudgetTokens=budget);
+                service.LetterSituation(who,now,seed);
+                int count=seed.Agreements.Pages.Count;
+                var meter=service.PreviewContextUsage("草稿",false,null);
+                var plan=service.PreviewCompaction(1).Plan;
+                Check(count>previousCount && meter.UsedTokens>previousMeter && plan.BeforeTokens>previousPlan,
+                    "A change on disk increases actual letter cues, draft estimate and manual compaction preview at "+budget);
+                counts[budget]=count;
+                previousCount=count; previousMeter=meter.UsedTokens; previousPlan=plan.BeforeTokens;
+            }
+            foreach (int budget in new[]{480,1200,2400}) {
+                DesktopPreferences.Load(dir).SaveChoice(dir,p=>p.AgreementBudgetTokens=budget);
+                api.Steps.Enqueue(m=>{
+                    string prompt=(string)m[0]["content"];
+                    Check(owner.Diary.Pages.Count(p=>prompt.Contains(p.Agreement.Line))==counts[budget],
+                        "Normal chat sends the same number of actual daily cues as the letter at "+budget);
+                    return "嗯。";
+                });
+                service.SendTurnAsync("聊聊今天的事情吧",CancellationToken.None,now,null).GetAwaiter().GetResult();
+            }
+            service=new CompanionService("我记得我们的习惯。",dir);
+            service.LetterSituation(who,now,seed);
+            Check(seed.Agreements.Pages.Count==25 && api.Steps.Count==0,"The largest budget survives restart without another model request");
+        }
+
         private static void Selection()
         {
             var world=new DiaryWorldSnapshot();
@@ -147,10 +272,10 @@ namespace ZhihuPet
             var ended=add("旧称呼","habit","daily","已经收回"); ended.Agreement.Status="ended";
             var timed=add("有期限","habit","daily","这次申请的称呼"); timed.Agreement.Until="2026-06-11 00:00";
             var now=new DateTime(2026,6,10,16,0,0,DateTimeKind.Utc);
-            var goodnight=CompanionService.PickAgreements(world,"晚安",now);
+            var goodnight=CompanionService.PickAgreements(world,"晚安",now,480);
             Check(goodnight.Pages.Count==7 && !goodnight.Text.Contains("亲自") && !goodnight.Text.Contains("收回") && !goodnight.Text.Contains("申请"),
                 "More than four daily agreements work without irrelevant scenes, revoked instructions or expired Beijing deadlines");
-            Check(CompanionService.PickAgreements(world,"日本冬季",now).Pages.Contains(snow),"Relevant scene is offered");
+            Check(CompanionService.PickAgreements(world,"日本冬季",now,480).Pages.Contains(snow),"Relevant scene is offered");
             var limited=CompanionService.PickAgreements(world,"晚安",now,25);
             Check(limited.Pages.First().Agreement.Kind=="boundary" && limited.Text.Contains("list_agreements"),"Overflow reserves boundaries and a way to read omitted entries");
         }
@@ -189,7 +314,9 @@ namespace ZhihuPet
                 field.SetValue(null,client);
                 try {
                     Selection(); StoredModelDecision(Path.Combine(dir,"diary"),api); BrightHistory(Path.Combine(dir,"bright"),api);
+                    PartialReview(Path.Combine(dir,"partial-review"),api);
                     PermissionChange(Path.Combine(dir,"scoped"));
+                    BudgetSetting(Path.Combine(dir,"budget"),api);
                 }
                 finally { field.SetValue(null,old); if(Directory.Exists(dir)) Directory.Delete(dir,true); }
             }

@@ -67,6 +67,9 @@ internal static class ApiTemplateTests
             Directory.CreateDirectory(migratedDir);
             File.WriteAllText(Path.Combine(migratedDir,"desktop.json"),"{\"QuickChatLookup\":true,\"MuteKnowledge\":true}");
             var migrated = DesktopPreferences.Load(migratedDir);
+            Check(migrated.AgreementBudgetTokens == 480, "A notebook from before agreement budgets keeps 480 tokens");
+            migrated.AgreementBudgetTokens = -1;
+            Check(migrated.AgreementBudgetTokens == 480, "Unsupported agreement budgets use the visible default");
             Check(migrated.DiaryReviewFrequency == "normal", "An existing notebook starts with daily diary review");
             migrated.DiaryReviewFrequency = "unknown";
             Check(migrated.DiaryReviewFrequency == "normal", "Unknown review modes use the visible default");
@@ -116,6 +119,10 @@ internal static class ApiTemplateTests
             Usage(root, "公开网页", "关闭").IsChecked = true;
             Usage(root, "对话亲密度", "暂停变化").IsChecked = true;
             Usage(root, "主动来信", "暂停").IsChecked = true;
+            Check(Usage(root, "每轮约定篇幅", "轻量 · 480").IsChecked == true, "The agreement budget starts at its compatible default");
+            Usage(root, "每轮约定篇幅", "均衡 · 1200").IsChecked = true;
+            Check(DesktopPreferences.Load(dir).AgreementBudgetTokens == 1200, "The middle budget persists immediately");
+            Usage(root, "每轮约定篇幅", "宽裕 · 2400").IsChecked = true;
             var saved = DesktopPreferences.Load(dir);
             Check(saved.SearchGrade == UsageGrade.Quick && saved.ImageGrade == UsageGrade.Off && saved.ModelProfile && !saved.AllowPublicBrowsing &&
                 saved.KnowledgeGrade == UsageGrade.Quick && saved.ReadingGrade == UsageGrade.Quick && saved.ModelAgenda && !saved.ModelBond &&
@@ -126,6 +133,8 @@ internal static class ApiTemplateTests
             panel.SetReadingAllowed(true); panel.SetKnowledgeAllowed(true);
             Usage(root, "公开搜索", "关闭").IsChecked = true;
             Press(root, "接口"); Press(root, "用量");
+            Check(saved.AgreementBudgetTokens == 2400 && Usage(root, "每轮约定篇幅", "宽裕 · 2400").IsChecked == true,
+                "The selected budget survives rebuilding the settings page and reading it from another instance");
             Check(Usage(root, "回看旧日记", "仅手动").IsChecked == true, "Review frequency survives reopening the panel");
             Check(Usage(root, "公开搜索", "关闭").IsChecked == true && Usage(root, "她自己看知乎", "半自动").IsChecked == true &&
                 Usage(root, "搜图与发图", "关闭").IsChecked == true && Usage(root, "看山小知识", "本机挑").IsChecked == true &&

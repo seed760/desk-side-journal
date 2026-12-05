@@ -130,13 +130,13 @@ namespace ZhihuPet
             bool scoped;
             var messages=Context(owner,"",Zhihu.IsConnected,Zhihu.ReadingScope,new List<MemoryNode>(),out scoped,
                 timeline:new ChatTemporalContext(DateTime.UtcNow),historyLines:lines);
-            var agreements=AgreementsFor(owner,"",DateTime.UtcNow);
+            var usage=DesktopPreferences.Load(DataDirectory);
+            var agreements=AgreementsFor(owner,"",DateTime.UtcNow,usage.AgreementBudgetTokens);
             messages[0]["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner,agreements))+agreements.Text+BeijingTime.ForConversation(DateTime.UtcNow);
             AddLiveAgenda(messages);
             int before=ContextWindowBudget.MeasureMessages(messages);
             int newTool=0;
             if (api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl))) {
-                var usage=DesktopPreferences.Load(DataDirectory);
                 int tools=ToolAllowance(usage,owner);
                 before+=tools;
                 if (!HasConversationTopics(owner)) newTool=ContextWindowBudget.Estimate(Serializer().Serialize(

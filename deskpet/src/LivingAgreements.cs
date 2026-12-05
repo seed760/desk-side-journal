@@ -68,22 +68,18 @@ namespace ZhihuPet
             "可在某页附 agreement，省略就保留旧理解。问自己：对方只说『晚安』时也需要知道吗？边界/称呼可由一方提出；未答的提议、玩笑、举例、引文不要变成承诺。"+
             "注明谁实际说过，保留偏好与许可的分寸，特别是改口、适用对象、一次性例外、由谁主动和结束条件。相同事情续原页；合并时把被替代页标 ended，同时保留前因。"+
             "巡检可补录、缩小、结束或原样保留，仅因没人再提不能判定失效。遇矛盾可先查双方原话，来源不够先不留。"+
-            "agreement 格式 {status:active/ended,scope:daily/scene,kind:boundary/promise/habit/permission,speaker:user/assistant/both,line:用自己口吻写一行当前理解（≤140字）,scene:适用对象场合及结束条件（≤90字，日常可空）,until:仅明确的北京时间截止 yyyy-MM-dd HH:mm 可空,reason:为什么新记或改动,quotes:[{id:同页evidence里的s号,quote:该方连续原话片段}]}。"+
-            "对方亲自指定某个暗号时可以加 signals:[逐字暗号]，例如单个标点。共同答应须引双方；一方就能成立的偏好/边界/承诺写实际说话方。优先核对后来那句。无改动无需重发。";
-
-        private const string AgreementRevisionGuide=
-            "原先的感受、偏好跟后来给的自由可以同时成立。把两层都写进 line：对方在什么场合会有什么感受，同时谁仍可自己决定。"+
-            "如有这种两层的情况，另在 agreement.care={id:s编号,quote:当事人说明感受的逐字短句} 留早先仍成立的缘由（≤72字），quotes 取先后两次的当事人原话。"+
-            "比如怕玩笑触痛、后来允许在某些场合开玩笑，两件事都要记。只写后来可以怎么做，会遗失为何要体谅。"+
-            "收到较早的补记时，先查同一件事的旧页，按真实发言先后把漏掉的缘由补回原页。后来已经放宽的许可、局部例外仍在，不倒写成旧规矩。"+
-            "已有 care 默认留下；当事人后来明确说原有感受已改变，可用 release_care={id,quote} 引新原话撤去。核对旧页所附引文，可通过 read 查上下文。";
-
-        private const string AgreementDurationGuide=
-            "先单独判 duration=once（只办眼前这一件事）或 ongoing（遇到类似情形仍适用），再选 scope。"+
-            "一次交接、帮忙、等待某人回来、对某次邀请答应，都是这件事自己的前后文。即使还没等到结果，仍是 once，只写日记或用 scene 填清结束条件。"+
-            "一次承诺没有日期、很温暖或确实还未兑现，都不足以说明下一次无关聊天仍需要它。"+
-            "只有日常边界、持续偏好、通常称呼等跨场合的相处方式用 daily。为 daily 填 daily_basis={id,quote} 引一段体现这种持续适用范围的当事人原话（≤90字），只对一次事件答了『好』不足为据。"+
-            "不用特意寻找『以后、永远』等字眼；说话人明确的一般偏好，一次就能成立。有疑义先不要常驻。";
+            "下面是写进某一页的 agreement 对象的完整示例；英文键和枚举值请照用，s1 和引文都换成本次实际材料。"+
+            "{\"status\":\"active\",\"scope\":\"daily\",\"duration\":\"ongoing\",\"kind\":\"habit\",\"speaker\":\"user\","+
+            "\"line\":\"我现在对这件事的理解\",\"scene\":\"\",\"until\":null,\"reason\":\"我为什么这样记\","+
+            "\"quotes\":[{\"id\":\"s1\",\"quote\":\"当事人实际说过的连续片段\"}],"+
+            "\"daily_basis\":{\"id\":\"s1\",\"quote\":\"实际说明这个偏好平常也适用的原话\"},\"care\":null,\"release_care\":null,\"signals\":[]}。"+
+            "必填 status(active/ended)、scope(daily/scene)、kind(boundary/promise/habit/permission)、speaker(user 对方/assistant 你/both 双方)、"+
+            "line(1至140字)、reason(1至200字)、quotes(1至6段，每段1至180字)。共同答应要分别引双方；一方的边界、偏好或承诺可单独成立。"+
+            "生效的 agreement 还必须有 duration。平日都适用：scope=daily、duration=ongoing、daily_basis={id,quote}，摘取能说明持续适用的当事人原话（最多90字），scene 可空。"+
+            "在特定场合才适用：scope=scene、scene 填1至90字的场合和结束条件，duration 按事实选 once（只这一次）或 ongoing（每逢该场合），daily_basis 可省略。"+
+            "一次交接、留座或邀请不能因没有截止日期而升为日常习惯。有明确截止才填 until，用北京时间 yyyy-MM-dd HH:mm，其余留空。"+
+            "可选 signals 是对方亲自说过的暗号，至多四个。可选 care={id,quote} 引不超过72字的原话，留下曾经介意的缘由。"+
+            "后来给你的自由可以和当初的感受都写进 line。旧 care 默认留下；确实改口时用 release_care={id,quote} 引同一方更晚的原话。";
 
         private sealed class AgreementDraft
         {
@@ -121,18 +117,24 @@ namespace ZhihuPet
         private static string CheckAgreement(LivingAgreement a,DiaryPage old,HashSet<string> sources,DiaryArchive archive)
         {
             DateTime end;
-            if ((a.Status!="active" && a.Status!="ended") || (a.Scope!="daily" && a.Scope!="scene") ||
-                !new[]{"boundary","promise","habit","permission"}.Contains(a.Kind) || !new[]{"user","assistant","both"}.Contains(a.Speaker) ||
-                !DiaryField(a.Line,140) || !DiaryField(a.Scene,90,a.Scope=="daily") || !DiaryField(a.Reason,200) ||
-                !String.IsNullOrEmpty(a.Until) && !LivingAgreement.Deadline(a.Until,out end))
-                return "请核对约定的状态、范围、说话人、短句、适用场合和理由；明确的截止时刻用北京时间 yyyy-MM-dd HH:mm，其余留空。";
-            if (a.Quotes==null || a.Quotes.Count==0 || a.Quotes.Count>6 ||
-                a.Quotes.Any(q=>q==null || q.Id==null || !sources.Contains(q.Id) || !DiaryField(q.Quote,180) ||
+            var errors=new List<string>();
+            if (a.Status!="active" && a.Status!="ended") errors.Add("status 填 active 或 ended");
+            if (a.Scope!="daily" && a.Scope!="scene") errors.Add("scope 填 daily 或 scene");
+            if (!new[]{"boundary","promise","habit","permission"}.Contains(a.Kind)) errors.Add("kind 填 boundary、promise、habit 或 permission");
+            if (!new[]{"user","assistant","both"}.Contains(a.Speaker)) errors.Add("speaker 填 user、assistant 或 both");
+            if (!DiaryField(a.Line,140)) errors.Add("line 填1至140字的当前理解");
+            if (!DiaryField(a.Scene,90,a.Scope=="daily")) errors.Add("scene 适用场合至多90字，scope=scene 时必须填");
+            if (!DiaryField(a.Reason,200)) errors.Add("reason 填1至200字的理由");
+            if (!String.IsNullOrEmpty(a.Until) && !LivingAgreement.Deadline(a.Until,out end)) errors.Add("until 用明确的北京时间 yyyy-MM-dd HH:mm，未明确则省略");
+            if (a.Status=="active" && a.Scope=="daily") {
+                if (a.Duration!="ongoing") errors.Add("平日适用的 duration 须填 ongoing，仅办这一次用 once 和 scope=scene");
+                if (a.DailyBasis==null) errors.Add("daily_basis 缺少支持平日适用的当事人原话 {id,quote}");
+            } else if (a.Status=="active" && a.Duration!="once" && a.Duration!="ongoing") errors.Add("duration 填 once 或 ongoing");
+            if (a.Quotes==null || a.Quotes.Count==0 || a.Quotes.Count>6) errors.Add("quotes 要有1至6段当事人原话");
+            if (errors.Count>0) return String.Join("。",errors)+"。";
+            if (a.Quotes.Any(q=>q==null || q.Id==null || !sources.Contains(q.Id) || !DiaryField(q.Quote,180) ||
                     archive.Evidence[q.Id].Forwarded || !archive.Evidence[q.Id].Text.Contains(q.Quote)))
-                return "每条约定要从同页 evidence 里摘当事人真正说出的连续原话，至多六段，每段至多180字。";
-            if (a.Status=="active" && (a.Duration!="ongoing" && a.Duration!="once" ||
-                a.Scope=="daily" && (a.Duration!="ongoing" || a.DailyBasis==null)))
-                return "先判持续多久。眼前这一件事用 duration=once、scope=scene 或只写日记。daily 须 duration=ongoing 并引当事人支持跨场合适用的 daily_basis。";
+                return "quotes 的每段 quote 要摘对应 id 里当事人真正说出的连续原话，每段1至180字。";
             if (a.DailyBasis!=null) {
                 var q=a.DailyBasis;
                 if (q.Id==null || !sources.Contains(q.Id) || !DiaryField(q.Quote,90) || archive.Evidence[q.Id].Forwarded ||
@@ -168,7 +170,7 @@ namespace ZhihuPet
             return null;
         }
 
-        internal static AgreementSelection PickAgreements(DiaryWorldSnapshot world,string query,DateTime now,int budget=480)
+        internal static AgreementSelection PickAgreements(DiaryWorldSnapshot world,string query,DateTime now,int budget)
         {
             var result=new AgreementSelection();
             var available=world.Pages.Where(p=>p.Agreement!=null).ToList();
@@ -204,10 +206,10 @@ namespace ZhihuPet
             return result;
         }
 
-        private AgreementSelection AgreementsFor(StoredPersona p,string scene,DateTime now)
+        private AgreementSelection AgreementsFor(StoredPersona p,string scene,DateTime now,int budget)
         {
             if (p.Diary==null || !p.Diary.Pages.Any(page=>page.Agreement!=null)) return new AgreementSelection();
-            return PickAgreements(BuildDiaryWorld(p),scene,now);
+            return PickAgreements(BuildDiaryWorld(p),scene,now,budget);
         }
 
         private static string AgreementScene(string words,string activity,ConversationHistoryLines history)
@@ -237,7 +239,7 @@ namespace ZhihuPet
                 var origin=MakeDiaryReceipt(p,archive,new[]{page.Id});
                 return origin.ReadingScope==null && origin.ProfilePermissions==null && origin.ProfileWebOwner==null;
             }).ToList()};
-            var selection=PickAgreements(world,scene,now);
+            var selection=PickAgreements(world,scene,now,DesktopPreferences.Load(DataDirectory).AgreementBudgetTokens);
             selection.PermissionRevision=Zhihu.Revision;
             selection.Access=MakeDiaryReceipt(p,archive,selection.Pages.Select(page=>page.Id));
             return selection;

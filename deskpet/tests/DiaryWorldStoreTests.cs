@@ -134,6 +134,31 @@ namespace ZhihuPet
                 proof.Single(e=>e.Text.Contains("41")).Role=="user","37 / 41 came from the owner, 73 belongs only to the character, completion stays open.");
         }
 
+        private static void ReviewEvidence(string dir)
+        {
+            var pet=new CompanionService("蓝纸",dir);
+            string who=pet.ActivePersona.Id,path=Path.Combine(dir,"companion.json");
+            var state=CompanionService.ReadState(path); var owner=state.Character(who);
+            var at=DateTime.UtcNow.AddDays(-4);
+            Pair(owner,"车票的事我记得。","好。",at,"first");
+            Pair(owner,"车票在哪里？","背包里。",at.AddDays(1),"early");
+            Pair(owner,"已经把车票放好了。","行。",at.AddDays(2),"last");
+            Pair(owner,"车票找到了，夹进日记里了。","我也想记住。",at.AddDays(3),"late");
+            owner.Turns.Last().DiaryShown=new[]{-1};
+            owner.Diary=new StoredDiary();
+            var page=Draft("ticket","车票","那张旧车票",43,"ufirst","ulast");
+            owner.Diary.Pages.Add(page); Save(path,state);
+            var work=pet.GetDiaryReview(who,3);
+            Check(work.Previous.Any(e=>e.Id=="uearly") && work.ReviewClues[page.Id].SequenceEqual(new[]{"ulate"}),
+                "An older matching line is available as context; only an independent clue later than the last source can raise strength.");
+            var change=Draft(page.Id,page.Title,page.Text,58,"uearly");
+            Check(!pet.ApplyDiaryWork(who,work,new[]{change},new DiaryLink[0]) && work.FailureReason.Contains("43"),
+                "A review cannot gain strength on a once-uncited line older than the last recorded change.");
+            change.EvidenceIds=new List<string>{"ulate"};
+            Check(pet.ApplyDiaryWork(who,work,new[]{change},new DiaryLink[0]) && pet.GetDiaryWorld(who).Pages.Single().Strength==58,
+                "The same reviewed page can gain strength from a verified later independent clue.");
+        }
+
         private static void YearOfStars(string dir)
         {
             var service=new CompanionService("人设",dir);
@@ -169,7 +194,7 @@ namespace ZhihuPet
         public static void Main()
         {
             string root=Path.Combine(Path.GetTempPath(),"diary-store-"+Guid.NewGuid().ToString("N"));
-            try { Lifecycle(Path.Combine(root,"lifecycle")); ScopedBatch(Path.Combine(root,"scoped")); CorrectPageNumbers(Path.Combine(root,"numbers")); YearOfStars(Path.Combine(root,"year")); }
+            try { Lifecycle(Path.Combine(root,"lifecycle")); ScopedBatch(Path.Combine(root,"scoped")); CorrectPageNumbers(Path.Combine(root,"numbers")); ReviewEvidence(Path.Combine(root,"review-evidence")); YearOfStars(Path.Combine(root,"year")); }
             finally { if (Directory.Exists(root)) Directory.Delete(root,true); }
             Console.WriteLine("Diary world storage tests passed.");
         }

@@ -63,6 +63,12 @@ namespace ZhihuPet
         public bool ModelBond { get; set; }
         public bool ModelInitiative { get; set; }
         public bool ModelReadingChoice { get; set; }
+        internal static readonly int[] AgreementBudgets = { 480, 1200, 2400 };
+        private int agreementBudgetTokens = AgreementBudgets[0];
+        public int AgreementBudgetTokens {
+            get { return agreementBudgetTokens; }
+            set { agreementBudgetTokens = Array.IndexOf(AgreementBudgets, value) >= 0 ? value : AgreementBudgets[0]; }
+        }
         private string diaryReviewFrequency = "normal";
         public string DiaryReviewFrequency {
             get { return diaryReviewFrequency; }

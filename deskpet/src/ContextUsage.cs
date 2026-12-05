@@ -96,11 +96,11 @@ namespace ZhihuPet
                 bool scoped;
                 var timeline=new ChatTemporalContext(DateTime.UtcNow);
                 var context=Context(owner,"",Zhihu.IsConnected,Zhihu.ReadingScope,new List<MemoryNode>(),out scoped,timeline:timeline);
-                var agreements=AgreementsFor(owner,"",DateTime.UtcNow);
+                var prefs=DesktopPreferences.Load(DataDirectory);
+                var agreements=AgreementsFor(owner,"",DateTime.UtcNow,prefs.AgreementBudgetTokens);
                 context[0]["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner,agreements))+agreements.Text;
                 context[0]["content"] += BeijingTime.ForConversation(DateTime.UtcNow);
                 AddLiveAgenda(context);
-                var prefs=DesktopPreferences.Load(DataDirectory);
                 var last=owner.Turns.LastOrDefault();
                 var receipt=last==null ? null : last.ContextReceipt;
                 var key=MeterProfile(api);

@@ -563,7 +563,8 @@ namespace ZhihuPet
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, new List<MemoryNode>(), out usesScopedHistory,
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
                         moment => relationshipSource=moment, timeline, question.SentAtUtc.Value, historyLines);
-                    agreements=AgreementsFor(persona,AgreementScene(userText,discussion==null ? "" : discussion.Title,historyLines),question.SentAtUtc.Value);
+                    agreements=AgreementsFor(persona,AgreementScene(userText,discussion==null ? "" : discussion.Title,historyLines),
+                        question.SentAtUtc.Value,usage.AgreementBudgetTokens);
                     var closePages=BringCloseDiaryPages(persona,agreements);
                     var diaryIds=new HashSet<string>(closePages.Select(p=>p.Id),StringComparer.Ordinal);
                     diaryIds.UnionWith(agreements.Pages.Select(p=>p.Id));

@@ -111,6 +111,7 @@ namespace ZhihuPet
         }
         internal int PermissionRevision;
         internal int NextReviewOffset;
+        internal ILookup<string,string> ReviewClues;
     }
 
     public sealed partial class CompanionService
@@ -311,7 +312,11 @@ namespace ZhihuPet
                     if (!batch.Pages.Contains(page)) batch.Pages.Add(page);
                 }
                 batch.NextReviewOffset=(start+scanned)%pages.Count;
-                var newClues=clues.Where(pair=>batch.Pages.Contains(pair.Item1)).Select(pair=>pair.Item2).Distinct().Take(4);
+                var selectedClues=clues.Where(pair=>batch.Pages.Contains(pair.Item1)).ToList();
+                var newClues=selectedClues.Select(pair=>pair.Item2).Distinct().Take(4).ToList();
+                batch.ReviewClues=selectedClues.Where(pair=>newClues.Contains(pair.Item2) &&
+                    pair.Item1.EvidenceIds.All(id=>archive.Evidence[id].Order<pair.Item2.Order) && IndependentDiaryClue(pair.Item2,pair.Item1))
+                    .ToLookup(pair=>pair.Item1.Id,pair=>pair.Item2.Id);
                 var oldEvidence=batch.Pages.SelectMany(p=>p.EvidenceIds).Distinct().Select(id=>archive.Evidence[id]);
                 var actualQuotes=batch.Pages.Where(p=>p.Agreement!=null && p.Agreement.Quotes!=null)
                     .SelectMany(p=>p.Agreement.Quotes).Select(q=>archive.Evidence[q.Id]);

@@ -1,6 +1,7 @@
 ﻿# Optional paid comparison. Run once normally and once with -Legacy in separate PowerShell processes.
-param([switch]$Legacy,[switch]$TopicsOnly)
+param([switch]$Legacy,[switch]$TopicsOnly,[switch]$ReviewExistingDiary)
 $ErrorActionPreference = 'Stop'
+if ($ReviewExistingDiary -and ($Legacy -or $TopicsOnly)) { throw 'Choose either the existing-diary review or a compaction comparison.' }
 $project = Split-Path $PSScriptRoot -Parent
 $version = [regex]::Match([IO.File]::ReadAllText((Join-Path $project 'src/ReleaseInfo.cs')), 'Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
 if ($Legacy) { $version = '0.33.1' }
@@ -106,6 +107,44 @@ try {
     if ($service.History.Count) { throw 'Expected an empty synthetic history.' }
     $null = $service.SaveProfile($service.ActiveProfile.Id,'Synthetic','https://api.deepseek.com','deepseek-flash','synthetic-placeholder',$true)
     $store = Join-Path $path 'companion.json'
+    if ($ReviewExistingDiary) {
+        # Old-style diary pages with real chat sources but no structured agreement on any page.
+        # Mark the originals as already processed so this reaches the same old-page review as the UI.
+        $events = @(
+            @{ Title='称呼'; User='我们以后私下聊天就叫我阿岚吧，我喜欢这个称呼。'; Reply='好，阿岚。'; Kind='preference' },
+            @{ Title='日本的初雪'; User='等我在日本第一次看见雪，我就写信告诉你。'; Reply='好，我等你讲。'; Kind='promise' },
+            @{ Title='窗台'; User='那天我把蓝杯子放在窗台上了。'; Reply='嗯，我记得你提过那只杯子。'; Kind='experience' }
+        )
+        $state = $json.DeserializeObject([IO.File]::ReadAllText($store))
+        $persona = $state['Characters'][0]
+        $turns = @()
+        $pages = @()
+        for ($i=0; $i -lt $events.Count; $i++) {
+            $sampleEvent = $events[$i]
+            $at = [DateTime]::UtcNow.Date.AddDays(-12+$i)
+            $turns += @{Role='user'; Content=$sampleEvent.User; DiaryMessageId="u$i"; SentAtUtc=$at; DiaryConsidered=$true}
+            $turns += @{Role='assistant'; Content=$sampleEvent.Reply; DiaryMessageId="a$i"; SentAtUtc=$at.AddMinutes(1); DiaryShown=@(-1); DiaryConsidered=$true}
+            $pages += @{Id="fixture-page-$i"; Title=$sampleEvent.Title; Kind=$sampleEvent.Kind; Text=$sampleEvent.User;
+                Reason='那天的谈话'; Strength=62; UpdatedAtUtc=$at.ToString('o'); EvidenceIds=@("u$i","a$i")}
+        }
+        $persona['Turns']=$turns
+        $persona['CompletedRounds']=$events.Count
+        $persona['Diary']=@{Pages=$pages; Links=@(); Visits=@(); ReviewOffset=0}
+        [IO.File]::WriteAllText($store,$json.Serialize($state))
+        $service=New-FixtureService $path -Writing
+        $result=$serviceType.GetMethod('ReviewDiaryAsync',$flags).Invoke($service,@($ct)).GetAwaiter().GetResult()
+        Usage 'review of existing pages' @(0,0,0,0)
+        if ($result -lt 0) {
+            Write-Output ('Last model draft for the synthetic fixture: '+$meter.LastContent)
+            throw ($serviceType.GetProperty('MemoryLearningStatus',$flags).GetValue($service,$null))
+        }
+        $reviewed=$json.DeserializeObject([IO.File]::ReadAllText($store))['Characters'][0]['Diary']
+        $active=@($reviewed['Pages'] | Where-Object { $_['Agreement'] -and $_['Agreement']['Status'] -eq 'active' })
+        Write-Output ('Started with 3 ordinary pages and no agreements. Saved pages: {0}; active agreements: {1}.' -f $reviewed['Pages'].Count,$active.Count)
+        if ($meter.Calls -eq 0 -or $reviewed['Pages'].Count -ne $pages.Count) { throw 'Expected a model review of the original three pages.' }
+        foreach ($p in $active) { Write-Output ('[{0}] {1}' -f $p['Agreement']['Scope'],$p['Agreement']['Line']) }
+        return
+    }
     $prior = ''
     $start = 0
     $stage = 0

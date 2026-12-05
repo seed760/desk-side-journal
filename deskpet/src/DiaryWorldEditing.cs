@@ -77,12 +77,15 @@ namespace ZhihuPet
                     var references=new HashSet<string>(draft.EvidenceIds,StringComparer.Ordinal);
                     if (draft.Agreement!=null) {
                         string error=CheckAgreement(draft.Agreement,old,references,archive);
-                        if (error!=null) return batch.Decline(error,true);
+                        if (error!=null) return batch.Decline("第 "+(accepted.Count+1)+" 页的 agreement："+error,true);
                     }
                     bool newClue=references.Any(id=>fresh.Contains(id) && (old==null || !old.EvidenceIds.Contains(id)) &&
                         IndependentDiaryClue(archive.Evidence[id],old));
                     if (!newClue && !exists) return batch.Decline("新页须引用本批新原话；如果只是翻到旧材料，可以不写。",true);
-                    if (!newClue && draft.Strength>old.Strength) return batch.Decline("调高强度需要新的独立线索，重复翻旧出处时可以保持原状。",true);
+                    if (!newClue && draft.Strength>old.Strength) {
+                        if (batch.ReviewClues==null || !batch.ReviewClues[old.Id].Any(references.Contains))
+                            return batch.Decline("这一页当前为 "+old.Strength+" 分。升分须引用本次给这页的、晚于旧出处的独立线索。只补约定可以省略 strength，沿用原分。",true);
+                    }
                     foreach (var id in draft.EvidenceIds) {
                         var partner=archive.Evidence[id].Partner;
                         if (partner!=null && partner.DiaryMessageId!=null && archive.Evidence.ContainsKey(partner.DiaryMessageId) &&
