@@ -53,8 +53,8 @@ namespace ZhihuPet
         {
             var scopedMemoryIds = new HashSet<string>(NotebookNotes(owner).Where(n => n.Binding != null || n.ReadAccess != null).Select(n => n.Id));
             long firstRound = Math.Max(owner.CompletedRounds, owner.Turns.Count/2) - owner.Turns.Count/2;
-            var localStars = owner.Memories.Where(n => n.Kind == MemoryKind.Letter && n.Binding == null && n.ReadAccess == null &&
-                VisibleMemory(n,scope,DateTime.UtcNow,Zhihu)).ToLookup(n => n.Id);
+            var localStars = NotebookNotes(owner).Where(n => n.Kind == MemoryKind.Letter && n.Binding == null && n.ReadAccess == null &&
+                NotebookAccessAllowed(n,scope,Zhihu)).ToLookup(n => n.Id);
             var latest = FollowupLetter(owner,scope);
             // Account-bound letters are accessible via their current permissions. Local task/weather letter
             // wording belongs only on the desktop. An edited or forgotten star cannot reinsert an old letter.

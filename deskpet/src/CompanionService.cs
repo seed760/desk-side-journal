@@ -500,7 +500,6 @@ namespace ZhihuPet
                 }
                 bool boundWeb = web != null && !web.Images && Zhihu.IsConnected;
                 ChatImageAttachment receivedImage = null;
-                var recalled = new List<MemoryNode>();
                 FeelingReceipt moodReceipt = null;
                 BondChange bondReceipt = null;
                 int joyAtSend = 0;
@@ -549,14 +548,10 @@ namespace ZhihuPet
                     bool repairingOrigins = Zhihu.UnresolvedReadingOrigins;
                     string experience = image == null && !forwarded ? AddExperience(persona,userText,scope,discussion,question.SentAtUtc.Value,requestedProfilePermissions,out readingScoped) : "";
                     if (repairingOrigins && !Zhihu.UnresolvedReadingOrigins) persona = Access(s => s.Character(atStart.PersonaId));
-                    recalled = RecallMemories(persona, userText, scope, DateTime.UtcNow, Zhihu, true);
-                    if (discussion != null || ReadingQuestion.Latest(userText) || ReadingQuestion.Offline(userText))
-                        recalled.RemoveAll(n => IsPostMemory(n.Kind) && n.Url != null &&
-                            (discussion == null || ZhihuOfficialClient.PostKey(n.Url) != ZhihuOfficialClient.PostKey(discussion.Url)));
                     SharedMoment relationshipSource = null;
                     var timeline = new ChatTemporalContext(question.SentAtUtc.Value);
                     var historyLines = new ConversationHistoryLines();
-                    var context = Context(persona, userText, Zhihu.IsConnected, scope, recalled, out usesScopedHistory,
+                    var context = Context(persona, userText, Zhihu.IsConnected, scope, new List<MemoryNode>(), out usesScopedHistory,
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
                         moment => relationshipSource=moment, timeline, question.SentAtUtc.Value, historyLines);
                     var closePages=BringCloseDiaryPages(persona);
@@ -566,9 +561,7 @@ namespace ZhihuPet
                         if (turn.DiaryPageIds!=null) diaryIds.UnionWith(turn.DiaryPageIds);
                     }
                     var diarySource=diaryIds.Count==0 ? null : DiaryReceipt(persona,diaryIds);
-                    if (closePages.Count>0)
-                        context[0]["content"]+="\n【我平时容易想起的几页日记】这些是过去的体会。这次自然用得上才提，眼前的话和新进展优先。\n"+
-                            Serializer().Serialize(closePages.Select(p=>new {title=p.Title,thought=Clip(p.Text,110)}));
+                    context[0]["content"]+=CloseDiaryContext(closePages);
                     if (diarySource!=null) {
                         usesScopedHistory|=diarySource.ReadingScope!=null;
                         if (diarySource.ProfilePermissions!=null) requestedProfilePermissions.UnionWith(diarySource.ProfilePermissions);
@@ -598,9 +591,7 @@ namespace ZhihuPet
                     bool casualExpression = discussion == null && image == null && ReplyExpression.Allowed(userText);
                     bool allowExpression = casualExpression && !MuteChatExpressions;
                     if (allowExpression) context[0]["content"] += ReplyExpression.Instruction;
-                    var usedIds = recalled.Select(n => n.Id).ToList();
-                    if (letter != null && !usedIds.Contains(letter.MemoryId)) usedIds.Add(letter.MemoryId);
-                    bool accountContext = usesScopedHistory || requestedProfilePermissions.Count != 0 || recalled.Any(n => n.Binding != null);
+                    bool accountContext = usesScopedHistory || requestedProfilePermissions.Count != 0;
                     bool reviewChat=personalChat && !persona.PauseEmotionalContinuity && !readingScoped;
                     bool offerFeeling = reviewChat && CanOfferFeeling(userText) && (!accountContext || CanAssessIsolatedFeeling(userText));
                     // In ordinary dialogue the model can recognize a cold 'fine', a repair, or a shared joke
@@ -665,9 +656,9 @@ namespace ZhihuPet
                         selfWords = null;
                     }
                     answer = new ChatEntry { Role = "assistant", RelationshipKey=relationshipSource==null ? null : relationshipSource.Key,
-                        ReadingScope = discussion != null || usesScopedHistory || recalled.Any(n => !String.IsNullOrEmpty(n.Binding)) ? scope : null,
+                        ReadingScope = discussion != null || usesScopedHistory ? scope : null,
                         ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
-                        MemoryIds = usedIds.Count == 0 ? null : usedIds };
+                        MemoryIds = letter==null || letter.MemoryId==null ? null : new List<string>{letter.MemoryId} };
                     MergeDiaryReceipt(answer,diarySource);
                     if (casualExpression)
                     {
@@ -1180,14 +1171,14 @@ namespace ZhihuPet
                     if (!exists) state = InitialState();
                     bool upgraded = !state.DeepSeekDefaultsApplied;
                     if (upgraded) UpgradeProviderDefaults(state);
+                    bool releasedPins = ReleaseNotebookPins(state);
                     ChatDataDirectory = Path.GetDirectoryName(statePath);
                     var clock = emotionalClock;
                     if (clock == null && File.Exists(MoodClockPath)) clock = ReadMoodClock(false);
                     foreach (var owner in state.Characters) owner.EmotionalClock = clock;
                     T result = action(state);
-                    if (!exists || upgraded || (persist && (persistIf == null || persistIf(result))))
+                    if (!exists || upgraded || releasedPins || (persist && (persistIf == null || persistIf(result))))
                     {
-                        foreach (var owner in state.Characters) PruneMemories(owner, DateTime.UtcNow);
                         // Only the user turn returned by this locked transaction can acquire media.
                         var pictureTurn = result as ChatEntry;
                         if (newPicture != null) pictureTurn.PictureId = StoreChatPicture(newPicture);

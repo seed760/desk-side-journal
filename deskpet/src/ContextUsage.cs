@@ -96,6 +96,7 @@ namespace ZhihuPet
                 bool scoped;
                 var timeline=new ChatTemporalContext(DateTime.UtcNow);
                 var context=Context(owner,"",Zhihu.IsConnected,Zhihu.ReadingScope,new List<MemoryNode>(),out scoped,timeline:timeline);
+                context[0]["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner));
                 context[0]["content"] += BeijingTime.ForConversation(DateTime.UtcNow);
                 AddLiveAgenda(context);
                 var prefs=DesktopPreferences.Load(DataDirectory);

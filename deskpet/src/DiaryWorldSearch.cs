@@ -26,7 +26,7 @@ namespace ZhihuPet
         internal List<DiaryPage> SearchDiaryWorld(string personaId,string query,int limit)
         {
             if (String.IsNullOrWhiteSpace(query) || query.Length>500) return new List<DiaryPage>();
-            return Access(s=>RankDiaryPages(BuildDiaryWorld(s.Character(personaId)),query,limit));
+            return RankDiaryPages(GetDiaryLibrary(personaId),query,limit);
         }
 
         internal static List<DiaryPage> RankDiaryPages(DiaryWorldSnapshot world,string query,int? limit=null)
@@ -76,7 +76,7 @@ namespace ZhihuPet
         }
 
         internal ChatEntry DiaryReceipt(string personaId,IEnumerable<string> pageIds)
-        { return Access(s=>DiaryReceipt(s.Character(personaId),pageIds)); }
+        { return Access(s=>s.PersonaId==personaId ? DiaryReceipt(s.Character(personaId),pageIds) : new ChatEntry{ExcludeFromContext=true}); }
 
         internal ChatEntry DiaryReceipt(StoredPersona owner,IEnumerable<string> pageIds)
         { return MakeDiaryReceipt(owner,new DiaryArchive(this,owner),pageIds); }
@@ -85,13 +85,16 @@ namespace ZhihuPet
         {
             var receipt=new ChatEntry();
             var ids=(requested ?? Enumerable.Empty<string>()).Distinct().ToList();
-            if (ids.Any(id=>id==null || !archive.Pages.ContainsKey(id))) {
+            var notebookIds=new HashSet<string>(ids.Where(id=>id!=null && id.StartsWith("note:",StringComparison.Ordinal)).Select(id=>id.Substring(5)));
+            ids.RemoveAll(id=>id!=null && id.StartsWith("note:",StringComparison.Ordinal));
+            if (ids.Any(id=>id==null || !archive.Pages.ContainsKey(id)) ||
+                notebookIds.Count>0 && !notebookIds.IsSubsetOf(NotebookNotes(owner).Where(n=>NotebookAccessAllowed(n,Zhihu.ReadingScope,Zhihu)).Select(n=>n.Id))) {
                 receipt.ExcludeFromContext=true;
                 return receipt;
             }
-            receipt.DiaryPageIds=ids;
+            if (ids.Count>0) receipt.DiaryPageIds=ids;
             var permissions=new HashSet<string>();
-            var notes=new HashSet<string>();
+            var notes=notebookIds;
             var sources=new HashSet<string>(ids.SelectMany(id=>archive.Pages[id].EvidenceIds));
             if (extraSources!=null) sources.UnionWith(extraSources);
             Action<ChatEntry> carry=e=>{

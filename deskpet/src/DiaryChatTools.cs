@@ -22,15 +22,24 @@ namespace ZhihuPet
             target.ProfileWebOwner=source.ProfileWebOwner??target.ProfileWebOwner;
         }
 
-        private List<DiaryPage> BringCloseDiaryPages(StoredPersona persona)
+        internal List<DiaryPage> BringCloseDiaryPages(StoredPersona persona)
         {
-            if (persona.Diary==null) return new List<DiaryPage>();
-            var close=BuildDiaryWorld(persona).Pages.Where(p=>p.Strength>70)
+            var scope=Zhihu.ReadingScope;
+            var notebook=NotebookNotes(persona).Where(n=>n.NotebookScore>70 && NotebookAccessAllowed(n,scope,Zhihu))
+                .Select(NotebookPage);
+            var close=BuildDiaryWorld(persona).Pages.Where(p=>p.Strength>70).Concat(notebook)
                 .OrderByDescending(p=>p.Strength).ThenBy(p=>p.Id,StringComparer.Ordinal).ToList();
             // Keep one strong anchor and rotate the other short cues across turns.
             if (close.Count<=4) return close;
             int start=1+(int)(persona.CompletedRounds%(close.Count-1));
             return new[]{close[0]}.Concat(Enumerable.Range(0,3).Select(i=>close[1+(start-1+i)%(close.Count-1)])).ToList();
+        }
+
+        private static string CloseDiaryContext(List<DiaryPage> pages)
+        {
+            if (pages.Count==0) return "";
+            return "\n【我平时容易想起的几页日记】这些是过去的体会。这次自然用得上才提，眼前的话和新进展优先。\n"+
+                Serializer().Serialize(pages.Select(p=>new {title=p.Title,source=p.NotebookSource==null ? "我的日记" : p.State,thought=Clip(p.Text,110)}));
         }
 
         private sealed partial class ChatToolConversation
@@ -109,7 +118,7 @@ namespace ZhihuPet
                 diaryReceipts.Add(receipt);
                 if (name=="mark_diary") {
                     if (id!=null && !diaryHits.Contains(id)) { receipt.Content="请先找到这张日记页。"; return receipt; }
-                    diaryMark=true; diaryTarget=id;
+                    diaryMark=true; diaryTarget=id!=null && id.StartsWith("note:",StringComparison.Ordinal) ? null : id;
                     receipt.Content="已为这轮暂夹纸签，双方说完并保存后才会进入写日记的素材。";
                     return receipt;
                 }
@@ -118,16 +127,26 @@ namespace ZhihuPet
                     if (String.IsNullOrWhiteSpace(clue) || clue.Length>160) { receipt.Content="请用一段简短的具体线索查找。"; return receipt; }
                     var hits=service.SearchDiaryWorld(owner.Id,clue,5);
                     foreach (var p in hits) diaryHits.Add(p.Id);
-                    MergeDiaryReceipt(receipt,service.DiaryReceipt(owner,hits.Select(p=>p.Id)));
+                    MergeDiaryReceipt(receipt,service.DiaryReceipt(owner.Id,hits.Select(p=>p.Id)));
                     publicObservations[receipt]=new {pages=hits.Select(p=>new {id=p.Id,title=p.Title,kind=p.Kind,state=p.State,excerpt=Clip(p.Text,130)}).ToArray()};
                     if (hits.Count>0) localEvidence.Add(receipt);
                     receipt.Content=hits.Count==0 ? "日记里暂时没有找到。可以换一个线索，也可以去查对话原话。" : "找到了几页。引用具体承诺、时间或原句时，可以打开核对。";
                     return receipt;
                 }
                 if (id==null || !diaryHits.Contains(id)) { receipt.Content="请先搜索日记，选一张实际返回的页。"; return receipt; }
-                var world=service.GetDiaryWorld(owner.Id);
+                var world=service.GetDiaryLibrary(owner.Id);
                 var page=world.Pages.FirstOrDefault(p=>p.Id==id);
                 if (page==null) { receipt.Content="这张日记目前不可见。"; return receipt; }
+                if (page.NotebookSource!=null) {
+                    MergeDiaryReceipt(receipt,service.DiaryReceipt(owner.Id,new[]{id}));
+                    var note=page.NotebookSource;
+                    publicObservations[receipt]=new {id=id,title=page.Title,source=note.Source,notebook_text=note.Text,
+                        saved_evidence=note.Evidence,original_post=service.NotebookPostUrl(owner.Id,page),
+                        strength=note.NotebookScore,reason=note.NotebookScoreReason};
+                    receipt.Content="读到了这条旧手记的全文。saved_evidence 是当时保存的摘录。需要核对聊天原话时可以再查聊天记录。";
+                    localEvidence.Add(receipt);
+                    return receipt;
+                }
                 var edges=world.Links.Where(l=>l.FromId==id || l.ToId==id).Take(8).ToList();
                 var neighbors=edges.Select(l=>l.FromId==id ? l.ToId : l.FromId).Distinct().ToList();
                 foreach (string neighbor in neighbors) diaryHits.Add(neighbor);

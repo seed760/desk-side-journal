@@ -72,6 +72,8 @@ namespace ZhihuPet
             Click(w,"清除筛选"); Click(w,"完成"); Check(query.Text=="留学","Clearing filters preserves the typed search.");
             Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"笔记类别 · 旧手记");
             Check(Has(w,"1 / 37 篇"),"Legacy notes have a separate category.");
+            Click(w,"记忆度 · 低于 50%"); Check(Has(w,"0 / 37 篇"),"An ungraded note does not yet belong to a numerical tier.");
+            Click(w,"记忆度 · 待评"); Check(Has(w,"1 / 37 篇"),"Ungraded notebook entries can be found directly.");
             Click(w,"清除筛选"); Check(Has(w,"37 / 37 篇"),"Clearing restores the entire visible library.");
             Save(w,"diary-star-filters"); Click(w,"完成");
             // A revision belongs to the local Beijing day even when its UTC calendar date differs.
@@ -196,7 +198,8 @@ namespace ZhihuPet
                 var original=service.GetDiaryLibrary(owner).Pages.Single(p=>p.NotebookSource!=null);
                 Click(sky,"翻开日记 · "+original.Title);
                 Check(Has(sky,"收在抽屉里的半枚贝壳") && Has(sky,"小时候留下的") && Has(sky,"记录来源"),"A legacy note and its actual saved evidence remain in the world.");
-                Click(sky,"取消固定"); Check(Find<Button>(sky).Any(x=>x.IsVisible && AutomationProperties.GetName(x)=="固定笔记"),"Legacy note actions reach its own record.");
+                Check(!original.NotebookSource.Pinned && !Find<Button>(sky).Any(x=>x.IsVisible && AutomationProperties.GetName(x).Contains("固定")),
+                    "The old pin is released and the sky has no action that silently reapplies it.");
                 Click(sky,"收起日记");
                 var snapshot=service.GetDiaryWorld(owner); var palette=DiarySky.ColorGroups(snapshot.Pages,snapshot.Links);
                 Check(palette["fixture-0"]==palette["fixture-7"],"Connected memories share a colour.");

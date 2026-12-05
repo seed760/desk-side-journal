@@ -17,9 +17,6 @@ namespace ZhihuPet
             return user;
         }
 
-        private static List<MemoryNode> Recall(StoredPersona owner, string input)
-        { return CompanionService.RecallMemories(owner, input, null, DateTime.UtcNow); }
-
         private static void OrdinaryChat()
         {
             var owner = new StoredPersona();
@@ -29,7 +26,6 @@ namespace ZhihuPet
             Check(CompanionService.IsInteractionPreference(preference) && preference.Kind == MemoryKind.Shared &&
                 !preference.Pinned && preference.Text == listening && preference.Evidence.Single() == listening &&
                 message.MemoryIds.Contains(preference.Id), "A conditional preference retains its exact wording and evidence");
-            Check(Recall(owner, "又卡在百分之九十九了").Single() == preference, "Recall a conversation habit without topical overlap");
             Capture(owner, listening);
             Check(owner.Memories.Count == 1, "Repeating an explicit preference updates the same star");
             foreach (var input in new[] { "今天先听我讲完", "这次你先给结论", "我希望你先说结论", "我希望你告诉我原因", "我喜欢玩游戏", "我同学说「以后你先给结论」",
@@ -43,17 +39,10 @@ namespace ZhihuPet
             Check(CompanionService.IsInteractionPreference(language), "Quoted term inside a direct language request is retained");
             const string onGames = "我喜欢你聊游戏时先给我结论";
             Capture(owner, onGames);
-            Check(Recall(owner, "聊游戏").Any(n => n.Text == onGames && CompanionService.IsInteractionPreference(n)),
+            Check(owner.Memories.Any(n => n.Text == onGames && CompanionService.IsInteractionPreference(n)),
                 "Recognize a topic-specific preference expressed without a command");
-            Capture(owner, "我喜欢摄影");
-            Capture(owner, "我喜欢拍胶片");
-            Capture(owner, "我喜欢冲洗照片");
-            var mixed = Recall(owner, "我喜欢什么？");
-            Check(mixed.Count == 3 && mixed.Count(CompanionService.IsInteractionPreference) == 1,
-                "Two topical recalls and at most one conversation habit fit the original memory budget");
-            Check(Recall(owner, "听我讲完这件小事").Contains(preference), "A relevant habit takes priority over newer unrelated ones");
             preference.UpdatedUtc = DateTime.UtcNow.AddDays(-121);
-            Check(!Recall(owner, "听我讲完").Contains(preference), "An expired habit no longer enters context");
+            Check(owner.Memories.Contains(preference) && !preference.NotebookScore.HasValue, "Elapsed time does not grade an interaction habit.");
         }
 
         private static void Lifecycle(string path)
@@ -63,14 +52,15 @@ namespace ZhihuPet
             const string explicitOnly = "我希望你先说结论";
             service.SendAsync("记住：" + explicitOnly, CancellationToken.None).GetAwaiter().GetResult();
             var explicitNode = service.GetMemoryNodes(who).Single(CompanionService.IsInteractionPreference);
-            Check(explicitNode.Pinned && explicitNode.Text == explicitOnly, "A memory command makes the owner's request persistent");
+            Check(!explicitNode.Pinned && !explicitNode.NotebookScore.HasValue && explicitNode.Text == explicitOnly, "A requested note is saved for grading.");
+            Check(service.SearchDiaryWorld(who,"说结论",6).Single().NotebookSource.Id==explicitNode.Id,
+                "The original pending preference can already be found on demand.");
             service.DeleteMemory(who, explicitNode.Id);
             const string request = "以后回答时先给结论";
             service.SendAsync("记住：" + request, CancellationToken.None).GetAwaiter().GetResult();
             var resumed = new CompanionService("另一个默认设定", path);
             var node = resumed.GetMemoryNodes(who).Single(CompanionService.IsInteractionPreference);
-            Check(node.Pinned && node.Text == request && node.Evidence.Single() == request, "Explicitly saved habit survives restart");
-            resumed.SetMemoryPinned(who, node.Id, false);
+            Check(!node.Pinned && !node.NotebookScore.HasValue && node.Text == request && node.Evidence.Single() == request, "Explicitly saved habit survives restart with original evidence.");
             resumed.EditMemory(who, node.Id, "以后回答时先说重点");
             node = resumed.GetMemoryNodes(who).Single(CompanionService.IsInteractionPreference);
             Check(!node.Pinned && node.Text.Contains("重点") && node.Evidence == null, "Corrections replace old evidence");
@@ -96,7 +86,7 @@ namespace ZhihuPet
             string dir = Path.Combine(Path.GetTempPath(), "ZhihuPet-interaction-" + Guid.NewGuid().ToString("N"));
             try { Lifecycle(dir); }
             finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
-            Console.WriteLine("Interaction preferences passed: own words, conditional recall, bounded context and star lifecycle.");
+            Console.WriteLine("Interaction preferences passed: own words, on-demand notebook search, correction, erasure and persona isolation.");
         }
     }
 }

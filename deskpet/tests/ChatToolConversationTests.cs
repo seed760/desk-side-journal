@@ -808,6 +808,51 @@ internal static class ChatToolConversationTests
         Check(restarted.History.Count==before,"Failure of the final no-tools request does not turn a machine receipt into a saved answer");
     }
 
+    private static async Task GradedNotebookFromChat(string dir,ChatApi api)
+    {
+        var pet=new CompanionService("我爱在窗边读书。",dir);
+        pet.SaveProfile(null,"回环","http://127.0.0.1:8133","diary-test","",true);
+        new DesktopPreferences{ModelBond=false,ModelProfile=false,AllowPublicBrowsing=false,
+            SearchGrade=UsageGrade.Off,ImageGrade=UsageGrade.Off}.Save(dir);
+        var path=Path.Combine(dir,"companion.json");
+        var state=CompanionService.ReadState(path);
+        var owner=state.Character(pet.ActivePersona.Id);
+        var clock=DateTime.UtcNow;
+        foreach (int score in new[]{49,50,70,71,75,80,85,99}) {
+            owner.Memories.Add(new MemoryNode{Id="old"+score,Kind=MemoryKind.Shared,Source="旧手记",
+                Text="旧星正文"+score,UpdatedUtc=clock,NotebookScore=score,NotebookScoreReason="这件事对我有特别的意思。"});
+        }
+        var low=owner.Memories.First(n=>n.NotebookScore==49);
+        low.NotebookTitle="褪色的梧桐邮票"; low.Evidence=new[]{"那时候我还留着褪色的邮票。"};
+        owner.Memories.Remove(low); owner.NotebookArchive=new List<MemoryNode>{low};
+        var chosen=pet.BringCloseDiaryPages(owner);
+        owner.CompletedRounds++;
+        var next=pet.BringCloseDiaryPages(owner);
+        Check(chosen.Count==4 && next.Count==4 && chosen[0].Strength==99 && next[0].Strength==99 &&
+            chosen.Concat(next).Select(p=>p.Strength).Distinct().OrderBy(s=>s).SequenceEqual(new[]{71,75,80,85,99}),
+            "Exactly 71 and above share four seats. One stays, the remaining seats rotate.");
+        owner.CompletedRounds--;
+        File.WriteAllText(path,Json.Serialize(state));
+        api.Expected.Enqueue(p=>{
+            var system=(string)Messages(p)[0]["content"];
+            Check(chosen.All(n=>system.Contains(n.Text)) && new[]{49,50,70}.All(s=>!system.Contains("旧星正文"+s)),
+                "Captured normal send carries exactly its four inner notes.");
+            return Calls(Call("old-find","search_diary",new{query="褪色的梧桐邮票"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains("note:old49"),"Dark archived notebook can be found by the model.");
+            return Calls(Call("old-open","open_diary",new{id="note:old49"}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains(low.Evidence[0]),"An old note opens its genuine saved excerpt.");
+            return Speech("我想起了那张邮票。");
+        });
+        var answer=await pet.SendTurnAsync("还记得那张邮票吗？",None,DateTime.UtcNow,null);
+        Check(answer.MemoryIds.Contains(low.Id) && chosen.All(p=>answer.MemoryIds.Contains(p.NotebookSource.Id)) &&
+            (answer.DiaryPageIds==null || answer.DiaryPageIds.Count==0) && pet.GetDiaryLibrary(owner.Id).Pages.Single(p=>p.Id=="note:old49").Strength==49,
+            "Read receipts refer to notebook records, persist on the actual answer and do not promote the dark star.");
+    }
+
     private static async Task DiaryRecoversMissingFeeling(string dir,ChatApi api)
     {
         var pet=new CompanionService("在朋友身边。",dir);
@@ -845,6 +890,7 @@ internal static class ChatToolConversationTests
             ReadOldPost(Path.Combine(dir,"read-archive"),api).GetAwaiter().GetResult();
             FitToolResults(Path.Combine(dir,"tool-window"),api).GetAwaiter().GetResult();
             DiaryFromChat(Path.Combine(dir,"diary"),api).GetAwaiter().GetResult();
+            GradedNotebookFromChat(Path.Combine(dir,"graded-notebook"),api).GetAwaiter().GetResult();
             DiaryRecoversMissingFeeling(Path.Combine(dir,"diary-feeling"),api).GetAwaiter().GetResult();
             Console.WriteLine("Normal chat tool protocol, source/receipt persistence, scope revocation, retries, fallback and quick mode passed.");
         }} catch (Exception ex) {

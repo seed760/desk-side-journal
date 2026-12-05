@@ -146,7 +146,7 @@ namespace ZhihuPet
             s.LearningRetryTicks = now.AddMinutes(2).Ticks;
             learningStatus = "正在用 " + model.Model + " 整理 " + rows.Count(r => r.Pending) + " 轮聊天。";
             var prior = owner.Memories.Where(n => n.Topic != null && n.Evidence != null && n.LearnedWith != null &&
-                !n.Pinned && VisibleMemory(n, scope, now)).OrderByDescending(n => n.UpdatedUtc).Take(6).ToList();
+                NotebookAccessAllowed(n,scope,Zhihu)).OrderByDescending(n => n.UpdatedUtc).Take(6).ToList();
             return new LearningBatch { Profile = model, Scope = scope, Turns = rows, Prior = prior };
         }
 
@@ -239,7 +239,7 @@ namespace ZhihuPet
             {
                 var prior = batch.Prior[item.prior - 1];
                 found = owner.Memories.Find(n => n.Id == prior.Id && n.Topic == prior.Topic && n.Text == prior.Text &&
-                    n.Evidence != null && !n.Pinned && VisibleMemory(n, batch.Scope, DateTime.UtcNow));
+                    n.Evidence != null && NotebookAccessAllowed(n,batch.Scope,null));
                 if (found == null) return false;
                 scope = scope ?? found.Binding;
             }
@@ -251,7 +251,7 @@ namespace ZhihuPet
                 ((n.LearningKind == kind && String.Equals(n.Topic, topic, StringComparison.OrdinalIgnoreCase)) ||
                  ((n.LearningKind == null || IsInteractionPreference(n)) && quotes.Any(q => n.Text.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 ||
                     q.IndexOf(n.Text, StringComparison.OrdinalIgnoreCase) >= 0))));
-            if (found != null && (found.LearnedWith == null || found.Pinned))
+            if (found != null && found.LearnedWith == null)
             {
                 foreach (var row in linked) AssociateMemory(row, found.Id);
                 return false;
@@ -267,6 +267,7 @@ namespace ZhihuPet
                 owner.Memories.Add(found);
             }
             bool changed = found.Text != summary || found.Evidence == null || !found.Evidence.SequenceEqual(supporting);
+            if (changed) { found.NotebookScore=null; found.NotebookScoreReason=null; }
             string label = kind == "focus" ? "近期关注" : kind == "interest" ? "主人提及的兴趣" : "聊天里的经历";
             found.Kind = category; found.LearningKind = kind; found.Topic = topic; found.Binding = scope;
             found.Source = "主人聊天原话 · " + label; found.Text = summary;

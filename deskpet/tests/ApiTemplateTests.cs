@@ -102,8 +102,11 @@ internal static class ApiTemplateTests
             Usage(root, "回看旧日记", "仅手动").IsChecked = true;
             Check(DesktopPreferences.Load(dir).DiaryReviewFrequency == "manual", "Manual review persists without pausing new diary writing");
             Check(Usage(root, "公开搜索", "她自己查").IsChecked == true && Usage(root, "她自己看知乎", "不主动看").IsChecked == true &&
-                Usage(root, "公开网页", "允许浏览").IsChecked == true && VisibleMessage(root, "记忆", "分批"),
-                "Graded controls show current defaults; memory has no toggle");
+                Usage(root, "公开网页", "允许浏览").IsChecked == true,
+                "Graded controls show current defaults");
+            Check(VisibleMessage(root, "旧手记", "分批重读", "频率") &&
+                !Controls<RadioButton>(root).Any(r => AutomationProperties.GetName(r).StartsWith("记忆整理 · ", StringComparison.Ordinal)),
+                "The usage page explains initial notebook grading independently of the diary review frequency, without a memory toggle");
             Usage(root, "公开搜索", "快速查询").IsChecked = true;
             Usage(root, "搜图与发图", "关闭").IsChecked = true;
             Usage(root, "她自己看知乎", "自主阅读").IsChecked = true;

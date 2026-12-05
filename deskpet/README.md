@@ -1,4 +1,4 @@
-# 知乎娘桌宠 v0.32.0
+# 知乎娘桌宠 v0.33.0
 
 每项功能由谁决定、一次通常会问模型几次、目前可选哪些快速模式，见[功能与模型调用清单](docs/model-usage.md)。
 
@@ -8,11 +8,11 @@ Windows 桌面上的学习伙伴。Q 版知乎娘和刘看山并肩站在桌边�
 
 ## 启动与切换版本
 
-在仓库根目录运行 `.\deskpet\build.ps1`，打开脚本打印的 `deskpet\dist\v0.32.0\ZhihuDeskPet.exe`。搬动时复制整个目录，角色动作在 EXE 旁的 `motions\`，内置网页使用同目录的 WebView2 DLL 和 `runtimes\`。如果旧版仍在运行，右击人物点「退出桌宠」，再打开新版。
+在仓库根目录运行 `.\deskpet\build.ps1`，打开脚本打印的 `deskpet\dist\v0.33.0\ZhihuDeskPet.exe`。搬动时复制整个目录，角色动作在 EXE 旁的 `motions\`，内置网页使用同目录的 WebView2 DLL 和 `runtimes\`。如果旧版仍在运行，右击人物点「退出桌宠」，再打开新版。
 
 上一版的本机构建在 `deskpet\dist\v0.31.1\ZhihuDeskPet.exe`。回退前先退出桌宠并备份项目的 `data\`。各正式发布目录附源码压缩包和 SHA-256 校验清单。
 
-需要直接打开桌边聊天时，可以在仓库根目录运行 `.\deskpet\dist\v0.32.0\ZhihuDeskPet.exe --chat`。新版已运行时，这条命令会唤出同一份聊天记录。
+需要直接打开桌边聊天时，可以在仓库根目录运行 `.\deskpet\dist\v0.33.0\ZhihuDeskPet.exe --chat`。新版已运行时，这条命令会唤出同一份聊天记录。
 
 查看本人知乎头像需要在「设置 → 知乎 → 聊天时的知乎网页权限」选「完整浏览已登录的知乎网站」。[头像怎么读，以及怎样确认模型收到了图片](docs/zhihu-avatar.md)
 
@@ -152,7 +152,7 @@ Windows 桌面上的学习伙伴。Q 版知乎娘和刘看山并肩站在桌边�
 
 普通聊天和可读的旧聊天分批交给当前模型。她可以用自己的口气写下一个默契，给一段经历补上后续，也可以留白。重要的经历会成为常用提示。她想找外圈星时，可以自己想一个线索，翻日记并核对原话。去「设置 → 用量 → 她的日记本」可以调整回看旧页的频率，也可以点「现在整理」。
 
-「记住：我喜欢摄影」仍可离线使用。主动要求记住的内容和已经送达的来信默认固定。「我是谁」来自当前人设，普通聊天时全文进入系统提示。下文有各类星的寿命、模型与程序各自决定的部分、合并和回忆的例子，以及官方 DeepSeek 返回的三组输入用量。[记忆、遗忘和模型上下文详解](docs/memory-and-recall.md)
+「记住：我喜欢摄影」仍可离线使用。这条记录和已送达的来信都保留原文。她在连接模型后自己判断，哪些值得经常想起。「我是谁」来自当前人设，普通聊天时全文进入系统提示。这里整理了实际评分提示、聊天会带上的星、按线索翻旧页的方法，以及过往的 DeepSeek 输入用量实测。[记忆、遗忘和模型上下文详解](docs/memory-and-recall.md)
 
 ## 自动天气
 
@@ -181,7 +181,7 @@ Windows 桌面上的学习伙伴。Q 版知乎娘和刘看山并肩站在桌边�
 Windows 上使用 .NET Framework 4.8、Windows PowerShell 和 Git。从仓库根目录运行以下命令。
 
 ```powershell
-.\deskpet\build.ps1          # 本地构建，输出 deskpet\dist\v0.32.0\ZhihuDeskPet.exe
+.\deskpet\build.ps1          # 本地构建，输出 deskpet\dist\v0.33.0\ZhihuDeskPet.exe
 .\deskpet\build.ps1 -Test    # 构建并运行桌宠主线回归
 git log --oneline --decorate -5
 git diff v0.2.0 v0.3.0 -- deskpet/src

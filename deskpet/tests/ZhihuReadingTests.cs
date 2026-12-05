@@ -523,6 +523,13 @@ namespace ZhihuPet
                 reader.SetEnabled(true);
                 var first = await reader.ReadAsync(token);
                 Check(first.Entry.Remembered, "Only an actually retained reading can become a discovery signal");
+                Check(!ZhihuReadingTopics.Make(f.Companion.GetReadingPersona(), f.Account.CaptureReadingSource().Favorites)
+                    .Any(t => t.Source == "我记过的帖子"), "An ungraded reading has no automatic discovery weight.");
+                string storePath=Path.Combine(dir,"companion.json");
+                var store=CompanionService.ReadState(storePath);
+                var graded=store.Character(store.PersonaId).Memories.Single(n=>n.Kind==MemoryKind.Reading);
+                graded.NotebookScore=50; graded.NotebookScoreReason="聊到园艺时我会想翻出来。";
+                File.WriteAllText(storePath,new JavaScriptSerializer().Serialize(store));
                 var nextTopics = ZhihuReadingTopics.Make(f.Companion.GetReadingPersona(), f.Account.CaptureReadingSource().Favorites);
                 var extra = nextTopics.Where(t => t.Source == "我记过的帖子").Single();
                 Check(nextTopics.Last() == extra && !extra.Personal && (extra.Query == "园艺" || extra.Query == "音乐"),

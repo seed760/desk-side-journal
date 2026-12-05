@@ -33,10 +33,10 @@ namespace ZhihuPet
 
         internal async Task<string> RunModelTaskAsync(ModelTaskProfile profile, string system, string user,
             int maxTokens, CancellationToken token, bool includePersona = false, string personaId = null, bool diary = false,
-            bool expandedContext=false)
+            bool expandedContext=false, bool structuredOutput=false)
         {
             token.ThrowIfCancellationRequested();
-            if (maxTokens < 1 || maxTokens > (diary ? 3600 : 1024)) throw new ArgumentOutOfRangeException("maxTokens");
+            if (maxTokens < 1 || maxTokens > (diary && structuredOutput ? 6144 : diary ? 3600 : 1024)) throw new ArgumentOutOfRangeException("maxTokens");
             system = Required(system, "模型任务", 2200);
             user = Required(user, "模型任务素材", diary || expandedContext ? 64000 : 6500);
             var state = Access(s => s);
@@ -52,7 +52,9 @@ namespace ZhihuPet
                 int seconds=expressive ? 90 : 45;
                 timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
                 string answer;
-                try { answer = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey), messages, timeout.Token, maxTokens,
+                // Other user-configured endpoints may accept the plain JSON instruction only.
+                bool jsonMode=structuredOutput && endpoint.Host.Equals("api.deepseek.com",StringComparison.OrdinalIgnoreCase);
+                try { answer = await RequestReply(endpoint, api.Model, UnprotectKey(api.ProtectedKey), messages, timeout.Token, maxTokens, jsonReply:jsonMode,
                     thinkingMode: includePersona ? api.ThinkingMode : "off").ConfigureAwait(false); }
                 catch (OperationCanceledException)
                 {

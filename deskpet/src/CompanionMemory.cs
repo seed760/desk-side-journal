@@ -19,7 +19,10 @@ namespace ZhihuPet
         public string Url { get; set; }
         public string Binding { get; set; }
         public ReadingAccess ReadAccess { get; set; }
+        // Read old saves so their pins can be cleared on the next locked access.
         public bool Pinned { get; set; }
+        public int? NotebookScore { get; set; }
+        public string NotebookScoreReason { get; set; }
         public DateTime UpdatedUtc { get; set; }
         public string LearningKind { get; set; }
         public string Topic { get; set; }
@@ -71,12 +74,10 @@ namespace ZhihuPet
     {
         internal const int MaxMemoryText = 320;
         internal const int MaxRecall = 3;
-        private const int MaxOrdinaryMemories = 120;
         private static readonly Regex InterestStatement = new Regex(@"^我(?:最近|平时|一直|特别|很|最|比较|也|挺|非常)*" +
             @"(?:(?:喜欢|热爱).+|对.{1,60}?感兴趣|的?(?:爱好|兴趣)(?:是|包括|有|[：:])?.+)$");
         private static readonly Regex SharedStatement = new Regex(@"^(?:(?:今天|昨天|刚刚|刚才)[，, ]*)?(?:我们|咱们)(?:刚刚|刚才|终于)?一起.+(?:了|成功|通关|完成|拿到|赢得)");
         private static readonly Regex QuestionOrHypothesis = new Regex(@"[？?]|(?:吗|么|呢)$|(?:还是|比如说|如果|假如|怎么办|不知道|是不是|要不要|会不会|不代表|才怪|开玩笑)");
-        private static readonly Regex OwnerName = new Regex(@"^(?:我(?:叫|的(?:名字|昵称|小名)是)|(?:以后)?(?:请)?叫我).{1,32}$");
         private const string InteractionKind = "interaction";
         private static readonly Regex HabitualRequest = new Regex(
             @"^(?:(?:以后|今后|往后)(?:[，, ]*(?:你|请|跟我|和我|咱们|我们|我|聊天|回复|回答|说话|说正事|问技术|讲代码|讨论原帖|先|别|不要|少用|别用))|" +
@@ -133,47 +134,36 @@ namespace ZhihuPet
                     (node.Source == QuietLetterSource || node.Source == PersonaLetterSource || node.Source == TopicLetterSource || node.Source == OccasionLetterSource)));
         }
 
-        internal static double MemoryStrength(MemoryNode node, DateTime now)
+        private static bool ReleaseNotebookPins(CompanionState state)
         {
-            if (node.Pinned || node.Kind == MemoryKind.Identity) return 1;
-            double lifetime = node.LearningKind == "focus" ? 30 : node.Kind == MemoryKind.Reading ? 45 : node.Kind == MemoryKind.Interest ? 90 :
-                node.Kind == MemoryKind.Letter ? 180 : 120;
-            double age = Math.Max(0, (now.ToUniversalTime() - node.UpdatedUtc.ToUniversalTime()).TotalDays);
-            return Math.Max(0, 1 - age / lifetime);
+            bool changed = false;
+            foreach (var note in state.Characters.SelectMany(NotebookNotes).Where(n => n.Pinned)) {
+                note.Pinned = false;
+                note.NotebookScore = null;
+                note.NotebookScoreReason = null;
+                changed = true;
+            }
+            return changed;
         }
 
-        private static void PruneMemories(StoredPersona owner, DateTime now)
+        private List<MemoryNode> MemorySnapshot(StoredPersona owner, string binding)
         {
-            var ordinary = owner.Memories.Where(n => !n.Pinned).OrderByDescending(n => MemoryStrength(n, now)).ToList();
-            var shelved = ordinary.Where((n,index) => index >= MaxOrdinaryMemories || MemoryStrength(n,now) <= 0).ToList();
-            if (shelved.Count == 0) return;
-            if (owner.NotebookArchive == null) owner.NotebookArchive = new List<MemoryNode>();
-            owner.NotebookArchive.AddRange(shelved);
-            var retired = new HashSet<MemoryNode>(shelved);
-            owner.Memories.RemoveAll(retired.Contains);
-        }
-
-        private static bool VisibleMemory(MemoryNode n, string binding, DateTime now, ZhihuAccountService account = null)
-        { return NotebookAccessAllowed(n,binding,account) && MemoryStrength(n, now) > 0; }
-
-        private List<MemoryNode> MemorySnapshot(StoredPersona owner, string binding, DateTime now)
-        {
-            var nodes = owner.Memories.Where(n => VisibleMemory(n, binding, now, Zhihu)).OrderByDescending(n => n.UpdatedUtc).ToList();
-            foreach (var node in nodes) node.Strength = MemoryStrength(node, now);
+            var nodes = NotebookNotes(owner).Where(n => NotebookAccessAllowed(n,binding,Zhihu)).OrderByDescending(n => n.UpdatedUtc).ToList();
+            foreach (var node in nodes) node.Strength = node.NotebookScore.GetValueOrDefault() / 100.0;
             nodes.Insert(0, new MemoryNode { Id = "identity", Text = owner.Prompt, Kind = MemoryKind.Identity,
                 Source = "当前启用的人设 · " + owner.Name, Pinned = true, Strength = 1 });
             return nodes;
         }
 
         internal List<MemoryNode> GetMemoryNodes(string personaId)
-        { return Access(s => MemorySnapshot(s.Character(personaId), Zhihu.ReadingScope, DateTime.UtcNow)); }
+        { return Access(s => MemorySnapshot(s.Character(personaId), Zhihu.ReadingScope)); }
 
         internal ReadingPersonaSnapshot GetReadingPersona()
         {
             return Access(s => {
                 var owner = s.Character(s.PersonaId);
                 return new ReadingPersonaSnapshot { Persona = owner.Snapshot(), Revision = s.PersonaRevision,
-                    Memory = MemorySnapshot(owner, Zhihu.ReadingScope, DateTime.UtcNow) };
+                    Memory = MemorySnapshot(owner, Zhihu.ReadingScope) };
             });
         }
 
@@ -186,7 +176,7 @@ namespace ZhihuPet
         private static MemoryNode RememberDiscussion(StoredPersona owner, ZhihuPost post, string question, string scope)
         {
             string key = ZhihuOfficialClient.PostKey(post.Url);
-            var note = owner.Memories.Find(n => n.Kind == MemoryKind.Reading && n.LearningKind == "discussion" &&
+            var note = NotebookNotes(owner).FirstOrDefault(n => !n.DiarySuperseded && n.Kind == MemoryKind.Reading && n.LearningKind == "discussion" &&
                 n.Binding == scope && ZhihuOfficialClient.PostKey(n.Url) == key);
             if (note != null) return note;
             string title = Clip(post.Title, 120);
@@ -194,7 +184,6 @@ namespace ZhihuPet
                 Binding = scope, Url = post.Url, Source = "一起看知乎 · " + title, UpdatedUtc = DateTime.UtcNow,
                 Text = Clip("一起聊了《" + title + "》。主人问：" + question, MaxMemoryText) };
             owner.Memories.Add(note);
-            PruneMemories(owner, DateTime.UtcNow);
             return note;
         }
 
@@ -208,10 +197,10 @@ namespace ZhihuPet
                 if (!SameReadingPersona(s, snapshot) || Zhihu.ReadingScope != binding || !ReadingAccess.Allowed(access,Zhihu)) return false;
                 var owner = s.Character(s.PersonaId);
                 string key = ZhihuOfficialClient.PostKey(post.Url);
-                if (owner.Memories.Any(n => n.Kind == kind && n.Binding == binding && ReadingAccess.Allowed(n.ReadAccess,Zhihu) && ZhihuOfficialClient.PostKey(n.Url) == key)) return false;
+                if (NotebookNotes(owner).Any(n => !n.DiarySuperseded && n.Kind == kind && n.Binding == binding && ReadingAccess.Allowed(n.ReadAccess,Zhihu) && ZhihuOfficialClient.PostKey(n.Url) == key)) return false;
                 owner.Memories.Add(new MemoryNode { Id = Guid.NewGuid().ToString("N"), Kind = kind, Text = Clip(text.Trim(), MaxMemoryText),
                     Source = (kind == MemoryKind.Letter ? "知乎娘来信 · " : "读到的知乎摘要 · ") + Clip(post.Title, 100), Url = post.Url,
-                    Binding = binding, ReadAccess = access, Pinned = kind == MemoryKind.Letter, UpdatedUtc = DateTime.UtcNow });
+                    Binding = binding, ReadAccess = access, UpdatedUtc = DateTime.UtcNow });
                 return true;
             }, true, inserted => inserted);
         }
@@ -226,27 +215,10 @@ namespace ZhihuPet
         {
             if (id == "identity") throw new InvalidOperationException("核心人设请在「人设」中编辑。");
             var node = NotebookNotes(owner).FirstOrDefault(n => n.Id == id && NotebookAccessAllowed(n,Zhihu.ReadingScope,Zhihu));
-            if (expected != null && (node==null || node.UpdatedUtc!=expected.UpdatedUtc || node.Pinned!=expected.Pinned ||
+            if (expected != null && (node==null || node.UpdatedUtc!=expected.UpdatedUtc ||
                 node.Text!=expected.Text || node.NotebookTitle!=expected.NotebookTitle)) return null;
             if (node == null) throw new InvalidOperationException("这条手记已经变化。");
             return node;
-        }
-
-        internal bool SetMemoryPinned(string personaId, string nodeId, bool pinned, MemoryNode expected=null)
-        {
-            bool changed=Access(s => {
-                if (s.PersonaId!=personaId) return false;
-                var owner=s.Character(personaId);
-                var node = MutableNode(owner,nodeId,expected);
-                if (node==null) return false;
-                if (node.Pinned != pinned) {
-                    node.Pinned = pinned; node.UpdatedUtc = DateTime.UtcNow;
-                    if (pinned && owner.NotebookArchive!=null && owner.NotebookArchive.Remove(node)) owner.Memories.Add(node);
-                }
-                return true;
-            }, true, ok=>ok);
-            if (changed) NotifyDiaryWorld(personaId);
-            return changed;
         }
 
         internal bool EditMemory(string personaId,string nodeId,string text,MemoryNode expected=null,string title=null)
@@ -261,7 +233,10 @@ namespace ZhihuPet
                     RetireFromContext(owner,node);
                     ApplyCorrection(node,text);
                 }
-                if (title!=null) node.NotebookTitle=title;
+                if (title!=null && title!=node.NotebookTitle) {
+                    node.NotebookTitle=title;
+                    node.NotebookScore=null; node.NotebookScoreReason=null;
+                }
                 s.ConversationRevision++;
                 return true;
             }, true, ok=>ok);
@@ -322,19 +297,19 @@ namespace ZhihuPet
             RetireWaitingEvidence(owner,node.Id);
         }
 
-        private static MemoryNode SaveUserNote(StoredPersona owner, MemoryKind kind, string text, bool pinned)
+        private static MemoryNode SaveUserNote(StoredPersona owner, MemoryKind kind, string text, bool explicitlySaved)
         {
-            bool interaction = InteractionStatement(text, pinned);
+            bool interaction = InteractionStatement(text, explicitlySaved);
             if (interaction) kind = MemoryKind.Shared;
-            var note = owner.Memories.Find(n => (n.Kind == kind || (interaction && IsInteractionPreference(n))) &&
+            var note = NotebookNotes(owner).FirstOrDefault(n => !n.DiarySuperseded && n.Binding==null && n.ReadAccess==null &&
+                (n.Kind == kind || (interaction && IsInteractionPreference(n))) &&
                 String.Equals(n.Text, text, StringComparison.OrdinalIgnoreCase));
             if (note == null)
             {
                 note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Kind = kind, Text = text };
                 owner.Memories.Add(note);
             }
-            note.Pinned |= pinned;
-            note.Source = note.Pinned ? "主人在聊天中要求记住" : "主人在聊天中提起";
+            note.Source = explicitlySaved || note.Source=="主人在聊天中要求记住" ? "主人在聊天中要求记住" : "主人在聊天中提起";
             if (interaction)
             {
                 note.Kind = kind;
@@ -408,6 +383,7 @@ namespace ZhihuPet
         {
             bool interaction = IsInteractionPreference(node);
             node.Text = corrected; node.UpdatedUtc = DateTime.UtcNow;
+            node.NotebookScore = null; node.NotebookScoreReason = null;
             if (interaction)
             {
                 node.LearningKind = InteractionStatement(corrected, true) ? InteractionKind : null;
@@ -433,38 +409,5 @@ namespace ZhihuPet
             return terms;
         }
 
-        internal static List<MemoryNode> RecallMemories(StoredPersona owner, string input, string binding, DateTime now, ZhihuAccountService account = null,
-            bool userNotesOnly=false)
-        {
-            var terms = Terms(input);
-            var ranked = new List<KeyValuePair<MemoryNode,double>>();
-            MemoryNode preference = null;
-            int preferenceMatches = -1;
-            bool asksInterest = Regex.IsMatch(input, @"兴趣|爱好|喜欢什么|我喜欢");
-            bool asksLetter = Regex.IsMatch(input, @"来信|写给我|寄给我");
-            bool asksReading = ReadingQuestion.AboutReadingNotes(input);
-            bool asksMemory = Regex.IsMatch(input, @"还记得|记不记得|以前说过|上次|回忆|记得我");
-            bool asksName = Regex.IsMatch(input, @"我是谁|我叫什么|我的(?:名字|昵称|小名)|怎么称呼我|叫我什么|怎么叫我");
-            foreach (var note in owner.Memories.Where(n => VisibleMemory(n, binding, now, account)))
-            {
-                if (userNotesOnly && (IsPostMemory(note.Kind) || !note.Pinned && !(note.Source??"").StartsWith("主人更正",StringComparison.Ordinal))) continue;
-                int matches = Terms(note.Text + " " + note.Topic + (IsPostMemory(note.Kind) ? " " + note.Source : "")).Count(terms.Contains);
-                if (IsInteractionPreference(note))
-                {
-                    if (preference == null || matches > preferenceMatches || (matches == preferenceMatches && note.UpdatedUtc > preference.UpdatedUtc))
-                    { preference = note; preferenceMatches = matches; }
-                    continue;
-                }
-                bool category = (asksInterest && note.Kind == MemoryKind.Interest) || (asksLetter && note.Kind == MemoryKind.Letter) ||
-                    (asksReading && note.Kind == MemoryKind.Reading) || (asksName && note.Kind == MemoryKind.Shared && OwnerName.IsMatch(note.Text));
-                if (!category && !asksMemory && matches == 0) continue;
-                double score = Math.Min(matches, 12) + (category ? 5 : 0) + MemoryStrength(note, now) * 0.8;
-                ranked.Add(new KeyValuePair<MemoryNode,double>(note, score));
-            }
-            var recalled = ranked.OrderByDescending(pair => pair.Value).ThenByDescending(pair => pair.Key.UpdatedUtc)
-                .Take(preference == null ? MaxRecall : MaxRecall - 1).Select(pair => pair.Key).ToList();
-            if (preference != null) recalled.Add(preference);
-            return recalled;
-        }
     }
 }

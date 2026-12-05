@@ -30,19 +30,25 @@ namespace ZhihuPet
                 ReadAccess=new ReadingAccess { Sources=new[]{"favorites"} },Pinned=true,UpdatedUtc=now };
             owner.Memories.Add(privateNote);
             owner.Memories.Add(new MemoryNode {Id="retired",Kind=MemoryKind.Shared,Text="旧的写法",Source="手动更正前",
-                UpdatedUtc=now,DiarySuperseded=true});
+                UpdatedUtc=now,DiarySuperseded=true,Pinned=true});
+            var archived=owner.Memories.Single(n=>n.Id=="old1");
+            owner.Memories.Remove(archived);
+            owner.NotebookArchive=new List<MemoryNode>{archived};
             File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
-            var before=File.ReadAllBytes(path);
             var world=service.GetDiaryLibrary(who);
-            Check(world.Pages.Count==114 && before.SequenceEqual(File.ReadAllBytes(path)),"Opening 114 old notes is read-only.");
+            var after=File.ReadAllBytes(path);
+            var migrated=CompanionService.ReadState(path).Character(who);
+            Check(world.Pages.Count==114 && !migrated.Memories.Concat(migrated.NotebookArchive).Any(n=>n.Pinned) &&
+                migrated.NotebookArchive.Single().Id=="old1" && service.GetDiaryLibrary(who).Pages.Count==114 &&
+                after.SequenceEqual(File.ReadAllBytes(path)),"One migration clears all pins even in the archive and superseded material. Reopening does not write again.");
             var ranked=CompanionService.RankDiaryPages(world,"第三种纸适合上色 64",30);
             Check(ranked.Any(p=>p.NotebookSource.Id=="old64"),"Saved excerpts are searchable.");
             var saved=world.Pages.Single(p=>p.NotebookSource.Id=="old1");
-            Check(saved.NotebookSource.Pinned && saved.NotebookSource.LearnedWith=="原来的模型" &&
+            Check(!saved.NotebookSource.Pinned && !saved.NotebookSource.NotebookScore.HasValue && saved.NotebookSource.LearnedWith=="原来的模型" &&
                 saved.Text=="过去存下的内容 第1条" && saved.NotebookSource.Evidence.Single()=="第三种纸适合上色 1",
-                "Original record, authorship, pin and quote survive on the same source.");
+                "Authorship, original record and quote survive exactly; no score is fabricated.");
             Check(service.GetDiaryEvidence(who,saved.Id).Count==0 && service.GetDiaryWorld(who).Pages.Count==0 &&
-                service.SearchDiaryWorld(who,"过去存下",5).Count==0,"An old note does not gain a fake chat turn or a place in the model's diary.");
+                service.SearchDiaryWorld(who,"过去存下",5).Count==5,"Unscored notebook entries can be searched without fabricating original chat evidence.");
             var article=world.Pages.Single(p=>p.NotebookSource.Id=="post");
             Check(service.NotebookPostUrl(who,article)==privateNote.Url,"Original post is available.");
             account.SetProfileAccess("favorites",false);
@@ -50,12 +56,12 @@ namespace ZhihuPet
                 !service.ChangeNotebookNote(who,article,null,null),"Withdrawing a column removes its results, links and stale writes.");
             account.SetProfileAccess("favorites",true);
             var expired=world.Pages.Single(p=>p.NotebookSource.Id=="old2");
-            Check(service.SetNotebookPinned(who,saved,false) && !service.ChangeNotebookNote(who,saved,"旧标题","覆盖"),
-                "Pinning rechecks the exact original and makes the other editor stale.");
+            Check(service.ChangeNotebookNote(who,saved,"留在原处",saved.Text) && !service.ChangeNotebookNote(who,saved,"旧标题","覆盖"),
+                "Retitling rechecks the original and makes the other editor stale.");
             var restarted=new CompanionService("占位",dir,account);
             var again=restarted.GetDiaryLibrary(who);
             Check(again.Pages.Count==114 && again.Pages.Select(p=>p.Id).Distinct().Count()==114 &&
-                !restarted.GetMemoryNodes(who).Any(n=>n.Id=="old2"),"Normal maintenance shelves expired notes outside active memory; no duplicate on reopen.");
+                restarted.GetMemoryNodes(who).Any(n=>n.Id=="old2"),"Old, as-yet-ungraded notes survive reopening and elapsed time.");
             Check(restarted.ChangeNotebookNote(who,expired,"一张旧纸","我记得是第二种纸。") &&
                 !restarted.ChangeNotebookNote(who,expired,null,null),"An old page can be corrected; stale deletion is rejected.");
             var updated=restarted.GetDiaryLibrary(who).Pages.Single(p=>p.Id==expired.Id);
@@ -100,7 +106,7 @@ namespace ZhihuPet
         {
             var dir=Path.Combine(Path.GetTempPath(),"ZhihuPet-notebook-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
-            try { CheckLibrary(dir); Console.WriteLine("Notebook archive passed: 114 original records, searching, active/archived separation, old quotes, account permissions, editing, forgetting and restart."); return 0; }
+            try { CheckLibrary(dir); Console.WriteLine("Notebook archive passed: 114 originals, unpinning, search, archived quotes, account permissions, editing, forgetting and restart."); return 0; }
             catch (Exception error) { Console.Error.WriteLine(error.GetType().FullName+" "+error.Message); Console.Error.WriteLine(error.StackTrace); return 1; }
             finally { Directory.Delete(dir,true); }
         }

@@ -185,7 +185,7 @@ namespace ZhihuPet
                 var sent = service.Transcript.Last();
                 var star = service.GetMemoryNodes(persona).Single(n => n.Kind == MemoryKind.Letter);
                 Check(sent.Role == "letter" && sent.Content == output && sent.Sources == null && sent.ReadingScope == null && sent.SentAtUtc == now &&
-                    star.Text == output && star.Pinned && star.Url == null && star.Binding == null,
+                    star.Text == output && !star.Pinned && !star.NotebookScore.HasValue && star.Url == null && star.Binding == null,
                     "One unscoped chat message and one unscoped star persist without a source");
             }
             await account.ConnectAsync("quiet-first", token);

@@ -232,7 +232,7 @@ namespace ZhihuPet
                 var owner=s.Character(s.PersonaId);
                 why=ConversationPause(owner,now);
                 if (why!=LetterOutcome.None) return null;
-                var visible=owner.Memories.Where(n=>VisibleMemory(n,null,now)).ToList();
+                var visible=owner.Memories.Where(n=>NotebookAccessAllowed(n,null,null)).ToList();
                 var preference=visible.Where(n=>IsInteractionPreference(n) && !PrivateDetails.IsMatch(n.Text)).OrderByDescending(n=>n.UpdatedUtc).FirstOrDefault();
                 var letters=owner.Letters ?? new List<ChatLetter>();
                 // Clearing the journal preserves delivery IDs even when the body is gone.
@@ -371,7 +371,7 @@ namespace ZhihuPet
                 if (seed != null && seed.TopicId != null) source = TopicLetterSource;
                 var note = new MemoryNode { Id = Guid.NewGuid().ToString("N"), Text = occasion != null && post == null ? occasion.Memory : Clip(text.Trim(), MaxMemoryText), Kind = MemoryKind.Letter,
                     Source = source,
-                    Url = post == null ? null : post.Url, Binding = binding, ReadAccess = access, Pinned = true, UpdatedUtc = now.ToUniversalTime() };
+                    Url = post == null ? null : post.Url, Binding = binding, ReadAccess = access, UpdatedUtc = now.ToUniversalTime() };
                 owner.Memories.Add(note);
                 s.LastLetterUtcTicks = now.ToUniversalTime().Ticks;
                 if (seed!=null && seed.WaitingDecision!=null) ApplyWaiting(owner,seed.WaitingDecision,now);
@@ -410,7 +410,7 @@ namespace ZhihuPet
             if (letter == null) return null;
             // Personal task text and weather locations are rendered only on the device.
             if (letter.Binding == null && DesktopOccasion.Receipt.IsMatch(letter.Receipt)) return null;
-            var node = owner.Memories.Find(n => n.Id == letter.MemoryId && VisibleMemory(n, scope, DateTime.UtcNow, Zhihu));
+            var node = NotebookNotes(owner).FirstOrDefault(n => n.Id == letter.MemoryId && NotebookAccessAllowed(n,scope,Zhihu));
             // An edited or forgotten star must not reintroduce the old wording.
             return node != null && node.Text == Clip(letter.Body, MaxMemoryText) ? letter : null;
         }

@@ -63,9 +63,9 @@ namespace ZhihuPet
                 new[] { "仅手动", "每周", "每天", "每六小时" },
                 new[] { "想请她回看旧页时，可以点下面的按钮。", "桌宠运行时，每隔七天可复核一小批旧页。",
                     "桌宠运行时，每隔一天可复核一小批旧页。", "桌宠运行时，每隔六小时可复核一小批旧页。" });
-            var note = Paper.Text("新聊天照常分批写成日记。回看旧页时，她可以改变一颗记忆星的亮度，也可以让它留在原处。", 12, Paper.Soft);
+            var note = Paper.Text("还没有分数的旧手记，她会在打开桌宠后分批重读。点一颗星能看到她给的理由。上面的频率控制已有日记多久复看一次。", 12, Paper.Soft);
             diary.Children.Add(note);
-            var status = Paper.Text("", 12, Paper.Soft);
+            var status = Paper.Text(service.MemoryLearningStatus, 12, Paper.Soft);
             var review = Paper.Button("现在整理", null);
             review.HorizontalAlignment = HorizontalAlignment.Left;
             review.Click += async delegate {

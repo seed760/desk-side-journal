@@ -32,7 +32,7 @@ namespace ZhihuPet
                 if(syncing) return;
                 choices[0]=date.SelectedDate.HasValue ? 4 : 0; Refresh();
             };
-            Group(body,1,"记忆度",new[]{"不限","低于 50%","50–70%","高于 70%"});
+            Group(body,1,"记忆度",new[]{"不限","低于 50%","50–70%","高于 70%","待评"});
             Group(body,2,"笔记类别",kinds);
             var foot=new DockPanel {Margin=new Thickness(0,11,0,1)};
             var apply=DiaryWorldWindow.ActionButton("完成",finish);
@@ -90,7 +90,8 @@ namespace ZhihuPet
         {
             string kind=p.NotebookSource!=null ? "旧手记" : DiarySky.KindLabel(p.Kind);
             if(choices[2]!=0 && kinds[choices[2]]!=kind) return false;
-            int band=p.Strength<50 ? 1 : p.Strength<=70 ? 2 : 3;
+            int band=p.NotebookSource!=null && !p.NotebookSource.NotebookScore.HasValue ? 4 :
+                p.Strength<50 ? 1 : p.Strength<=70 ? 2 : 3;
             if(choices[1]!=0 && choices[1]!=band) return false;
             if(choices[0]==0) return true;
             DateTime end=choices[0]==4 ? date.SelectedDate.Value.Date : today;

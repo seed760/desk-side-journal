@@ -397,7 +397,6 @@ internal static class ServiceTests
         Check(identity.Text == service.ActivePersona.Prompt && identity.Pinned && identity.Strength == 1 &&
             identity.Kind == MemoryKind.Identity, "unmodified pre-memory profiles expose their real, protected identity");
         Expect<InvalidOperationException>(() => service.DeleteMemory(id, identity.Id));
-        Expect<InvalidOperationException>(() => service.SetMemoryPinned(id, identity.Id, false));
         Expect<InvalidOperationException>(() => service.EditMemory(id, identity.Id, "冒名者"));
         string remembered = Say(service, "请记住：我喜欢画水彩。");
         Say(service, "记住：我喜欢画水彩。");
@@ -406,18 +405,28 @@ internal static class ServiceTests
             transcript.Skip(2).All(t => t.SentAtUtc.HasValue && t.SentAtUtc.Value.Kind == DateTimeKind.Utc),
             "adding timestamped local commands keeps legacy turns undated, including after saving");
         var note = service.GetMemoryNodes(id).Single(n => n.Kind == MemoryKind.Interest);
-        Check(remembered.Contains("记住了") && note.Pinned && note.Text == "我喜欢画水彩", "local remember works without a model and deduplicates");
+        Check(remembered.Contains("记住了") && !note.Pinned && !note.NotebookScore.HasValue && note.Text == "我喜欢画水彩",
+            "local remember deduplicates and preserves the original for grading");
         Say(service, "更正：水彩改为油画");
-        Check(service.GetMemoryNodes(id).Single(n => n.Id == note.Id).Text == "我喜欢画油画", "correct a phrase in a pinned fact");
+        Check(service.GetMemoryNodes(id).Single(n => n.Id == note.Id).Text == "我喜欢画油画", "correct a phrase in a saved fact");
         service.ClearHistory();
         var restarted = new CompanionService("不同身份", dir, account);
         Check(restarted.GetMemoryNodes(id).Count == 2 && restarted.History.Count == 0, "restart and transcript clearing preserve durable memory");
+        var json = new JavaScriptSerializer();
+        Action<Func<MemoryNode,bool>,int> gradeFixture = (matches, score) => {
+            var fixture=CompanionService.ReadState(path);
+            foreach (var n in fixture.Character(id).Memories.Where(matches)) {
+                n.NotebookScore=score; n.NotebookScoreReason="这条经历对我有意义。";
+            }
+            File.WriteAllText(path,json.Serialize(fixture),Encoding.UTF8);
+        };
         using (var api = new LocalApi())
         {
             service.SaveProfile(null, "loopback", api.Url, "local-model", "", true);
+            gradeFixture(n=>n.Id==note.Id,76);
             Send(api, restarted, "我喜欢什么？");
             Check(api.LastRequest.Contains("我喜欢画油画") && !api.LastRequest.Contains("水彩") &&
-                api.LastRequest.Contains(identity.Text) && api.LastRequest.Contains("【桌宠本地记忆】"), "real chat recalls current fact with full persona");
+                api.LastRequest.Contains(identity.Text), "real chat recalls a model-graded current fact with the full persona");
             Say(service, "忘掉油画这件事");
             Send(api, service, "你还记得我的兴趣吗？");
             Check(!api.LastRequest.Contains("油画") && !api.LastRequest.Contains("水彩"), "forget excludes deleted fact and turns that consumed it");
@@ -432,6 +441,7 @@ internal static class ServiceTests
                 service.GetDiaryWork(id,12).Sources.Any(e=>e.Text.Contains("琥珀") && e.Text.Contains("加班")), "the writer receives the whole mixed message");
             Say(service, "记住：我叫阿鹤");
             service.ClearHistory();
+            gradeFixture(n=>n.Text=="我叫阿鹤",86);
             Send(api, service, "我叫什么？");
             Check(api.LastRequest.Contains("我叫阿鹤"), "explicit owner name survives the chat window and is recalled on a direct name question");
             api.Status = "500 Internal Server Error";
@@ -470,27 +480,30 @@ internal static class ServiceTests
 
             for (int i = 0; i < 6; i++) Say(service, "记住：我喜欢星点编号" + i);
             service.ClearHistory();
+            gradeFixture(n=>n.Text.StartsWith("我喜欢星点编号"),90);
             Send(api, service, "我平时喜欢什么？");
-            Check(api.LastRequest.Split(new[] { "星点编号" }, StringSplitOptions.None).Length - 1 == CompanionService.MaxRecall,
-                "request contains a bounded set of relevant notes");
+            int offered=Enumerable.Range(0,6).Count(i=>api.LastRequest.Contains("星点编号"+i));
+            Check(offered>=3 && offered<=4,"Four shared inner seats cover the six inner notebook entries and the separately graded name.");
 
-            // Age one ordinary note directly in an isolated fixture instead of waiting for the wall clock.
+            // Simulate an old program having pinned a ten-year-old item, next to an already graded note.
             var state = CompanionService.ReadState(path);
             var unpinned = new MemoryNode{Id=Guid.NewGuid().ToString("N"),Kind=MemoryKind.Interest,
-                Source="主人在聊天中提起",Text="我特别喜欢下象棋"};
+                Source="主人在聊天中提起",Text="我特别喜欢下象棋",NotebookScore=51,NotebookScoreReason="我想等下次接着听。"};
             state.Character(id).Memories.Add(unpinned);
             unpinned.UpdatedUtc = DateTime.UtcNow.AddDays(-45);
-            var pinned = state.Character(id).Memories.First(n => n.Pinned);
+            var pinned = state.Character(id).Memories.First(n => n.Text.StartsWith("我喜欢星点编号"));
+            pinned.Pinned=true;
             pinned.UpdatedUtc = DateTime.UtcNow.AddYears(-10);
-            var json = new JavaScriptSerializer();
             File.WriteAllText(path, json.Serialize(state), Encoding.UTF8);
             var fading = restarted.GetMemoryNodes(id).Single(n => n.Id == unpinned.Id);
-            Check(fading.Strength > .49 && fading.Strength < .51, "midlife strength is visible and reproducible across restarts");
+            Check(fading.Strength == .51 && fading.NotebookScoreReason==unpinned.NotebookScoreReason, "The model's score and reason survive elapsed time.");
             unpinned.UpdatedUtc = DateTime.UtcNow.AddDays(-91);
             File.WriteAllText(path, json.Serialize(state), Encoding.UTF8);
-            service.ClearHistory(); // Any subsequent write compacts expired ordinary nodes.
+            service.ClearHistory();
             var compacted = CompanionService.ReadState(path).Character(id).Memories;
-            Check(compacted.All(n => n.Id != unpinned.Id) && compacted.Any(n => n.Id == pinned.Id), "expired ordinary memories are collected, pinned ones persist");
+            Check(compacted.Any(n=>n.Id==unpinned.Id && n.NotebookScore==51) &&
+                compacted.Any(n=>n.Id==pinned.Id && !n.Pinned && !n.NotebookScore.HasValue && n.Text==pinned.Text),
+                "The former pin returns to pending; an unrelated score and both originals survive.");
         }
     }
 
@@ -824,7 +837,7 @@ internal static class ServiceTests
                 "synthetic scoped memory ready");
             var state = CompanionService.ReadState(path);
             state.Character(id).Memories.Add(new MemoryNode{Id=Guid.NewGuid().ToString("N"),Kind=MemoryKind.Shared,
-                Pinned=true,Text=marker,Source="主人在聊天中要求记住",Binding=account.ReadingScope,UpdatedUtc=DateTime.UtcNow});
+                NotebookScore=85,NotebookScoreReason="这是我常想起的那一段。",Text=marker,Source="主人在聊天中要求记住",Binding=account.ReadingScope,UpdatedUtc=DateTime.UtcNow});
             state.LearningDay = BeijingTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             state.LearningAttempts = 6;
             File.WriteAllText(path,json.Serialize(state),Encoding.UTF8);

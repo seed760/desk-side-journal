@@ -372,7 +372,9 @@ namespace ZhihuPet
                 string date=Stamp(p.UpdatedAtUtc,"yyyy年 M月d日");
                 if(date!=previous) { Subheading(date); previous=date; }
                 var column=new StackPanel(); column.Children.Add(Words(p.Title,15,"#E8EDF7"));
-                column.Children.Add(Words(p.NotebookSource==null ? DiarySky.KindLabel(p.Kind)+"  ·  "+DiarySky.Band(p.Strength)+" "+p.Strength+"%" : "旧手记  ·  "+p.State,11,"#B0C1D8"));
+                string category=p.NotebookSource==null ? DiarySky.KindLabel(p.Kind) : "旧手记  ·  "+p.State;
+                if(p.NotebookSource==null || p.NotebookSource.NotebookScore.HasValue) category+="  ·  "+DiarySky.Band(p.Strength)+" "+p.Strength+"%";
+                column.Children.Add(Words(category,11,"#B0C1D8"));
                 var chosen=p.Id; var line=PlainButton(column,"翻开日记 · "+p.Title,delegate { Select(chosen); });
                 line.Padding=new Thickness(4,6,4,7); contents.Children.Add(line);
             }
@@ -437,7 +439,9 @@ namespace ZhihuPet
         {
             var note=item.NotebookSource;
             Subheading(Stamp(item.UpdatedAtUtc,"yyyy年 M月d日")+"　/　旧手记");
-            Section(item.Title); Paragraph(item.Text); Subheading(item.State);
+            Section(item.Title); Paragraph(item.Text);
+            Subheading(note.NotebookScore.HasValue ? DiarySky.Band(item.Strength)+"　"+item.Strength+"%　·　"+item.State : item.State);
+            if(!String.IsNullOrWhiteSpace(note.NotebookScoreReason)) { Subheading("她为什么这样记"); Paragraph(note.NotebookScoreReason); }
             if(!String.IsNullOrWhiteSpace(note.Source)) { Subheading("记录来源"); Paragraph(note.Source); }
             if(!String.IsNullOrWhiteSpace(note.LearnedWith)) { Subheading("整理时使用"); Paragraph(note.LearnedWith); }
             if(note.Evidence!=null && note.Evidence.Length>0) {
@@ -452,9 +456,6 @@ namespace ZhihuPet
                 }));
             }
             var bar=Actions();
-            bar.Children.Add(ActionButton(note.Pinned ? "取消固定":"固定笔记",delegate {
-                FinishedEdit(service.SetNotebookPinned(persona.Id,item,!note.Pinned),item.Id);
-            }));
             bar.Children.Add(ActionButton("更正这一页",delegate { Edit(item,false); }));
             bar.Children.Add(ActionButton("忘记这一页",delegate { Edit(item,true); }));
         }

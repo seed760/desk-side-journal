@@ -122,6 +122,7 @@ namespace ZhihuPet
         }
 
         internal Task<int> ReviewDiaryAsync(CancellationToken token) { return ProcessDiaryAsync(true,token); }
+        private DateTime notebookRetryAfterUtc;
 
         private static TimeSpan DiaryReviewInterval(string frequency)
         {
@@ -134,15 +135,25 @@ namespace ZhihuPet
         {
             using (var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token,learningLifetime.Token)) {
                 var ct=lifetime.Token;
-                await learningGate.WaitAsync(ct).ConfigureAwait(false);
+                if (explicitReview) await learningGate.WaitAsync(ct).ConfigureAwait(false);
+                else if (!await learningGate.WaitAsync(0,ct).ConfigureAwait(false)) return 0;
                 try {
                     var state=Access(s=>s);
                     var model=ConfiguredModel(state);
                     if (model==null) { learningStatus="连接聊天模型后，她就能写自己的日记。"; return -1; }
                     var owner=state.Character(model.PersonaId);
                     var now=DateTime.UtcNow;
+                    int graded=0;
+                    if (explicitReview || now>=notebookRetryAfterUtc) {
+                        try { graded=await RegradeNotebookAsync(ct).ConfigureAwait(false); }
+                        catch (Exception ex) {
+                            if (ex is OperationCanceledException) throw;
+                            notebookRetryAfterUtc=DateTime.UtcNow.AddMinutes(10);
+                            throw;
+                        }
+                    }
                     string frequency=DesktopPreferences.Load(DataDirectory).DiaryReviewFrequency;
-                    if (!explicitReview && owner.DiaryRetryAfterUtc>now) return 0;
+                    if (!explicitReview && owner.DiaryRetryAfterUtc>now) return graded;
                     var newWork=GetDiaryWork(owner.Id,12,true);
                     if (newWork.Sources.Count==0 && (explicitReview || !(owner.DiaryWriteAfterUtc>now)))
                         newWork=GetDiaryWork(owner.Id,12);
@@ -170,11 +181,13 @@ namespace ZhihuPet
                     }
                     learningStatus=changed>0 ? "她刚整理了 "+changed+" 处日记和连线。" :
                         wrote || review ? "已翻过这批素材，她把日记留在了原样。" : "日记已跟上，等下一段值得记的话。";
+                    if (graded>0) learningStatus="她给 "+graded+" 条旧手记写下了分数和理由。"+learningStatus;
                     if (changed>0) { var signal=MemoriesLearned; if (signal!=null) signal(owner.Id); }
-                    return changed;
+                    return changed+graded;
                 } catch (OperationCanceledException) { throw; }
                 catch (Exception ex) {
-                    if (!(ex is ArgumentException || ex is IOException || ex is InvalidOperationException || ex is TimeoutException)) throw;
+                    if (!(ex is ArgumentException || ex is IOException || ex is InvalidDataException || ex is System.Net.Http.HttpRequestException ||
+                        ex is InvalidOperationException || ex is TimeoutException)) throw;
                     learningStatus="日记暂未整理好，稍后再试。"+ex.Message;
                     return -1;
                 } finally { learningGate.Release(); }

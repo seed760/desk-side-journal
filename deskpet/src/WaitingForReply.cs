@@ -230,7 +230,7 @@ namespace ZhihuPet
                 var memories=BringCloseDiaryPages(p).Where(page=>{
                     var receipt=MakeDiaryReceipt(p,diary.Value,new[]{page.Id});
                     return !receipt.ExcludeFromContext && receipt.ReadingScope==null && receipt.ProfilePermissions==null;
-                }).Select(page=>{a.Evidence.Add(page.Id);return new {title=page.Title,thought=Clip(page.Text,110)};}).ToList();
+                }).Select(page=>{a.Evidence.Add(page.NotebookSource==null ? page.Id : page.NotebookSource.Id);return new {title=page.Title,thought=Clip(page.Text,110)};}).ToList();
                 var weather=DesktopOccasion.FromDesk(this,now).FirstOrDefault(o=>o.Kind=="weather");
                 a.Context=Serializer().Serialize(new {
                     source=letter==null ? "聊天里已经显示的回复" : "已经投递的整封来信",
