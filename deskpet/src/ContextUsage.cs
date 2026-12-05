@@ -36,7 +36,7 @@ namespace ZhihuPet
 
         private int ToolAllowance(DesktopPreferences usage,StoredPersona owner)
         {
-            var definitions=ChatToolConversation.DefinitionsFor(usage,Zhihu.WebsiteBrowsingEnabled,HasReadingArchive,HasConversationTopics(owner),HasAgreements(owner));
+            var definitions=ChatToolConversation.DefinitionsFor(usage,Zhihu.WebsiteBrowsingEnabled,HasReadingArchive,HasConversationTopics(owner),HasAgreements(owner),HasInnerDiary(owner));
             return ContextWindowBudget.Estimate(Serializer().Serialize(definitions));
         }
 
@@ -95,9 +95,10 @@ namespace ZhihuPet
                 var api=state.Api(state.ApiId);
                 bool scoped;
                 var timeline=new ChatTemporalContext(DateTime.UtcNow);
-                var context=Context(owner,"",Zhihu.IsConnected,Zhihu.ReadingScope,new List<MemoryNode>(),out scoped,timeline:timeline);
+                var history=new ConversationHistoryLines();
+                var context=Context(owner,"",Zhihu.IsConnected,Zhihu.ReadingScope,new List<MemoryNode>(),out scoped,timeline:timeline,historyLines:history);
                 var prefs=DesktopPreferences.Load(DataDirectory);
-                var agreements=AgreementsFor(owner,"",DateTime.UtcNow,prefs.AgreementBudgetTokens);
+                var agreements=AgreementsFor(owner,"",DateTime.UtcNow,prefs.AgreementBudgetTokens,history);
                 context[0]["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner,agreements))+agreements.Text;
                 context[0]["content"] += BeijingTime.ForConversation(DateTime.UtcNow);
                 AddLiveAgenda(context);

@@ -45,6 +45,7 @@ namespace ZhihuPet
         public string DiaryMessageId { get; set; }
         public List<string> DiaryPageIds { get; set; }
         public List<string> AgreementPageIds { get; set; }
+        public bool DiaryBackdropOnly { get; set; }
         public List<string> ConversationSourceIds { get; set; }
         public bool DiaryConsidered { get; set; }
         public bool DiarySuperseded { get; set; }
@@ -106,6 +107,8 @@ namespace ZhihuPet
     {
         public Dictionary<string,string> LastAgreementChoices { get; set; }
         public int LastAgreementEstimatedTokens { get; set; }
+        public int LastInnerEstimatedTokens { get; set; }
+        public Dictionary<string,long> AgreementLastShown { get; set; }
         internal MoodClock EmotionalClock;
         internal HashSet<string> VisibleDiaryIds;
         internal int DiaryPermissionRevision;
@@ -361,6 +364,8 @@ namespace ZhihuPet
                 var persona = s.Character(s.PersonaId);
                 persona.Turns.Clear();
                 persona.Diary = null;
+                persona.LastAgreementChoices=null; persona.AgreementLastShown=null;
+                persona.LastAgreementEstimatedTokens=0; persona.LastInnerEstimatedTokens=0;
                 persona.Continuity = null;
                 persona.Feeling = null; persona.OpenTopic = null; persona.LastGame = null;
                 persona.SharedMoments = new List<SharedMoment>();
@@ -563,15 +568,17 @@ namespace ZhihuPet
                     var context = Context(persona, userText, Zhihu.IsConnected, scope, new List<MemoryNode>(), out usesScopedHistory,
                         discussion != null, question.PreviousVisibleLengths, requestedProfilePermissions, image != null, forwarded,
                         moment => relationshipSource=moment, timeline, question.SentAtUtc.Value, historyLines);
-                    agreements=AgreementsFor(persona,AgreementScene(userText,discussion==null ? "" : discussion.Title,historyLines),
-                        question.SentAtUtc.Value,usage.AgreementBudgetTokens);
+                    string agreementScene=AgreementScene(userText,discussion==null ? "" : discussion.Title,historyLines);
+                    agreements=AgreementsFor(persona,agreementScene,question.SentAtUtc.Value,usage.AgreementBudgetTokens,historyLines,tools:tools!=null);
                     var closePages=BringCloseDiaryPages(persona,agreements);
                     var diaryIds=new HashSet<string>(closePages.Select(p=>p.Id),StringComparer.Ordinal);
                     diaryIds.UnionWith(agreements.Pages.Select(p=>p.Id));
                     foreach (var line in historyLines.Where(l=>l.Entry!=null && l.Entry.DiaryPageIds!=null))
                         diaryIds.UnionWith(line.Entry.DiaryPageIds);
                     var diarySource=diaryIds.Count==0 ? null : DiaryReceipt(persona,diaryIds);
-                    context[0]["content"]+=CloseDiaryContext(closePages)+agreements.Text;
+                    int catalogOffset=context[0]["content"].Length;
+                    string catalog=CloseDiaryContext(closePages,tools!=null)+agreements.Text;
+                    context[0]["content"]+=catalog;
                     if (diarySource!=null) {
                         usesScopedHistory|=diarySource.ReadingScope!=null;
                         if (diarySource.ProfilePermissions!=null) requestedProfilePermissions.UnionWith(diarySource.ProfilePermissions);
@@ -623,6 +630,28 @@ namespace ZhihuPet
                         cancellation).ConfigureAwait(false);
                     var topicSources=new HashSet<string>(historyLines.SummarySources);
                     var keptMessages=new HashSet<Dictionary<string,string>>(context);
+                    if (checkpoint!=null) {
+                        var retained=historyLines.Where(l=>keptMessages.Contains(l.Message)).ToList();
+                        var compactedWorld=CompactedDiaryWorld(persona,checkpoint);
+                        agreements=AgreementsFor(persona,agreementScene,question.SentAtUtc.Value,usage.AgreementBudgetTokens,retained,compactedWorld,tools!=null);
+                        closePages=BringCloseDiaryPages(persona,agreements,compactedWorld);
+                        context[0]["content"]=context[0]["content"].Remove(catalogOffset,catalog.Length)
+                            .Insert(catalogOffset,CloseDiaryContext(closePages,tools!=null)+agreements.Text);
+                        if (ContextWindowBudget.MeasureMessages(context)+reserved>ContextWindowBudget.InputLimit(api))
+                            throw new InvalidOperationException("整理后，新的日记目录和这条消息仍超过当前窗口。请缩短输入，或调小每轮约定篇幅。");
+                        diaryIds=new HashSet<string>(closePages.Select(p=>p.Id).Concat(agreements.Pages.Select(p=>p.Id)));
+                        foreach (var line in retained.Where(l=>l.Entry!=null && l.Entry.DiaryPageIds!=null)) diaryIds.UnionWith(line.Entry.DiaryPageIds);
+                        diarySource=CatalogReceipt(persona,diaryIds,checkpoint);
+                        if (diarySource.ExcludeFromContext) throw new OperationCanceledException("日记原话已发生变化，请重新发送。");
+                        if (diarySource.ProfilePermissions!=null) requestedProfilePermissions.UnionWith(diarySource.ProfilePermissions);
+                        usesScopedHistory|=diarySource.ReadingScope!=null;
+                        accountContext|=usesScopedHistory || requestedProfilePermissions.Count!=0;
+                        if (accountContext) { inChat=false; CheckZhihuAccount(accountRevision,cancellation); }
+                        if (checkpoint.AgreementEdits!=null) topicSources.UnionWith(checkpoint.AgreementEdits.Where(p=>diaryIds.Contains(p.Id)).SelectMany(p=>p.EvidenceIds));
+                    }
+                    agreements.InnerPages=closePages;
+                    agreements.InnerText=CloseDiaryContext(closePages,tools!=null);
+                    if (tools!=null) tools.ShowDiaryPages(closePages.Concat(agreements.Pages),checkpoint);
                     foreach (var line in historyLines.Where(l=>l.Entry!=null && l.Entry.ConversationSourceIds!=null && keptMessages.Contains(l.Message)))
                         topicSources.UnionWith(line.Entry.ConversationSourceIds);
                     string conversationSystem = context[0]["content"];
@@ -674,6 +703,14 @@ namespace ZhihuPet
                         ProfilePermissions = requestedProfilePermissions.Count == 0 ? null : requestedProfilePermissions.OrderBy(k => k).ToArray(),
                         MemoryIds = letter==null || letter.MemoryId==null ? null : new List<string>{letter.MemoryId} };
                     MergeDiaryReceipt(answer,diarySource);
+                    if (closePages.Count>0 && answer.DiaryPageIds!=null && (tools==null || !tools.Used)) {
+                        // Only these pages came from the ordinary directory or an earlier such turn.
+                        // Explicit lookups keep their existing stricter authorship checks.
+                        var background=new HashSet<string>(closePages.Select(p=>p.Id).Concat(agreements.Pages.Select(p=>p.Id)));
+                        foreach (var line in historyLines.Where(l=>keptMessages.Contains(l.Message) && l.Entry!=null &&
+                            l.Entry.DiaryBackdropOnly && l.Entry.DiaryPageIds!=null)) background.UnionWith(line.Entry.DiaryPageIds);
+                        answer.DiaryBackdropOnly=answer.DiaryPageIds.All(background.Contains);
+                    }
                     if (topicSources.Count>0) answer.ConversationSourceIds=topicSources.ToList();
                     if (agreements.Decisions.Count>0) {
                         answer.AgreementPageIds=agreements.Pages.Select(p=>p.Id).ToList();
@@ -688,6 +725,7 @@ namespace ZhihuPet
                         new ChatSource { Title = Clip(discussion.Title,160), Url = discussion.Url } };
                     if (tools!=null && tools.Used) {
                         tools.Attach(answer);
+                        tools.RecordDiaryUse(agreements);
                         receivedImage=tools.SentImage;
                         // Isolated judgments used only the user's words. A judgment made together
                         // with a tool result cannot become an unscoped record in the relationship journal.
@@ -717,17 +755,25 @@ namespace ZhihuPet
                     if (s.ConversationRevision != atStart.ConversationRevision)
                         throw new OperationCanceledException("会话已发生变化，这条回复已取消。");
                     var owner = s.Character(atStart.PersonaId);
-                    if (agreements!=null && !agreements.Current(owner,DateTime.UtcNow))
+                    if (checkpoint==null && agreements!=null && !agreements.Current(owner,DateTime.UtcNow))
                         throw new OperationCanceledException("刚才参考的相处约定发生了变化，请再说一次。");
                     if (agreements!=null) {
+                        foreach (var item in agreements.InnerPages) {
+                            string prior;
+                            agreements.Decisions[item.Id]=(agreements.Decisions.TryGetValue(item.Id,out prior) ? prior+"；" : "")+"列入内圈短目录";
+                        }
                         owner.LastAgreementChoices=agreements.Decisions.Count==0 ? null : agreements.Decisions;
                         owner.LastAgreementEstimatedTokens=agreements.Cost;
+                        owner.LastInnerEstimatedTokens=ContextWindowBudget.Estimate(agreements.InnerText);
+                        RememberCatalogUse(owner,agreements);
                     }
                     if (answer.ConversationSourceIds!=null && !answer.ConversationSourceIds.All(PortableSources(owner).Contains))
                         throw new OperationCanceledException("这条回复使用的聊天原话已更改，请重新发送。");
                     if (checkpoint!=null) {
                         CheckZhihuAccount(accountRevision,cancellation);
-                        owner.Continuity=checkpoint;
+                        InstallCompaction(owner,checkpoint);
+                        if (agreements!=null && !agreements.Current(owner,DateTime.UtcNow))
+                            throw new OperationCanceledException("刚才参考的相处约定发生了变化，请再说一次。");
                     }
                     RelationshipPages(owner);
                     bool ordinary = plainChat && search==null && lookup == null && web == null && mediaReply == null && (tools==null || !tools.Used || tools.OnlyUsedDiary);
@@ -759,6 +805,7 @@ namespace ZhihuPet
                     return receivedImage == null ? question : answer;
                 }, true, cleanPictures: true, newPicture: image ?? receivedImage);
                 ScheduleMemoryLearning();
+                if (checkpoint!=null && checkpoint.AgreementEdits.Count>0) NotifyDiaryWorld(atStart.PersonaId);
                 NotifyRelationship(atStart.PersonaId);
                 return answer;
                 }

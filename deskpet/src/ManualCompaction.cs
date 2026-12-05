@@ -95,11 +95,12 @@ namespace ZhihuPet
                         result.Success = Access(s => {
                             linked.Token.ThrowIfCancellationRequested();
                             if (!CompactionCurrent(s, preview)) return false;
-                            s.Character(s.PersonaId).Continuity = completed;
+                            InstallCompaction(s.Character(s.PersonaId),completed);
                             s.ConversationRevision++;
                             return true;
                         }, true, saved => saved);
                         result.EstimatedSavedTokens = result.Success ? savings : 0;
+                        if (result.Success && completed.AgreementEdits.Count>0) NotifyDiaryWorld(state.PersonaId);
                         result.Message = result.Success ? "已把较早的问答整理成话题短记。" : ChangedCompaction;
                         return result;
                     }

@@ -390,7 +390,7 @@ namespace ZhihuPet
                 string date=Stamp(p.UpdatedAtUtc,"yyyy年 M月d日");
                 if(date!=previous) { Subheading(date); previous=date; }
                 var column=new StackPanel(); column.Children.Add(Words(p.Title,15,"#E8EDF7"));
-                string category=p.NotebookSource==null ? DiarySky.KindLabel(p.Kind) : "旧手记  ·  "+p.State;
+                string category=p.NotebookSource==null ? DiaryTraits.Labels(p) : "旧手记  ·  "+p.State;
                 if(p.NotebookSource==null || p.NotebookSource.NotebookScore.HasValue) category+="  ·  "+DiarySky.Band(p.Strength)+" "+p.Strength+"%";
                 column.Children.Add(Words(category,11,"#B0C1D8"));
                 var chosen=p.Id; var line=PlainButton(column,"翻开日记 · "+p.Title,delegate { Select(chosen); });
@@ -423,7 +423,7 @@ namespace ZhihuPet
         private void ShowPage(DiaryPage item)
         {
             if(item.NotebookSource!=null) { ShowNotebookPage(item); return; }
-            Subheading(Stamp(item.UpdatedAtUtc,"yyyy年 M月d日")+"　/　"+DiarySky.KindLabel(item.Kind));
+            Subheading(Stamp(item.UpdatedAtUtc,"yyyy年 M月d日")+"　/　"+DiaryTraits.Labels(item));
             Section(item.Title); Paragraph(item.Text);
             Subheading(DiarySky.Band(item.Strength)+"　"+item.Strength+"%"+(String.IsNullOrWhiteSpace(item.State) ? "" : "　·　"+item.State));
             if(!String.IsNullOrWhiteSpace(item.Reason)) Paragraph(item.Reason);
@@ -433,9 +433,8 @@ namespace ZhihuPet
                 Paragraph(agreement.Cue());
                 if(!String.IsNullOrEmpty(agreement.Until)) Paragraph("截至北京时间 "+agreement.Until);
                 Paragraph(agreement.Reason);
-                var selection=service.LastAgreementChoice(persona.Id,item.Id);
-                if(selection!=null) Paragraph(selection);
             }
+            ShowDirectoryUse(item);
             var nearby=world.Links.Where(e=>e.FromId==item.Id || e.ToId==item.Id).ToList();
             if(nearby.Count>0) Subheading("连着的经历");
             foreach(var e in nearby) {
@@ -455,7 +454,8 @@ namespace ZhihuPet
                 var history=new Expander { Header=Words("以前的写法",12,"#A9BCD8"), Margin=new Thickness(0,12,0,0), Foreground=Ink("#BDCCE1") };
                 var old=new StackPanel();
                 foreach(var r in item.Revisions) {
-                    old.Children.Add(Words(Stamp(r.AtUtc,"yyyy-MM-dd")+"　"+r.Strength+"%",11,"#A3B6CF"));
+                    string features=r.Traits==null ? "" : "　"+String.Join(" · ",r.Traits.Select(DiaryTraits.Label));
+                    old.Children.Add(Words(Stamp(r.AtUtc,"yyyy-MM-dd")+"　"+r.Strength+"%"+features,11,"#A3B6CF"));
                     old.Children.Add(Words(r.Text,13,"#D0DCEC"));
                     if(r.Agreement!=null) old.Children.Add(Words("当时的理解　"+r.Agreement.Cue(),12,"#A3B6CF"));
                 }
@@ -472,6 +472,7 @@ namespace ZhihuPet
             var note=item.NotebookSource;
             Subheading(Stamp(item.UpdatedAtUtc,"yyyy年 M月d日")+"　/　旧手记");
             Section(item.Title); Paragraph(item.Text);
+            ShowDirectoryUse(item);
             Subheading(note.NotebookScore.HasValue ? DiarySky.Band(item.Strength)+"　"+item.Strength+"%　·　"+item.State : item.State);
             if(!String.IsNullOrWhiteSpace(note.NotebookScoreReason)) { Subheading("她为什么这样记"); Paragraph(note.NotebookScoreReason); }
             if(!String.IsNullOrWhiteSpace(note.Source)) { Subheading("记录来源"); Paragraph(note.Source); }
@@ -490,6 +491,11 @@ namespace ZhihuPet
             var bar=Actions();
             bar.Children.Add(ActionButton("更正这一页",delegate { Edit(item,false); }));
             bar.Children.Add(ActionButton("忘记这一页",delegate { Edit(item,true); }));
+        }
+        private void ShowDirectoryUse(DiaryPage item)
+        {
+            var detail=service.LastAgreementChoice(persona.Id,item.Id);
+            if(detail!=null) Paragraph(detail);
         }
         private void ShowLink()
         {

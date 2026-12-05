@@ -23,6 +23,7 @@ internal static class ManualCompactionTests
     private sealed class Provider : HttpMessageHandler
     {
         internal int Calls;
+        internal Func<string,string> AgreementReply;
         internal bool Fail, Empty, ShelfFixture, ReportUsage = true;
         internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim();
         internal TaskCompletionSource<bool> Pause;
@@ -44,7 +45,7 @@ internal static class ManualCompactionTests
             if (Fail) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             var topic = new { id="new", title="书签", text="用户把书签留在窗边。", state="open",
                 sources=ShelfFixture ? new[] {"r1","r2","r3","r4","r5","r6"} : new[] {"r1"} };
-            string reply = Json.Serialize(new { topics = new[] {topic} });
+            string reply = AgreementReply==null ? Json.Serialize(new { topics = new[] {topic}, agreements = new object[0] }) : AgreementReply(payload);
             var choices = new[] { new { message = new { content = Empty ? "" : reply } } };
             string body = ReportUsage ? Json.Serialize(new { choices, usage = new { prompt_tokens=420, completion_tokens=Empty ? 0 : 33 } })
                 : Json.Serialize(new { choices });
@@ -91,13 +92,15 @@ internal static class ManualCompactionTests
             window.Show(); window.UpdateLayout();
             var run = Find<Button>(window).Single(b => AutomationProperties.GetName(b) == "开始整理");
             WaitFor(window, () => run.IsEnabled, "Eligible local preview enables the real confirmation button");
+            Check(Find<TextBlock>(window).Any(t=>t.Text.Contains("预计少送约") && t.Text.Contains("约定目录和工具的实际变化另计")),
+                "The preview distinguishes the summary saving estimate from later catalogue and tool overhead");
             Check(!Find<Button>(window).Any(b => b.IsVisible && AutomationProperties.GetName(b) == "查看已整理的话题"),
                 "With no visible topic, the inspector takes no space in the compaction window");
             window.Dispatcher.BeginInvoke(new Action(delegate { run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); }));
             WaitFor(window, () => run.Visibility == Visibility.Collapsed, "Successful confirmation shows a receipt");
             var labels = Find<TextBlock>(window).Select(t => t.Text).ToList();
             Check(labels.Any(s => s.Contains("已整理 4 轮，保留最近 4 轮原话")) &&
-                labels.Any(s => s.Contains("以后每轮少送约")) &&
+                labels.Any(s => s.Contains("估计少送约") && s.Contains("约定目录和工具的实际变化另计")) &&
                 labels.Any(s => s.Contains("接口实测") && s.Contains("输入 420，输出 33 token")),
                 "The WPF receipt distinguishes model cost from projected future savings");
             for (int visit = 0; visit < 2; visit++) {
@@ -153,6 +156,120 @@ internal static class ManualCompactionTests
         owner.CompletedRounds = 8; state.ConversationRevision++;
         File.WriteAllText(Path.Combine(dir, "companion.json"), Json.Serialize(state));
         return pet;
+    }
+
+    private static void AgreementAtCompaction(string dir,Provider provider)
+    {
+        var pet=Seed(dir);
+        var path=Path.Combine(dir,"companion.json");
+        var state=ReadState(dir);
+        var owner=state.Character("default");
+        owner.Turns[0].Content="平时叫我蓝蓝吧。";
+        owner.Turns[1].Content="好，蓝蓝。";
+        owner.Turns[0].DiaryMessageId="first";
+        owner.Diary=new StoredDiary();
+        owner.Diary.Pages.Add(new DiaryPage {Id="notebook-page",Title="窗边的新称呼",Text="今天一起看了书签。",Kind="experience",
+            EvidenceIds=new List<string>{"first"},Strength=38,Reason="那天的经历"});
+        File.WriteAllText(path,Json.Serialize(state));
+        var plan=pet.PreviewCompaction(3);
+        provider.AgreementReply=payload=>"{\"topics\":[]}";
+        var rejected=pet.CompactConversationAsync(plan,CancellationToken.None).GetAwaiter().GetResult();
+        Check(!rejected.Success && rejected.Requests==2 && ReadState(dir).Character("default").Continuity==null,
+            "Omitting the agreement decision gets one correction attempt and never implicitly approves advancing the cursor");
+        Func<string,string,string,string> rule=(id,quote,line)=>Json.Serialize(new {page=id,agreement=new {
+            status="active",scope="daily",duration="ongoing",kind="permission",speaker="user",line=line,reason="对方说了可以这样称呼。",
+            quotes=new[]{new {id="r1",quote=quote}},daily_basis=new {id="r1",quote=quote}}});
+        provider.AgreementReply=payload=>"{\"agreements\":["+rule("d1","没有说过的话","她允许我叫她蓝蓝。")+"],\"topics\":[]}";
+        rejected=pet.CompactConversationAsync(plan,CancellationToken.None).GetAwaiter().GetResult();
+        Check(!rejected.Success && pet.GetDiaryWorld("default").Pages.Single().Agreement==null,"An invented quote cannot promote an old star");
+        provider.AgreementReply=payload=>{
+            Check(payload.Contains("窗边的新称呼"),"Ordinary stars sharing evidence are offered for promotion during the original summary request");
+            return "{\"agreements\":["+rule("d1","平时叫我蓝蓝吧","她允许我平时叫她蓝蓝。")+"],\"topics\":[]}";
+        };
+        var saved=pet.CompactConversationAsync(plan,CancellationToken.None).GetAwaiter().GetResult();
+        var actual=ReadState(dir).Character("default"); var page=actual.Diary.Pages.Single();
+        Check(saved.Success && saved.Requests==1 && page.Id=="notebook-page" && page.Title=="窗边的新称呼" && page.Strength==38 &&
+            page.Agreement.Speaker=="user" && page.Agreement.Quotes.Single().Id=="first" && page.Revisions.Count==1 &&
+            actual.Continuity.LegacyAgreementEnd==0 && actual.Continuity.CoveredTurns==10,"Existing star and cursor commit in the same compression transaction");
+        // Repeat from the pre-compaction fixture. A correction should only have to replace the troublesome agreement.
+        File.WriteAllText(path,Json.Serialize(state));
+        string valid=rule("d1","平时叫我蓝蓝吧","她允许我平时叫她蓝蓝。");
+        string missingScene=valid.Replace("\"scope\":\"daily\"","\"scope\":\"scene\"");
+        provider.AgreementReply=payload=>{
+            if (!payload.Contains("【格式核对】")) return "{\"agreements\":["+missingScene+"],\"topics\":[]}";
+            Check(payload.Contains("replace_agreement") && payload.Contains("她允许我平时叫她蓝蓝。") && payload.Contains("scene 适用场合"),
+                "The correction request includes its earlier draft, the specific scene field, and the local replacement option");
+            return "{\"replace_agreement\":"+valid+"}";
+        };
+        var fixedResult=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
+        Check(fixedResult.Success && fixedResult.Requests==2 && ReadState(dir).Character("default").Diary.Pages.Single().Agreement.Scope=="daily",
+            "The failed draft does not leak into the committed diary after a targeted correction");
+        provider.AgreementReply=null;
+    }
+
+    private static void PromiseWithLocalBackdrop(string dir,Provider provider)
+    {
+        var pet=Seed(dir);
+        var path=Path.Combine(dir,"companion.json");
+        var state=ReadState(dir);
+        var owner=state.Character("default");
+        owner.PauseEmotionalContinuity=true;
+        owner.Turns[0].DiaryMessageId="window-seat";
+        owner.Diary=new StoredDiary();
+        owner.Diary.Pages.Add(new DiaryPage{Id="local-sky",Kind="experience",Strength=83,Title="窗边的位置",
+            Text="我有时回想起那个窗台。",Reason="下午的光很好",EvidenceIds=new List<string>{"window-seat"}});
+        File.WriteAllText(path,Json.Serialize(state));
+        const string vow="我答应你，明天写一封纸信给你。";
+        provider.AgreementReply=payload=>{
+            Check(payload.Contains("窗边的位置"),"An ordinary chat really included the local inner diary.");
+            return vow;
+        };
+        var sent=pet.SendTurnAsync("要不要给我写一封纸信？",CancellationToken.None,DateTime.UtcNow,null).GetAwaiter().GetResult();
+        Check(sent.DiaryBackdropOnly && sent.DiaryPageIds.Contains("local-sky") && sent.Content==vow,
+            "A spoken answer records that the diary was present only as background.");
+        pet.ConfirmDiaryExposure("default",sent.DiaryMessageId,null);
+        state=ReadState(dir); owner=state.Character("default");
+        owner.Turns.Add(new ChatEntry{Role="user",Content="那我去上课了。",SentAtUtc=DateTime.UtcNow});
+        owner.Turns.Add(new ChatEntry{Role="assistant",Content="回见。",SentAtUtc=DateTime.UtcNow,DiaryShown=new[]{-1}});
+        owner.CompletedRounds++; state.ConversationRevision++;
+        string original=Json.Serialize(state);
+        File.WriteAllText(path,original);
+        provider.AgreementReply=payload=>{
+            var m=((object[])((Dictionary<string,object>)Json.DeserializeObject(payload))["messages"]).Cast<Dictionary<string,object>>();
+            const string marker="本次移出的原话：";
+            string line=m.SelectMany(x=>((string)x["content"]).Split('\n')).First(x=>x.StartsWith(marker,StringComparison.Ordinal));
+            var rows=((object[])Json.DeserializeObject(line.Substring(marker.Length))).Cast<Dictionary<string,object>>();
+            string id=(string)rows.Single(x=>Equals(x["speaker"],"assistant") && ((string)x["words"]).Contains(vow))["id"];
+            return Json.Serialize(new {topics=new object[0],agreements=new[]{new {page="new",title="一封纸信",text="我答应自己来写。",strength=49,
+                agreement=new {status="active",scope="scene",duration="once",kind="promise",speaker="assistant",line="我答应明天写信给对方。",scene="明天写信时",
+                    reason="是我亲口答应的",quotes=new[]{new {id,quote=vow}}}}}});
+        };
+        var result=pet.CompactConversationAsync(pet.PreviewCompaction(1),CancellationToken.None).GetAwaiter().GetResult();
+        Check(result.Success && pet.GetDiaryWorld("default").Pages.Single(p=>p.Agreement!=null).Agreement.Quotes.Single().Id==sent.DiaryMessageId,
+            "An independent assistant promise survives compaction alongside an unrelated local diary. "+result.Message);
+
+        owner.Diary.Pages.Single().CatalogLine=vow;
+        File.WriteAllText(path,Json.Serialize(state));
+        var echo=pet.CompactConversationAsync(pet.PreviewCompaction(1),CancellationToken.None).GetAwaiter().GetResult();
+        Check(!echo.Success && pet.GetDiaryWorld("default").Pages.All(p=>p.Agreement==null),"Repeating the existing directory line cannot prove a new promise.");
+
+        foreach (string scenario in new[]{"revoked","edited","circular"}) {
+            state=Json.Deserialize<CompanionState>(original); owner=state.Character("default");
+            var page=owner.Diary.Pages.Single();
+            if (scenario=="revoked") page.ContextAccess=new ChatEntry{ReadingScope="withdrawn-account"};
+            if (scenario=="edited") page.UserEdited=true;
+            if (scenario=="circular") page.EvidenceIds.Add(sent.DiaryMessageId);
+            File.WriteAllText(path,Json.Serialize(state));
+            bool checkedWire=false;
+            provider.AgreementReply=payload=>{
+                Check(!payload.Contains(vow),"A revoked, hand-edited or circular background cannot make the assistant line portable: "+scenario);
+                checkedWire=true;
+                return "{\"topics\":[],\"agreements\":[]}";
+            };
+            result=pet.CompactConversationAsync(pet.PreviewCompaction(1),CancellationToken.None).GetAwaiter().GetResult();
+            Check(checkedWire && result.Success,"Other portable sources can still compact. "+scenario+" "+result.Message);
+        }
+        provider.AgreementReply=null;
     }
 
     [STAThread]
@@ -236,6 +353,8 @@ internal static class ManualCompactionTests
                     "A provider without usage receipts gets a labelled estimate: " + result.Message);
                 provider.ReportUsage = true; provider.ShelfFixture = true;
                 CheckReceiptWindow(Seed(Path.Combine(root,"window")));
+                AgreementAtCompaction(Path.Combine(root,"agreement"),provider);
+                PromiseWithLocalBackdrop(Path.Combine(root,"ordinary-inner-star"),provider);
             }
         }
         finally {

@@ -104,11 +104,6 @@ namespace ZhihuPet
             unchecked { foreach(char c in id??"") h=(h^c)*16777619; h^=h>>16; h*=2246822519u; h^=h>>13; }
             return (int)(h&0x7fffffff);
         }
-        internal static string KindLabel(string kind)
-        {
-            switch(kind) { case "promise":return "约定"; case "plan":return "计划"; case "interest":return "兴趣";
-                case "preference":return "相处习惯"; case "reflection":return "感想"; default:return "经历"; }
-        }
         internal static string Band(int strength) { return strength>70 ? "内圈" : strength>=50 ? "中圈" : "外圈"; }
         internal static double Intensity(int strength) { return .34+.66*Math.Max(0,Math.Min(100,strength))/100.0; }
         internal static Dictionary<string,int> ColorGroups(IList<DiaryPage> entries,IList<DiaryLink> paths)

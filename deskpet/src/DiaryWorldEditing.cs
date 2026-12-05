@@ -29,7 +29,10 @@ namespace ZhihuPet
                     DiaryEvidence current;
                     if (!archive.Evidence.TryGetValue(row.Id,out current) || current.Text!=row.Text) return batch.Decline("当时的原话或气泡可见范围已变化。");
                 }
-                if (batch.Sources.Any(e=>archive.Evidence[e.Id].Considered)) return batch.Decline("其中一条原话已经被另一批整理过。");
+                if (batch.AgreementBackfill) {
+                    var remaining=LegacyAgreementEvidence(owner,archive);
+                    if (batch.Sources.Any(e=>!remaining.Contains(e.Id))) return batch.Decline("需要补查的原话已变化，请继续下一批。");
+                } else if (batch.Sources.Any(e=>archive.Evidence[e.Id].Considered)) return batch.Decline("其中一条原话已经被另一批整理过。");
                 if (batch.Pages.Any(p=>!archive.Pages.ContainsKey(p.Id))) return batch.Decline("整理时看到的某张旧页目前无权读取。");
                 var authorizedPages=new HashSet<string>(batch.Pages.Select(p=>p.Id));
                 var allowedEvidence=new HashSet<string>(batch.Sources.Concat(batch.Previous).Select(e=>e.Id));
@@ -67,6 +70,11 @@ namespace ZhihuPet
                         return batch.Decline("某页的出处缺失或不是这次实际提供的原话编号。",true);
                     if (draft.Aliases!=null && (draft.Aliases.Count>32 || draft.Aliases.Any(a=>!DiaryField(a,120))))
                         return batch.Decline("别称列表含空白或过长的线索，请缩短。",true);
+                    var traits=DiaryTraits.Read(draft).Distinct(StringComparer.Ordinal).ToList();
+                    if (draft.Traits!=null && draft.Traits.Count==0 || !DiaryTraits.Valid(traits))
+                        return batch.Decline("traits 须从 experience、promise、preference、interest、plan、reflection 中选择一至三种特征。",true);
+                    if (draft.CatalogLine!=null && !DiaryField(draft.CatalogLine,90))
+                        return batch.Decline("catalog_line 请用 90 字以内记下这件事与珍惜它的缘由。",true);
                     DiaryPage old;
                     bool exists=archive.Pages.TryGetValue(draft.Id,out old);
                     if (exists && old.UserEdited && (old.Text!=draft.Text || old.Title!=draft.Title))
@@ -76,11 +84,16 @@ namespace ZhihuPet
                         return batch.Decline("要修订的页号不在这次实际读到的日记中。",true);
                     var references=new HashSet<string>(draft.EvidenceIds,StringComparer.Ordinal);
                     if (draft.Agreement!=null) {
+                        if (batch.AgreementBackfill && !(draft.Agreement.Quotes??new List<AgreementQuote>()).Any(q=>q!=null && fresh.Contains(q.Id)))
+                            return batch.Decline("补查约定要引用至少一条本批 sources 的原话。",true);
                         string error=CheckAgreement(draft.Agreement,old,references,archive);
                         if (error!=null) return batch.Decline("第 "+(accepted.Count+1)+" 页的 agreement："+error,true);
                     }
                     bool newClue=references.Any(id=>fresh.Contains(id) && (old==null || !old.EvidenceIds.Contains(id)) &&
                         IndependentDiaryClue(archive.Evidence[id],old));
+                    if (!newClue && batch.AgreementBackfill && draft.Agreement!=null)
+                        newClue=draft.Agreement.Quotes.Any(q=>fresh.Contains(q.Id) && (old==null || !old.EvidenceIds.Contains(q.Id)) &&
+                            IndependentAgreementQuote(q,old,archive));
                     if (!newClue && !exists) return batch.Decline("新页须引用本批新原话；如果只是翻到旧材料，可以不写。",true);
                     if (!newClue && draft.Strength>old.Strength) {
                         if (batch.ReviewClues==null || !batch.ReviewClues[old.Id].Any(references.Contains))
@@ -95,7 +108,8 @@ namespace ZhihuPet
                     if (old!=null) references.UnionWith(old.EvidenceIds);
                     var next=new DiaryPage {Id=exists ? old.Id : NewDiaryId("d"),Title=draft.Title.Trim(),Text=draft.Text.Trim(),
                         Agreement=draft.Agreement ?? (exists ? old.Agreement : null),
-                        Kind=draft.Kind,State=draft.State,Reason=draft.Reason.Trim(),Strength=draft.Strength,UpdatedAtUtc=now,
+                        Kind=traits[0],Traits=traits,CatalogLine=draft.CatalogLine==null ? null : draft.CatalogLine.Trim(),
+                        State=draft.State,Reason=draft.Reason.Trim(),Strength=draft.Strength,UpdatedAtUtc=now,
                         Aliases=(draft.Aliases ?? new List<string>()).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                         EvidenceIds=references.OrderBy(id=>archive.Evidence[id].Order).ToList(),
                         Revisions=exists && old.Revisions!=null ? new List<DiaryRevision>(old.Revisions) : new List<DiaryRevision>(),
@@ -135,8 +149,13 @@ namespace ZhihuPet
                     if (at<0) world.Links.Add(l); else world.Links[at]=l;
                 }
                 if (batch.Review) {
-                    world.ReviewOffset=batch.NextReviewOffset;
-                    foreach (var p in batch.Pages.Where(p=>!accepted.Any(a=>a.Id==p.Id))) RecordVisit(world,p.Id,"复核",now);
+                    world.ReviewOffset=0;
+                    world.ReviewRemaining=batch.RemainingAfterReview.Count==0 ? null : batch.RemainingAfterReview;
+                    if (world.ReviewRemaining==null) owner.DiaryLastReviewUtc=DateTime.UtcNow;
+                    foreach (var id in batch.ScheduledReviewIds.Where(id=>!accepted.Any(a=>a.Id==id))) RecordVisit(world,id,"复核",now);
+                } else if (batch.AgreementBackfill) {
+                    if (world.LegacyAgreementSources==null) world.LegacyAgreementSources=new List<string>();
+                    world.LegacyAgreementSources.AddRange(batch.Sources.Select(e=>e.Id));
                 } else foreach (var e in batch.Sources) archive.Evidence[e.Id].Considered=true;
                 world.Revision++;
                 if (afterApply!=null) afterApply(owner,inputAccess);
@@ -153,7 +172,7 @@ namespace ZhihuPet
             return row.Entry.DiaryPageIds==null || (prior!=null && !row.Entry.DiaryPageIds.Contains(prior.Id));
         }
         private static DiaryRevision PreviousVersion(DiaryPage page)
-        { return new DiaryRevision { Text=page.Text,AtUtc=page.UpdatedAtUtc,Reason=page.Reason,Strength=page.Strength,State=page.State,Agreement=page.Agreement }; }
+        { return new DiaryRevision { Text=page.Text,AtUtc=page.UpdatedAtUtc,Reason=page.Reason,Strength=page.Strength,State=page.State,Agreement=page.Agreement,Traits=DiaryTraits.Read(page).ToList() }; }
         private static void RecordVisit(StoredDiary world,string id,string kind,string now)
         {
             world.Visits.Add(new DiaryVisit {PageId=id,Kind=kind,AtUtc=now});
@@ -173,7 +192,7 @@ namespace ZhihuPet
                     page.EvidenceIds.Contains(clueId) || !IndependentDiaryClue(clue,page)) return false;
                 if (page.Revisions==null) page.Revisions=new List<DiaryRevision>();
                 page.Revisions.Add(PreviousVersion(page));
-                page.EvidenceIds.Add(clueId); page.Strength=strength; page.Reason=reason; page.UpdatedAtUtc=DiaryTime(DateTime.UtcNow);
+                page.EvidenceIds.Add(clueId); page.Strength=strength; page.Reason=reason; page.CatalogLine=null; page.UpdatedAtUtc=DiaryTime(DateTime.UtcNow);
                 if (clue.Partner!=null && clue.Partner.DiaryMessageId!=null && archive.Evidence.ContainsKey(clue.Partner.DiaryMessageId) && !page.EvidenceIds.Contains(clue.Partner.DiaryMessageId))
                     page.EvidenceIds.Add(clue.Partner.DiaryMessageId);
                 owner.Diary.Revision++;
@@ -231,7 +250,7 @@ namespace ZhihuPet
                     if (page.Revisions==null) page.Revisions=new List<DiaryRevision>();
                     page.Revisions.Add(PreviousVersion(page));
                     page.Title=title; page.Text=text; page.UserEdited=true;
-                    page.Agreement=null;
+                    page.Agreement=null; page.CatalogLine=null;
                     page.CorrectionId=NewDiaryId("c"); page.CorrectionAccess=correctedAccess;
                     // The old source is deliberately superseded below this page. Its permissions
                     // live on in CorrectionAccess. Unrelated restricted inputs still gate the page.

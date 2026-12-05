@@ -22,37 +22,115 @@ namespace ZhihuPet
             target.ProfileWebOwner=source.ProfileWebOwner??target.ProfileWebOwner;
         }
 
-        internal List<DiaryPage> BringCloseDiaryPages(StoredPersona persona,AgreementSelection alreadyIncluded=null)
+        private ChatEntry CatalogReceipt(StoredPersona owner,IEnumerable<string> ids,ConversationContinuity checkpoint)
+        {
+            if (checkpoint==null || checkpoint.AgreementEdits==null || checkpoint.AgreementEdits.Count==0) return DiaryReceipt(owner,ids);
+            var archive=new DiaryArchive(this,owner);
+            var requested=new HashSet<string>(ids,StringComparer.Ordinal);
+            var pending=checkpoint.AgreementEdits.Where(p=>requested.Contains(p.Id)).ToList();
+            var sources=pending.SelectMany(p=>p.EvidenceIds).Distinct().ToList();
+            if (sources.Any(id=>!archive.Evidence.ContainsKey(id))) return new ChatEntry{ExcludeFromContext=true};
+            var fresh=pending.Where(p=>!archive.Pages.ContainsKey(p.Id)).Select(p=>p.Id).ToList();
+            var receipt=MakeDiaryReceipt(owner,archive,requested.Except(fresh),sources);
+            if (fresh.Count>0) receipt.DiaryPageIds=(receipt.DiaryPageIds??new List<string>()).Concat(fresh).ToList();
+            return receipt;
+        }
+
+        internal sealed class DiaryDirectory : List<DiaryPage>
+        {
+            internal int Omitted;
+        }
+
+        private bool HasInnerDiary(StoredPersona owner)
+        {
+            return NotebookNotes(owner).Any(n=>n.NotebookScore>70 && NotebookAccessAllowed(n,Zhihu.ReadingScope,Zhihu)) ||
+                owner.Diary!=null && owner.Diary.Pages.Any(p=>p.Strength>70) && BuildDiaryWorld(owner).Pages.Any(p=>p.Strength>70);
+        }
+
+        internal DiaryDirectory BringCloseDiaryPages(StoredPersona persona,AgreementSelection alreadyIncluded=null,DiaryWorldSnapshot world=null)
         {
             var scope=Zhihu.ReadingScope;
             var notebook=NotebookNotes(persona).Where(n=>n.NotebookScore>70 && NotebookAccessAllowed(n,scope,Zhihu))
                 .Select(NotebookPage);
-            var used=new HashSet<string>(alreadyIncluded==null ? Enumerable.Empty<string>() : alreadyIncluded.Pages.Select(p=>p.Id));
-            var close=BuildDiaryWorld(persona).Pages.Where(p=>p.Strength>70 && !used.Contains(p.Id)).Concat(notebook)
-                .OrderByDescending(p=>p.Strength).ThenBy(p=>p.Id,StringComparer.Ordinal).ToList();
-            // Keep one strong anchor and rotate the other short cues across turns.
-            if (close.Count<=4) return close;
-            int start=1+(int)(persona.CompletedRounds%(close.Count-1));
-            return new[]{close[0]}.Concat(Enumerable.Range(0,3).Select(i=>close[1+(start-1+i)%(close.Count-1)])).ToList();
+            var close=(world??BuildDiaryWorld(persona)).Pages.Where(p=>p.Strength>70).Concat(notebook)
+                .OrderBy(p=>{long shown; return persona.AgreementLastShown!=null && persona.AgreementLastShown.TryGetValue("inner:"+p.Id,out shown) ? shown : 0;})
+                .ThenBy(p=>p.Id,StringComparer.Ordinal);
+            var entries=new DiaryDirectory();
+            int budget=480;
+            foreach (var page in close) {
+                int cost=ContextWindowBudget.Estimate(Serializer().Serialize(CloseDiaryThought(page))+"\n");
+                if (cost>budget) { entries.Omitted++; continue; }
+                entries.Add(page);
+                budget-=cost;
+            }
+            return entries;
         }
 
-        private static string CloseDiaryContext(List<DiaryPage> pages)
+        private static string CloseDiaryContext(DiaryDirectory pages,bool tools=true)
         {
-            if (pages.Count==0) return "";
-            return "\n【我平时容易想起的几页日记】这些是过去的体会。这次自然用得上才提，眼前的话和新进展优先。\n"+
-                Serializer().Serialize(pages.Select(CloseDiaryThought));
+            if (pages.Count==0 && pages.Omitted==0) return "";
+            return "\n【我平时容易想起的几页日记】过去的体会，眼前情况优先。"+(tools ? "按页号可用 open_diary 翻原话。" : "")+"\n"+
+                Serializer().Serialize(pages.Select(CloseDiaryThought))+(pages.Omitted>0 ?
+                "\n另有 "+pages.Omitted+" 页。"+(tools ? "list_inner_diary 可以分页翻全部内圈经历。" : "") : "");
         }
 
         private static object CloseDiaryThought(DiaryPage p)
         {
             string past=p.Agreement==null ? null : p.Agreement.InForce(DateTime.UtcNow) ?
                 "这是当时的经历。采用相处约定前以本轮所处场合和本轮约定为准。" : "这是旧经历，当时的约定已经结束。";
-            return new {title=p.Title,source=p.NotebookSource==null ? "我的日记" : p.State,thought=Clip(p.Text,110),historical_context=past};
+            return new {id=p.Id,title=p.Title,thought=String.IsNullOrWhiteSpace(p.CatalogLine) ? Clip(p.Text,90) : p.CatalogLine,historical_context=past};
         }
 
         private sealed partial class ChatToolConversation
         {
             private readonly HashSet<string> diaryHits=new HashSet<string>(StringComparer.Ordinal);
+            private ConversationContinuity pendingDiary;
+            private readonly Dictionary<string,DiaryPage> toolDiaryPages=new Dictionary<string,DiaryPage>(StringComparer.Ordinal);
+            private readonly HashSet<string> openedDiaryPages=new HashSet<string>(StringComparer.Ordinal);
+            private readonly HashSet<string> activeWhenRead=new HashSet<string>(StringComparer.Ordinal);
+            private void NoticeDiaryPage(DiaryPage page,bool opened=false)
+            {
+                toolDiaryPages[page.Id]=page;
+                if (opened) openedDiaryPages.Add(page.Id);
+                if (page.Agreement!=null && page.Agreement.InForce(DateTime.UtcNow)) activeWhenRead.Add(page.Id);
+            }
+            internal void RecordDiaryUse(AgreementSelection selection)
+            {
+                foreach (var page in toolDiaryPages.Values) {
+                    selection.ToolPages.Add(page);
+                    if (activeWhenRead.Contains(page.Id)) selection.ActiveToolAgreements.Add(page);
+                    string previous;
+                    selection.Decisions[page.Id]=(selection.Decisions.TryGetValue(page.Id,out previous) ? previous+"；" : "")+
+                        (openedDiaryPages.Contains(page.Id) ? "另翻了这页原文" : "通过工具看了这页目录");
+                }
+            }
+            internal void ShowDiaryPages(IEnumerable<DiaryPage> pages,ConversationContinuity checkpoint)
+            { pendingDiary=checkpoint; foreach (var page in pages) diaryHits.Add(page.Id); }
+            private bool ReadDiaryStillCurrent(StoredPersona latest)
+            {
+                if (toolDiaryPages.Count==0) return true;
+                var check=new AgreementSelection();
+                foreach (var page in toolDiaryPages.Values) {
+                    if (activeWhenRead.Contains(page.Id)) check.ActiveToolAgreements.Add(page);
+                    if (pendingDiary!=null && pendingDiary.AgreementEdits.Any(p=>p.Id==page.Id)) {
+                        if ((latest.Diary==null ? 0 : latest.Diary.Revision)!=pendingDiary.OriginalDiaryRevision) return false;
+                    } else check.ToolPages.Add(page);
+                }
+                return check.Current(latest,DateTime.UtcNow);
+            }
+            private DiaryWorldSnapshot ToolDiaryWorld()
+            {
+                var library=service.GetDiaryLibrary(owner.Id);
+                if (pendingDiary!=null && pendingDiary.AgreementEdits.Count>0) {
+                    if (library.Revision!=pendingDiary.OriginalDiaryRevision) throw new OperationCanceledException("整理时参考的页已改变。");
+                    var touched=new HashSet<string>(pendingDiary.AgreementEdits.Select(p=>p.Id));
+                    library.Pages.RemoveAll(p=>touched.Contains(p.Id));
+                    library.Pages.AddRange(pendingDiary.AgreementEdits);
+                }
+                return library;
+            }
+            private ChatEntry ToolDiaryReceipt(IEnumerable<string> ids)
+            { return service.Access(s=>service.CatalogReceipt(s.Character(owner.Id),ids,pendingDiary)); }
             private readonly HashSet<ChatEntry> diaryReceipts=new HashSet<ChatEntry>();
             private readonly HashSet<ChatEntry> archiveReceipts=new HashSet<ChatEntry>();
             private readonly List<ChatEntry> localEvidence=new List<ChatEntry>();
@@ -111,6 +189,12 @@ namespace ZhihuPet
                     type="object",properties=new {page=new {type="integer",minimum=1}},additionalProperties=false}}};
             }
 
+            private static object InnerDirectoryTool()
+            {
+                return new {type="function",function=new {name="list_inner_diary",description="分页翻可见的内圈经历短目录。用 open_diary 读详情。",parameters=new {
+                    type="object",properties=new {page=new {type="integer",minimum=1}},additionalProperties=false}}};
+            }
+
             private static object[] DiaryToolDefinitions()
             {
                 return new object[]{
@@ -130,17 +214,20 @@ namespace ZhihuPet
                 string id=args.TryGetValue("id",out raw) ? raw as string : null;
                 var receipt=new ChatEntry();
                 diaryReceipts.Add(receipt);
-                if (name=="list_agreements") {
+                if (name=="list_agreements" || name=="list_inner_diary") {
                     int number=1;
                     if (args.TryGetValue("page",out raw) && (!(raw is int) || (number=(int)raw)<1)) { receipt.Content="页码从 1 开始。"; return receipt; }
-                    var visible=service.GetDiaryWorld(owner.Id).Pages.Where(p=>p.Agreement!=null && p.Agreement.InForce(DateTime.UtcNow))
+                    bool agreements=name=="list_agreements";
+                    var visible=ToolDiaryWorld().Pages.Where(p=>agreements ?
+                        p.Agreement!=null && p.Agreement.InForce(DateTime.UtcNow) : p.Strength>70)
                         .OrderBy(p=>p.Id,StringComparer.Ordinal).ToList();
                     var rows=visible.Skip((int)Math.Min(Int32.MaxValue,((long)number-1)*6)).Take(6).ToList();
-                    foreach (var p in rows) diaryHits.Add(p.Id);
-                    MergeDiaryReceipt(receipt,service.DiaryReceipt(owner.Id,rows.Select(p=>p.Id)));
-                    publicObservations[receipt]=new {page=number,pages=(visible.Count+5)/6,items=rows.Select(p=>new {id=p.Id,title=p.Title,scope=p.Agreement.Scope,line=p.Agreement.Cue()})};
+                    foreach (var p in rows) { diaryHits.Add(p.Id); NoticeDiaryPage(p); }
+                    MergeDiaryReceipt(receipt,ToolDiaryReceipt(rows.Select(p=>p.Id)));
+                    publicObservations[receipt]=new {page=number,pages=(visible.Count+5)/6,items=rows.Select(p=>agreements ?
+                        (object)new {id=p.Id,title=p.Title,scope=p.Agreement.Scope,speaker=p.Agreement.Speaker,line=p.Agreement.Cue()} : CloseDiaryThought(p))};
                     if (rows.Count>0) localEvidence.Add(receipt);
-                    receipt.Content="这是本页当前有效的约定。可以接着翻页或打开日记查原话。";
+                    receipt.Content="可以接着翻页或打开日记查原话。";
                     return receipt;
                 }
                 if (name=="mark_diary") {
@@ -153,17 +240,18 @@ namespace ZhihuPet
                     var clue=args.TryGetValue("query",out raw) ? raw as string : null;
                     if (String.IsNullOrWhiteSpace(clue) || clue.Length>160) { receipt.Content="请用一段简短的具体线索查找。"; return receipt; }
                     var hits=service.SearchDiaryWorld(owner.Id,clue,5);
-                    foreach (var p in hits) diaryHits.Add(p.Id);
+                    foreach (var p in hits) { diaryHits.Add(p.Id); NoticeDiaryPage(p); }
                     MergeDiaryReceipt(receipt,service.DiaryReceipt(owner.Id,hits.Select(p=>p.Id)));
-                    publicObservations[receipt]=new {pages=hits.Select(p=>new {id=p.Id,title=p.Title,kind=p.Kind,state=p.State,excerpt=Clip(p.Text,130)}).ToArray()};
+                    publicObservations[receipt]=new {pages=hits.Select(p=>new {id=p.Id,title=p.Title,traits=DiaryTraits.Read(p),state=p.State,excerpt=Clip(p.Text,130)}).ToArray()};
                     if (hits.Count>0) localEvidence.Add(receipt);
                     receipt.Content=hits.Count==0 ? "日记里暂时没有找到。可以换一个线索，也可以去查对话原话。" : "找到了几页。引用具体承诺、时间或原句时，可以打开核对。";
                     return receipt;
                 }
                 if (id==null || !diaryHits.Contains(id)) { receipt.Content="请先搜索日记，选一张实际返回的页。"; return receipt; }
-                var world=service.GetDiaryLibrary(owner.Id);
+                var world=ToolDiaryWorld();
                 var page=world.Pages.FirstOrDefault(p=>p.Id==id);
                 if (page==null) { receipt.Content="这张日记目前不可见。"; return receipt; }
+                NoticeDiaryPage(page,true);
                 if (page.NotebookSource!=null) {
                     MergeDiaryReceipt(receipt,service.DiaryReceipt(owner.Id,new[]{id}));
                     var note=page.NotebookSource;
@@ -177,8 +265,10 @@ namespace ZhihuPet
                 var edges=world.Links.Where(l=>l.FromId==id || l.ToId==id).Take(8).ToList();
                 var neighbors=edges.Select(l=>l.FromId==id ? l.ToId : l.FromId).Distinct().ToList();
                 foreach (string neighbor in neighbors) diaryHits.Add(neighbor);
-                MergeDiaryReceipt(receipt,service.DiaryReceipt(owner,neighbors.Concat(new[]{id})));
-                var evidence=service.GetDiaryEvidence(owner.Id,id);
+                MergeDiaryReceipt(receipt,ToolDiaryReceipt(neighbors.Concat(new[]{id})));
+                var evidence=pendingDiary!=null && pendingDiary.AgreementEdits!=null && pendingDiary.AgreementEdits.Any(p=>p.Id==id) ?
+                    service.Access(s=>{var archive=new DiaryArchive(service,s.Character(owner.Id)); return page.EvidenceIds.Where(archive.Evidence.ContainsKey)
+                        .Select(k=>archive.Evidence[k]).OrderBy(e=>e.Order).ToList();}) : service.GetDiaryEvidence(owner.Id,id);
                 string evidenceId=args.TryGetValue("evidence_id",out raw) ? raw as string : null;
                 int offset=0;
                 if (args.TryGetValue("offset",out raw) && (!(raw is int) || (offset=(int)raw)<0 || evidenceId==null)) {

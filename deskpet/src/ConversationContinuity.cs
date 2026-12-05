@@ -10,8 +10,13 @@ namespace ZhihuPet
     internal sealed class ConversationContinuity
     {
         public int CoveredTurns { get; set; }
+        public int? LegacyAgreementEnd { get; set; }
+        public List<string> DeferredAgreementSources { get; set; }
         public string Text { get; set; }
         public List<ConversationTopic> Topics { get; set; }
+        // A proposal lives only for this request, until the same transaction saves both the diary and the cursor.
+        internal readonly List<DiaryPage> AgreementEdits=new List<DiaryPage>();
+        internal long OriginalDiaryRevision;
     }
 
     internal sealed class ConversationTopic

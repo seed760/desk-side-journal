@@ -108,6 +108,7 @@ internal static class ApiTemplateTests
                 Usage(root, "公开网页", "允许浏览").IsChecked == true,
                 "Graded controls show current defaults");
             Check(VisibleMessage(root, "旧手记", "分批重读", "频率") &&
+                Controls<Button>(root).Any(b=>Object.Equals(b.Content,"补查旧约定")) &&
                 !Controls<RadioButton>(root).Any(r => AutomationProperties.GetName(r).StartsWith("记忆整理 · ", StringComparison.Ordinal)),
                 "The usage page explains initial notebook grading independently of the diary review frequency, without a memory toggle");
             Usage(root, "公开搜索", "快速查询").IsChecked = true;

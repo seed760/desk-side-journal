@@ -7,6 +7,7 @@ namespace ZhihuPet
 {
     internal sealed class DiaryRevision
     {
+        public List<string> Traits { get; set; }
         public LivingAgreement Agreement { get; set; }
         public string Text { get; set; }
         public string Reason { get; set; }
@@ -24,6 +25,8 @@ namespace ZhihuPet
         public string Title { get; set; }
         public string Text { get; set; }
         public string Kind { get; set; }
+        public List<string> Traits { get; set; }
+        public string CatalogLine { get; set; }
         public string State { get; set; }
         public string Reason { get; set; }
         public string UpdatedAtUtc { get; set; }
@@ -36,6 +39,36 @@ namespace ZhihuPet
         public ChatEntry CorrectionAccess { get; set; }
         public ChatEntry ContextAccess { get; set; }
         public List<string> RestrictedSourceIds { get; set; }
+        internal DiaryPage CopyForAgreement()
+        {
+            var copy=(DiaryPage)MemberwiseClone();
+            copy.Revisions=new List<DiaryRevision>(Revisions??new List<DiaryRevision>());
+            return copy;
+        }
+    }
+
+    internal static class DiaryTraits
+    {
+        private static readonly Dictionary<string,string> labels=new Dictionary<string,string> {
+            {"experience","经历"},{"promise","承诺"},{"preference","相处习惯"},
+            {"interest","兴趣"},{"plan","计划"},{"reflection","感想"}
+        };
+        internal static IList<string> Read(DiaryPage page)
+        {
+            if (page.Traits!=null && page.Traits.Count>0) return page.Traits;
+            // v0.34.2 allowed a free-form or absent kind, displayed as an experience.
+            if (page.NotebookSource!=null) return new[]{"notebook"};
+            return new[]{page.Kind!=null && labels.ContainsKey(page.Kind) ? page.Kind : "experience"};
+        }
+        internal static bool Valid(IList<string> traits)
+        { return traits.Count>=1 && traits.Count<=3 && traits.All(t=>t!=null && labels.ContainsKey(t)); }
+        internal static string Label(string key)
+        {
+            string value;
+            return key!=null && labels.TryGetValue(key,out value) ? value : key=="notebook" ? "旧手记" : "经历";
+        }
+        internal static string Labels(DiaryPage page)
+        { return String.Join(" · ",Read(page).Select(Label)); }
     }
 
     internal sealed class DiaryLink
@@ -71,6 +104,8 @@ namespace ZhihuPet
     internal sealed class StoredDiary : DiaryWorldSnapshot
     {
         public int ReviewOffset { get; set; }
+        public List<string> ReviewRemaining { get; set; }
+        public List<string> LegacyAgreementSources { get; set; }
     }
 
     internal sealed class DiaryEvidence
@@ -110,7 +145,9 @@ namespace ZhihuPet
             return false;
         }
         internal int PermissionRevision;
-        internal int NextReviewOffset;
+        internal List<string> RemainingAfterReview;
+        internal List<string> ScheduledReviewIds;
+        internal bool AgreementBackfill;
         internal ILookup<string,string> ReviewClues;
     }
 
@@ -278,10 +315,7 @@ namespace ZhihuPet
                 batch.Previous=archive.Ordered.Where(e=>nearby.Contains(e.Order) && !freshIds.Contains(e.Id)).Take(16).ToList();
                 var targets=new HashSet<string>(fresh.Where(e=>e.Entry!=null).SelectMany(e=>new[]{e.Entry.DiaryReviewTarget,e.Partner.DiaryReviewTarget}).Where(id=>id!=null));
                 var pairedIds=new HashSet<string>(fresh.Where(e=>e.Partner!=null).Select(e=>e.Partner.DiaryMessageId));
-                var related=fresh.Count==0 || !archive.World.Pages.Any(p=>p.Agreement!=null) ? new List<DiaryPage>() :
-                    RankDiaryPages(archive.World,String.Join(" ",fresh.Select(e=>Clip(e.Text,180))),6).Where(p=>p.Agreement!=null).ToList();
                 batch.Pages=archive.World.Pages.Where(p=>targets.Contains(p.Id)).Concat(archive.World.Pages.Where(p=>p.EvidenceIds.Any(pairedIds.Contains)))
-                    .Concat(related)
                     .Concat(archive.World.Pages.Where(p=>p.Strength>70).OrderByDescending(p=>p.Strength)).Distinct().Take(14).ToList();
                 var ids=new HashSet<string>(batch.Pages.Select(p=>p.Id));
                 batch.Links=archive.World.Links.Where(l=>ids.Contains(l.FromId) && ids.Contains(l.ToId)).ToList();
@@ -294,27 +328,29 @@ namespace ZhihuPet
 
         internal DiaryWorkBatch GetDiaryReview(string personaId,int limit)
         {
+            bool retired=false;
             return Access(s=>{
                 var owner=s.Character(personaId);
                 var archive=new DiaryArchive(this,owner);
                 var batch=NewDiaryBatch(s,owner,archive);
                 batch.Review=true;
                 var pages=archive.World.Pages.OrderBy(p=>p.Id,StringComparer.Ordinal).ToList();
-                if (pages.Count==0) return batch;
-                int start=owner.Diary.ReviewOffset%pages.Count;
-                int count=Math.Min(pages.Count,Math.Min(3,Math.Max(limit,1)));
-                var clues=AgreementReviewClues(archive);
-                // Reserve at most one slot for later clues. The ordinary sweep always advances.
-                if (count>1 && clues.Count>0) batch.Pages.Add(clues[0].Item1);
-                int scanned=0;
-                while (batch.Pages.Count<count) {
-                    var page=pages[(start+scanned++)%pages.Count];
-                    if (!batch.Pages.Contains(page)) batch.Pages.Add(page);
+                if (pages.Count==0) {
+                    if (owner.Diary!=null && owner.Diary.ReviewRemaining!=null) { owner.Diary.ReviewRemaining=null; retired=true; }
+                    return batch;
                 }
-                batch.NextReviewOffset=(start+scanned)%pages.Count;
-                var selectedClues=clues.Where(pair=>batch.Pages.Contains(pair.Item1)).ToList();
-                var newClues=selectedClues.Select(pair=>pair.Item2).Distinct().Take(4).ToList();
-                batch.ReviewClues=selectedClues.Where(pair=>newClues.Contains(pair.Item2) &&
+                // Freeze membership for this pass. Pages written while it runs wait for the next pass.
+                // Older saves have only an offset. Give their unvisited suffix the first turn.
+                int start=Math.Max(0,owner.Diary.ReviewOffset)%pages.Count;
+                var pending=owner.Diary.ReviewRemaining==null ? pages.Skip(start).Concat(pages.Take(start)).Select(p=>p.Id).ToList()
+                    : owner.Diary.ReviewRemaining.Where(archive.Pages.ContainsKey).Distinct().ToList();
+                foreach (string id in pending.Take(Math.Min(3,Math.Max(limit,1)))) batch.Pages.Add(archive.Pages[id]);
+                batch.ScheduledReviewIds=batch.Pages.Select(p=>p.Id).ToList();
+                batch.RemainingAfterReview=pending.Skip(batch.Pages.Count).ToList();
+                if (batch.Pages.Count==0) { owner.Diary.ReviewRemaining=null; retired=true; return batch; }
+                var clues=DiaryReviewClues(archive,batch.Pages);
+                var newClues=clues.Select(pair=>pair.Item2).Distinct().Take(4).ToList();
+                batch.ReviewClues=clues.Where(pair=>newClues.Contains(pair.Item2) &&
                     pair.Item1.EvidenceIds.All(id=>archive.Evidence[id].Order<pair.Item2.Order) && IndependentDiaryClue(pair.Item2,pair.Item1))
                     .ToLookup(pair=>pair.Item1.Id,pair=>pair.Item2.Id);
                 var oldEvidence=batch.Pages.SelectMany(p=>p.EvidenceIds).Distinct().Select(id=>archive.Evidence[id]);
@@ -324,17 +360,15 @@ namespace ZhihuPet
                 var ids=new HashSet<string>(batch.Pages.Select(p=>p.Id));
                 batch.Links=archive.World.Links.Where(l=>ids.Contains(l.FromId) && ids.Contains(l.ToId)).ToList();
                 return batch;
-            });
+            },true,result=>retired);
         }
 
-        private static List<Tuple<DiaryPage,DiaryEvidence>> AgreementReviewClues(DiaryArchive archive)
+        private static List<Tuple<DiaryPage,DiaryEvidence>> DiaryReviewClues(DiaryArchive archive,List<DiaryPage> pages)
         {
             var result=new List<Tuple<DiaryPage,DiaryEvidence>>();
-            var relevant=archive.World.Pages.Where(p=>p.Agreement!=null || p.Kind=="promise" || p.Kind=="preference").ToList();
-            if (relevant.Count==0) return result;
-            var index=new DiaryWorldSnapshot { Pages=relevant };
+            var index=new DiaryWorldSnapshot { Pages=pages };
             var visits=archive.World.Visits.Where(v=>v.Kind=="复核").ToLookup(v=>v.PageId);
-            foreach (var row in archive.Ordered.AsEnumerable().Reverse().Where(e=>e.Role=="user" && !e.Forwarded && e.AtUtc!=null).Take(16)) {
+            foreach (var row in archive.Ordered.AsEnumerable().Reverse().Where(e=>!e.Forwarded && e.AtUtc!=null).Take(32)) {
                 foreach (var page in RankDiaryPages(index,Clip(row.Text,220),2)) {
                     if (page.EvidenceIds.Contains(row.Id) || page.EvidenceIds.All(id=>archive.Evidence[id].Order>=row.Order) ||
                         visits[page.Id].Any(v=>String.CompareOrdinal(v.AtUtc,row.AtUtc)>=0)) continue;

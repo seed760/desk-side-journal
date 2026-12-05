@@ -385,6 +385,8 @@ namespace ZhihuPet
                     Body = text.Trim(), Unread = true, HasSegments = text.Contains("\n"), Url = note.Url, MemoryId = note.Id, SentAtUtc = note.UpdatedUtc,
                     AfterRound = Math.Max(owner.CompletedRounds, owner.Turns.Count / 2) };
                 owner.Letters.Add(deliveredLetter);
+                if (seed!=null) RememberCatalogUse(owner,seed.Agreements);
+                if (selectionStamp!=null) RememberCatalogUse(owner,selectionStamp.Agreements);
                 RememberOwnSpeech(owner,deliveredLetter.DiaryMessageId,selfFeeling,text,now);
                 return LetterDelivery.Added;
             }, true, result => result == LetterDelivery.Added);

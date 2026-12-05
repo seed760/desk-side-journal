@@ -112,7 +112,12 @@ namespace ZhihuPet
                 if (p.Id!=persona) throw new OperationCanceledException("人设已切换。");
                 string scene=seed==null ? "" : seed.Recent!=null ? String.Join(" ",seed.Recent.Turns.Select(t=>t.user)) :
                     seed.Occasion!=null ? seed.Occasion.Cue : seed.Text;
-                var agreements=seed==null ? null : LetterAgreements(p,scene,now);
+                var originals=new Dictionary<string,string>(StringComparer.Ordinal);
+                if (seed!=null && seed.Recent!=null) foreach (var turn in seed.Recent.Turns) {
+                    if (turn.UserId!=null) originals[turn.UserId]=turn.user;
+                    if (turn.AssistantId!=null) originals[turn.AssistantId]=turn.assistant;
+                }
+                var agreements=seed==null ? null : LetterAgreements(p,scene,now,visible:originals);
                 if (seed!=null) seed.Agreements=agreements;
                 return DescribeLetterSituation(p,now,agreements);
             });
@@ -124,6 +129,7 @@ namespace ZhihuPet
                 var relationship=new RelationshipJournal(p,new List<SharedMoment>());
                 var last=p.Turns.LastOrDefault(t=>t.Role=="user" && !t.ForwardedQuote && t.SentAtUtc.HasValue && t.SentAtUtc.Value<=now);
                 return new {relationship=relationship.Stage,rapport=relationship.Score/10m,agreements=agreements==null ? null : agreements.Text,
+                    inner_diary=agreements==null ? null : agreements.InnerText,
                     mood=mood.Enabled ? new {愉快=mood.Joy,精力=mood.Energy,好奇=mood.Curiosity,无聊=mood.Boredom,牵挂=mood.Concern} : null,
                     letters_since_latest_exchange=UnansweredLetters(p),
                     minutes_since_user=last==null ? (long?)null : (long)(now-last.SentAtUtc.Value).TotalMinutes};

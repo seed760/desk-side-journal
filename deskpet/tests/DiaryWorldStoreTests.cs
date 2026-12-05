@@ -103,6 +103,31 @@ namespace ZhihuPet
                 service.SearchDiaryWorld(who,"饭桌",5).Count==0,"Uncited private input also gates the resulting page and search.");
             account.SetProfileAccess("favorites",true);
             Check(service.GetDiaryWorld(who).Pages.Count==1,"Restoring the same account and permission restores the page.");
+            // The user's independent question was portable. Only the account-bound answer needed a deferred decision.
+            state=CompanionService.ReadState(path); owner=state.Character(who);
+            var deferred=CompanionService.DeferredAtCompaction(owner,null,2,new[]{"uprivate"});
+            Check(deferred.SequenceEqual(new[]{"aprivate"}),"Only the unexamined side of the compressed exchange is deferred");
+            owner.Continuity=new ConversationContinuity {CoveredTurns=2,Topics=new List<ConversationTopic>(),LegacyAgreementEnd=0,
+                DeferredAgreementSources=deferred};
+            Save(path,state);
+            var pending=service.GetLegacyAgreementBatch(who);
+            Check(pending.Sources.Single().Id=="aprivate" && pending.Previous.Any(e=>e.Id=="uprivate"),
+                "Deferred material sees the permitted counterpart without reviewing it twice");
+            account.SetProfileAccess("favorites",false);
+            Check(service.GetLegacyAgreementBatch(who).Sources.Count==0 &&
+                !service.ApplyDiaryWork(who,pending,new DiaryPage[0],new DiaryLink[0]),"Revocation hides account sources and cancels the previous batch");
+            account.SetProfileAccess("favorites",true);
+            var restored=service.GetLegacyAgreementBatch(who);
+            state=CompanionService.ReadState(path); state.Character(who).Turns[1].Content="更正后的回复"; Save(path,state);
+            Check(!service.ApplyDiaryWork(who,restored,new DiaryPage[0],new DiaryLink[0]),
+                "Editing the origin between reading and committing invalidates exactly that batch");
+            var current=service.GetLegacyAgreementBatch(who);
+            Check(current.Sources.Single().Text=="更正后的回复" && service.ApplyDiaryWork(who,current,new DiaryPage[0],new DiaryLink[0]) &&
+                new CompanionService("蓝纸",dir,account).GetLegacyAgreementBatch(who).Sources.Count==0,
+                "After reauthorization the corrected source is checked once and a restart remembers the outcome");
+            state=CompanionService.ReadState(path); owner=state.Character(who); owner.Diary.LegacyAgreementSources.Clear();
+            owner.Turns[1].DiarySuperseded=true; Save(path,state);
+            Check(service.GetLegacyAgreementBatch(who).Sources.Count==0,"A withdrawn message cannot return from the deferred queue");
         }
 
         private static void CorrectPageNumbers(string dir)
@@ -114,6 +139,12 @@ namespace ZhihuPet
             Save(path,s);
             var batch=service.GetDiaryWork(who,10);
             var record=Draft("p1","那枚蓝书签","他说的是第37页，我刚才把它听成了73。",80,"uold","aold");
+            record.Traits=new List<string>{"experience","promise","plan","interest"};
+            Check(!service.ApplyDiaryWork(who,batch,new[]{record},new DiaryLink[0]) && batch.Correctable && batch.FailureReason.Contains("traits"),
+                "Four unique traits are rejected together without consuming evidence.");
+            record.Traits=new List<string>{"experience","promise","pending"};
+            Check(!service.ApplyDiaryWork(who,batch,new[]{record},new DiaryLink[0]) && batch.Correctable,"A status cannot become a trait.");
+            record.Traits=new List<string>{"experience","promise","plan"};
             Check(service.ApplyDiaryWork(who,batch,new[]{record},new DiaryLink[0]),"First entry records both perspectives.");
             string id=service.GetDiaryWorld(who).Pages.Single().Id;
             s=CompanionService.ReadState(path); owner=s.Character(who);
@@ -129,7 +160,7 @@ namespace ZhihuPet
                 "Verified later words update the same event and clear any previous rejection.");
             var result=service.GetDiaryWorld(who).Pages.Single();
             var proof=service.GetDiaryEvidence(who,id);
-            Check(result.Revisions.Single().Text==record.Text && result.State=="待续" && proof.Count==4 &&
+            Check(result.Revisions.Single().Traits.SequenceEqual(record.Traits) && result.Revisions.Single().Text==record.Text && result.State=="待续" && proof.Count==4 &&
                 proof.Single(e=>e.Text.Contains("37")).Role=="user" && proof.Single(e=>e.Text.Contains("73")).Role=="assistant" &&
                 proof.Single(e=>e.Text.Contains("41")).Role=="user","37 / 41 came from the owner, 73 belongs only to the character, completion stays open.");
         }
@@ -157,6 +188,15 @@ namespace ZhihuPet
             change.EvidenceIds=new List<string>{"ulate"};
             Check(pet.ApplyDiaryWork(who,work,new[]{change},new DiaryLink[0]) && pet.GetDiaryWorld(who).Pages.Single().Strength==58,
                 "The same reviewed page can gain strength from a verified later independent clue.");
+            state=CompanionService.ReadState(path); owner=state.Character(who);
+            owner.Diary.Pages.Add(Draft("z-window","玻璃花窗","窗边的光",31,"ufirst"));
+            Save(path,state);
+            work=pet.GetDiaryReview(who,1);
+            Check(work.Pages.Single().Id=="ticket" && pet.SearchDiaryForWork(who,work,"玻璃花窗",1).Single().Id=="z-window",
+                "The model can look up a different page while reviewing its scheduled page.");
+            Check(pet.ApplyDiaryWork(who,work,new DiaryPage[0],new DiaryLink[0]) &&
+                !pet.GetDiaryWorld(who).Visits.Any(v=>v.PageId=="z-window" && v.Kind=="复核") &&
+                pet.GetDiaryReview(who,1).Pages.Single().Id=="z-window","A lookup alone does not consume the other page's review or later clue.");
         }
 
         private static void YearOfStars(string dir)

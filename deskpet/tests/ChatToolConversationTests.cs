@@ -778,10 +778,11 @@ internal static class ChatToolConversationTests
             Func<string,string> source=s=>(string)sources.Single(r=>Equals(r["text"],s))["id"];
             Check(sources.All(s=>s.ContainsKey("beijing_time") && s.ContainsKey("forwarded_quote") && s.ContainsKey("proactive_letter")),
                 "The writer can distinguish a quote, role, letter, image and Beijing date");
-            var pages=new[]{
-                new {id="p1",title="雪的约定",text="我问了雪。他想等在异乡亲眼见到，再说给我听。",kind="promise",state="待续",strength=37,
+            var pages=new object[]{
+                new {id="p1",title="雪的约定",text="我问了雪。他想等在异乡亲眼见到，再说给我听。",traits=new[]{"experience","promise"},state="待续",strength=37,
                     reason="我愿意等到真下雪的那天。",aliases=new[]{"初雪","冬日约定"},evidence=new[]{source(first),source(promise)}},
-                new {id="p2",title="句号通行证",text="我可以照自己的节奏落下句号。",kind="preference",state="仍适用",strength=84,
+                new {id="p2",title="句号通行证",text="我可以照自己的节奏落下句号。",traits=new[]{"preference","experience","preference"},state="仍适用",strength=84,
+                    catalog_line="我可以照自己的节奏落下句号。有人体谅这一点。",
                     reason="有人把表达的自由留给我。",aliases=new[]{"标点"},evidence=new[]{source(habit)}}};
             return Speech(Json.Serialize(new{pages=pages,links=new object[0]}));
         });
@@ -789,6 +790,10 @@ internal static class ChatToolConversationTests
         var restarted=new CompanionService("重开",dir);
         var world=restarted.GetDiaryWorld(who);
         var snow=world.Pages.Single(p=>p.Strength==37);
+        var punctuation=world.Pages.Single(p=>p.Strength==84);
+        Check(snow.Kind=="experience" && snow.Traits.SequenceEqual(new[]{"experience","promise"}) && snow.Agreement==null &&
+            punctuation.Traits.SequenceEqual(new[]{"preference","experience"}) && punctuation.CatalogLine.Contains("有人体谅") &&
+            restarted.SearchDiaryWorld(who,"承诺",5).Any(p=>p.Id==snow.Id),"New traits and model-written catalogue survive a restart and do not create agreements.");
         Check(world.Pages.Count==2 && restarted.GetDiaryEvidence(who,snow.Id).Select(e=>e.Text).Contains(promise),"Full sources and independent strengths survive restart");
         api.Expected.Enqueue(p=>{
             string system=(string)Messages(p)[0]["content"];
@@ -796,7 +801,8 @@ internal static class ChatToolConversationTests
             return Calls(Call("diary-find","search_diary",new{query="冬日约定"}));
         });
         api.Expected.Enqueue(p=>{
-            Check(((string)Messages(p).Last()["content"]).Contains(snow.Id),"Model found a faint page through its own query");
+            string result=(string)Messages(p).Last()["content"];
+            Check(result.Contains(snow.Id) && result.Contains("experience") && result.Contains("promise"),"Model sees a faint page and both traits through its own query");
             return Calls(Call("diary-open","open_diary",new{id=snow.Id}));
         });
         api.Expected.Enqueue(p=>{
@@ -811,7 +817,8 @@ internal static class ChatToolConversationTests
         api.Expected.Enqueue(p=>{
             var data=(Dictionary<string,object>)Json.DeserializeObject((string)Messages(p).Last()["content"]);
             var original=((object[])data["old_pages"]).Cast<Dictionary<string,object>>().Single(page=>Equals(page["title"],snow.Title));
-            Check(System.Text.RegularExpressions.Regex.IsMatch((string)original["id"],@"^d\d+$") &&
+            Check(((object[])original["traits"]).SequenceEqual(new object[]{"experience","promise"}) &&
+                System.Text.RegularExpressions.Regex.IsMatch((string)original["id"],@"^d\d+$") &&
                 !Json.Serialize(data).Contains(snow.Id),"A targeted old diary also has a short local page reference");
             return Speech("{\"pages\":[],\"links\":[]}");
         });
@@ -874,15 +881,24 @@ internal static class ChatToolConversationTests
         var chosen=pet.BringCloseDiaryPages(owner);
         owner.CompletedRounds++;
         var next=pet.BringCloseDiaryPages(owner);
-        Check(chosen.Count==4 && next.Count==4 && chosen[0].Strength==99 && next[0].Strength==99 &&
+        Check(chosen.Count==5 && next.Count==5 &&
             chosen.Concat(next).Select(p=>p.Strength).Distinct().OrderBy(s=>s).SequenceEqual(new[]{71,75,80,85,99}),
-            "Exactly 71 and above share four seats. One stays, the remaining seats rotate.");
+            "All five inner notebook cues fit in the short directory");
         owner.CompletedRounds--;
         File.WriteAllText(path,Json.Serialize(state));
         api.Expected.Enqueue(p=>{
             var system=(string)Messages(p)[0]["content"];
             Check(chosen.All(n=>system.Contains(n.Text)) && new[]{49,50,70}.All(s=>!system.Contains("旧星正文"+s)),
-                "Captured normal send carries exactly its four inner notes.");
+                "Captured normal send carries every affordable inner note.");
+            return Calls(Call("bright-open","open_diary",new{id=chosen[0].Id}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains(chosen[0].Text),"An id in the actual prompt can be opened directly.");
+            return Calls(Call("inner-page","list_inner_diary",new{page=1}));
+        });
+        api.Expected.Enqueue(p=>{
+            string result=(string)Messages(p).Last()["content"];
+            Check(chosen.All(n=>result.Contains(n.Id)) && !result.Contains(low.Id),"Paged inner directory uses the same threshold as the actual prompt.");
             return Calls(Call("old-find","search_diary",new{query="褪色的梧桐邮票"}));
         });
         api.Expected.Enqueue(p=>{

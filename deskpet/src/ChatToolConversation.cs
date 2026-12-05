@@ -80,10 +80,12 @@ namespace ZhihuPet
 
             private object[] Definitions()
             {
-                return DefinitionsFor(usage,service.Zhihu.WebsiteBrowsingEnabled,service.HasReadingArchive,HasConversationTopics(owner),service.HasAgreements(owner));
+                return DefinitionsFor(usage,service.Zhihu.WebsiteBrowsingEnabled,service.HasReadingArchive,HasConversationTopics(owner),
+                    service.HasAgreements(owner) || pendingDiary!=null && pendingDiary.AgreementEdits.Any(p=>p.Agreement.InForce(DateTime.UtcNow)),
+                    service.HasInnerDiary(owner) || pendingDiary!=null && pendingDiary.AgreementEdits.Any(p=>p.Strength>70));
             }
 
-            internal static object[] DefinitionsFor(DesktopPreferences usage,bool website,bool hasReadingArchive=false,bool hasTopics=false,bool hasAgreements=false)
+            internal static object[] DefinitionsFor(DesktopPreferences usage,bool website,bool hasReadingArchive=false,bool hasTopics=false,bool hasAgreements=false,bool hasInner=false)
             {
                 var all=new List<object>();
                 if (usage.SearchGrade==UsageGrade.Autonomous) all.AddRange(SearchToolDefinitions());
@@ -98,6 +100,7 @@ namespace ZhihuPet
                 if (hasReadingArchive) all.AddRange(ReadingArchiveDefinitions());
                 all.AddRange(DiaryToolDefinitions());
                 if (hasAgreements) all.Add(AgreementDirectoryTool());
+                if (hasInner) all.Add(InnerDirectoryTool());
                 return all.ToArray();
             }
 
@@ -108,7 +111,7 @@ namespace ZhihuPet
                 CheckUsage(token);
                 service.CheckZhihuAccount(revision,token);
                 if (!service.Access(s=>s.ConversationRevision==state.ConversationRevision && s.PersonaRevision==state.PersonaRevision &&
-                    s.ModelRevision==state.ModelRevision && s.PersonaId==owner.Id) ||
+                    s.ModelRevision==state.ModelRevision && s.PersonaId==owner.Id && ReadDiaryStillCurrent(s.Character(owner.Id))) ||
                     receipts.Any(r=>!service.CanUseProfileEntry(r,service.Zhihu.ReadingScope)))
                     throw new OperationCanceledException("对话、接口或知乎授权已经变化，请重新发送。");
             }
@@ -285,7 +288,7 @@ namespace ZhihuPet
                 switch (name) {
                     case "list_read_posts": case "open_read_post":
                         result=ReadPostTool(name,args,token); break;
-                    case "list_agreements": case "search_diary": case "open_diary": case "mark_diary":
+                    case "list_agreements": case "list_inner_diary": case "search_diary": case "open_diary": case "mark_diary":
                         result=RunDiaryTool(name,args,token); break;
                     case "search_chat_history": case "read_chat_context":
                         result=RunArchiveTool(name,args,token); archiveReceipts.Add(result); break;

@@ -21,6 +21,7 @@ namespace ZhihuPet
 
         internal sealed class Turn
         {
+            internal string UserId,AssistantId;
             public string user { get; set; }
             public string assistant { get; set; }
             public string[] sourceTitles { get; set; }
@@ -70,7 +71,8 @@ namespace ZhihuPet
                     .Select(s=>ForRecentLetter(s.Title)).Where(t=>t!=null).Select(t=>Clip(t,90)).Take(2).ToArray() : new string[0];
                 if (q.PictureId != null) user = "对方附了一张图片。"+user;
                 if (complete && (a.PictureId != null || a.Artwork != null)) assistant = "随这条回复发过一张图片。"+assistant;
-                recent.Turns.Add(new RecentLetterConversation.Turn {user=user,assistant=assistant ?? "",sourceTitles=titles});
+                recent.Turns.Add(new RecentLetterConversation.Turn {user=user,assistant=assistant ?? "",sourceTitles=titles,
+                    UserId=q.DiaryMessageId,AssistantId=a.DiaryMessageId});
                 if (a.ReadingScope != null) recent.Binding=a.ReadingScope;
                 if (recent.Receipt == null) {
                     long index = Math.Max(owner.CompletedRounds,history.Count/2) - (history.Count-2-i)/2;

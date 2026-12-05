@@ -483,7 +483,7 @@ internal static class ServiceTests
             gradeFixture(n=>n.Text.StartsWith("我喜欢星点编号"),90);
             Send(api, service, "我平时喜欢什么？");
             int offered=Enumerable.Range(0,6).Count(i=>api.LastRequest.Contains("星点编号"+i));
-            Check(offered>=3 && offered<=4,"Four shared inner seats cover the six inner notebook entries and the separately graded name.");
+            Check(offered==6,"The short directory has room for all six short notebook entries.");
 
             // Simulate an old program having pinned a ten-year-old item, next to an already graded note.
             var state = CompanionService.ReadState(path);
@@ -1122,7 +1122,8 @@ internal static class ServiceTests
                 owner.Turns.Add(question); owner.Turns.Add(answer);
             }
             owner.CompletedRounds = owner.Turns.Count/2;
-            owner.Turns[0].Content = "露台花盆在二楼。";
+            owner.Turns[0].Content = "露台花盆在二楼。平时少用句号。";
+            owner.Turns[158].Content += "句号还是按你自己的节奏写吧。";
             owner.Turns[2].Content = "收藏里的私事不应整理。";
             owner.Turns[3].ReadingScope = "已解绑的账号";
             owner.Turns[4].Content = "主动撤回的旧句。";
@@ -1154,7 +1155,15 @@ internal static class ServiceTests
                 bool summary = wire.Contains("【整理请求】");
                 if (!summary && failForeground) api.Status = "503 Service Unavailable";
                 string answer = summary ? wire.Contains("露台花盆在二楼") && !wire.Contains("两人未约定时间") ?
-                    TopicFixture("new","露台花盆","用户说露台花盆在二楼。两人未约定时间。","r1") : "{\"topics\":[]}" : "记得花盆。";
+                    TopicFixture("new","露台花盆","用户说露台花盆在二楼。两人未约定时间。","r1") : "{\"topics\":[],\"agreements\":[]}" : "记得花盆。";
+                if (summary && wire.Contains("平时少用句号") && !wire.Contains("两人未约定时间")) {
+                    var fixture=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(answer);
+                    var quote=new {id="r1",quote="平时少用句号"};
+                    fixture["agreements"]=new[]{new {page="new",title="聊天的停顿",text="他告诉我读到句号的感受。",strength=43,
+                        agreement=new {status="active",scope="daily",duration="ongoing",kind="habit",speaker="user",line="平日少用句尾标点",
+                            reason="对方说得很清楚。",quotes=new[]{quote},daily_basis=quote}}};
+                    answer=new JavaScriptSerializer().Serialize(fixture);
+                }
                 return new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=answer}}}});
             };
             Func<Task> acceptTurn = () => Task.Run(async delegate {
@@ -1179,9 +1188,13 @@ internal static class ServiceTests
                 !summaries.Contains("收藏里的私事") && !summaries.Contains("主动撤回的旧句") && !summaries.Contains("只有问题一侧标过来源"),
                 "The summarizer receives visible grounded turns, retaining quote attribution and permission boundaries.");
             string last = requests.Last();
-            Check(last.Contains("两人未约定时间") && last.Contains("试句79号") && !last.Contains("试句8号") &&
+            Check(!summaries.Contains("句号还是按你自己的节奏写吧") && summaries.Contains("当前人设节选") &&
+                last.Contains("平日少用句尾标点") && last.Contains("句号还是按你自己的节奏写吧") &&
+                last.Contains("两人未约定时间") && last.Contains("试句79号") && !last.Contains("试句8号") &&
                 !last.Contains("收藏里的私事") && !last.Contains("主动撤回的旧句"),"Foreground receives summary plus recent originals once.");
             var saved = CompanionService.ReadState(path).Character(owner.Id);
+            Check(saved.Diary.Pages.Any(p=>p.Agreement!=null && p.Agreement.Line=="平日少用句尾标点" && p.Agreement.Quotes.Single().Id==saved.Turns[0].DiaryMessageId),
+                "Automatic compaction installs the agreement with the same originals as manual compaction");
             Check(saved.Turns.Count == 162 && saved.Turns[160].StandaloneInput && saved.Turns[16].Content.StartsWith("试句8号") && CompanionService.ContinuityStart(saved)>16 &&
                 CompanionService.ContinuityStart(saved)<160,"Checkpoint is saved with the answer; original early and recent turns stay on disk.");
 
@@ -1206,7 +1219,7 @@ internal static class ServiceTests
             api.Respond = wire => {
                 requests.Add(wire);
                 string answer = wire.Contains("【整理请求】") ? wire.Contains("露台花盆昨天搬回二楼") && !wire.Contains("更新摘要") ?
-                    TopicFixture(nextOwner.Continuity.Topics.Single().Id,"露台花盆","更新摘要。用户昨天把花盆搬回二楼。","r1") : "{\"topics\":[]}" : "嗯，记得。";
+                    TopicFixture(nextOwner.Continuity.Topics.Single().Id,"露台花盆","更新摘要。用户昨天把花盆搬回二楼。","r1") : "{\"topics\":[],\"agreements\":[]}" : "嗯，记得。";
                 return new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=answer}}}});
             };
             accepted = acceptTurn();
@@ -1226,7 +1239,7 @@ internal static class ServiceTests
     }
 
     private static string TopicFixture(string id,string title,string text,params string[] sources)
-    { return new JavaScriptSerializer().Serialize(new {topics=new[]{new {id=id,title=title,text=text,state="open",sources=sources}}}); }
+    { return new JavaScriptSerializer().Serialize(new {agreements=new object[0],topics=new[]{new {id=id,title=title,text=text,state="open",sources=sources}}}); }
 
     private static void IncrementalTopics(string dir)
     {
@@ -1257,7 +1270,7 @@ internal static class ServiceTests
             append("那个包裹寄出了。","好。");
             var first=compact(wire=>{
                 Check(wire.Contains("明年去日本") && wire.Contains("都由你选") && !wire.Contains("包裹寄出"),"Only the first two pairs leave the original window.");
-                return serializer.Serialize(new {topics=new[]{
+                return serializer.Serialize(new {agreements=new object[0],topics=new[]{
                     new {id="new-snow",title="日本的雪",text="用户答应见到日本的雪后讲给她听，她说会等。",state="open",sources=new[]{"r1","r2"}},
                     new {id="new",title="句尾的句号",text="用户允许她自己决定是否用句号。",state="open",sources=new[]{"r3","r4"}}}});
             });
@@ -1298,7 +1311,7 @@ internal static class ServiceTests
                 bool repair=fail==0;
                 api.Respond=wire=>{
                     string answer=repair && wire.Contains("格式核对") ? TopicFixture("new","花","用户把花夹在第七十三页。","r3") :
-                        "{\"topics\":[{\"id\":\"new\",\"title\":\"失败批次的局部修改\",\"text\":\"一页\",\"state\":\"open\",\"sources\":[\"r1\"]},"+
+                        "{\"agreements\":[],\"topics\":[{\"id\":\"new\",\"title\":\"失败批次的局部修改\",\"text\":\"一页\",\"state\":\"open\",\"sources\":[\"r1\"]},"+
                         "{\"id\":\"不存在的旧页\",\"title\":\"错页\",\"text\":\"别采用\",\"state\":\"open\",\"sources\":[\"r1\"]}]}";
                     return serializer.Serialize(new {choices=new[]{new {message=new {content=answer}}}});
                 };

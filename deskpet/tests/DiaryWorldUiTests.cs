@@ -51,8 +51,9 @@ namespace ZhihuPet
         private static void CheckFilterPanel(DiaryWorldWindow w,CompanionService service,string owner)
         {
             var world=service.GetDiaryLibrary(owner); var sky=Find<DiarySky>(w).Single();
-            Click(w,"筛选星图"); Click(w,"记忆度 · 高于 70%"); Click(w,"笔记类别 · 约定");
-            var choices=world.Pages.Where(p=>p.Strength>70 && p.Kind=="promise").ToList();
+            Click(w,"筛选星图"); Click(w,"记忆度 · 高于 70%"); Click(w,"笔记特征 · 承诺");
+            var choices=world.Pages.Where(p=>p.Strength>70 && DiaryTraits.Read(p).Contains("promise")).ToList();
+            Check(choices.Any(p=>p.Kind=="experience"),"A promise can also appear as the secondary trait of an experience.");
             Check(choices.Count>0 && Has(w,choices.Count+" / 37 篇"),"Memory strength and category intersect.");
             Click(w,"完成"); Click(w,"查找日记");
             var rows=Find<Button>(w).Where(b=>b.IsVisible && AutomationProperties.GetName(b).StartsWith("翻开日记 · ")).ToList();
@@ -70,7 +71,7 @@ namespace ZhihuPet
             day.SelectedDate=new DateTime(2026,11,26); Pump(w); Check(Has(w,"0 / 37 篇"),"A different Beijing date excludes even the matching search.");
             day.SelectedDate=new DateTime(2026,11,27); Pump(w); Check(!Has(w,"0 / 37 篇"),"A matching Beijing date restores the searched page.");
             Click(w,"清除筛选"); Click(w,"完成"); Check(query.Text=="留学","Clearing filters preserves the typed search.");
-            Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"笔记类别 · 旧手记");
+            Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"笔记特征 · 旧手记");
             Check(Has(w,"1 / 37 篇"),"Legacy notes have a separate category.");
             Click(w,"记忆度 · 低于 50%"); Check(Has(w,"0 / 37 篇"),"An ungraded note does not yet belong to a numerical tier.");
             Click(w,"记忆度 · 待评"); Check(Has(w,"1 / 37 篇"),"Ungraded notebook entries can be found directly.");
@@ -97,7 +98,7 @@ namespace ZhihuPet
             Check(Has(w,"2 / 37 篇"),"Ended and expired agreements share an archive filter; pages without an agreement do not match.");
             Click(w,"完成"); Click(w,"查找日记");
             Check(Has(w,"夹在书里的蓝色") && Has(w,"雨天的旧车票"),"The archive returns the two actual historical agreements.");
-            Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"相处约定 · 生效中"); Click(w,"笔记类别 · 约定");
+            Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"相处约定 · 生效中"); Click(w,"笔记特征 · 承诺");
             Check(Has(w,"1 / 37 篇"),"A promise-category note alone does not count as a current agreement.");
             var deadline=new DateTime(2026,12,5,16,0,0,DateTimeKind.Utc);
             var dated=new DiaryPage { Kind="promise",Agreement=new LivingAgreement {Status="active",Until="2026-12-06 00:00"} };
@@ -143,6 +144,7 @@ namespace ZhihuPet
                     Reason=i==0 ? "是你亲口留给我的约定。":"那天的细节，我还记得。",
                     UpdatedAtUtc=time.ToString("o",CultureInfo.InvariantCulture),Aliases=new List<string> { i==0 ? "留学":"往事" },
                     EvidenceIds=new List<string> {u,a},Revisions=new List<DiaryRevision>() });
+                if(i==1) diary.Pages[i].Traits=new List<string>{"experience","promise","preference"};
                 if(i<4) diary.Pages[i].Agreement=new LivingAgreement {
                     Status=i==1 ? "ended" : "active",Scope=i==2 ? "daily" : "scene",Kind=i==2 ? "habit":"promise",
                     Duration=i==2 ? "ongoing":"once",Until=i==3 ? "2020-01-01 00:00":null,Speaker="user",
@@ -253,7 +255,7 @@ namespace ZhihuPet
                 OpenPage(sky,"一枚月亮邮票"); Click(sky,"忘记这一页"); Click(sky,"保留"); Check(Has(sky,"最近探访"),"Cancelling preserves a dark star.");
                 Click(sky,"更正这一页"); var editor=Find<TextBox>(sky).Single(t=>AutomationProperties.GetName(t)=="日记正文");
                 Check(editor.MaxLength==1600 && Find<TextBox>(sky).Single(t=>AutomationProperties.GetName(t)=="日记标题").MaxLength==120,"Edit limits match persistence.");
-                editor.Text="我记得邮票上印的是弯月。"; Click(sky,"筛选星图"); Click(sky,"笔记类别 · 兴趣"); Click(sky,"清除筛选"); Click(sky,"完成");
+                editor.Text="我记得邮票上印的是弯月。"; Click(sky,"筛选星图"); Click(sky,"笔记特征 · 兴趣"); Click(sky,"清除筛选"); Click(sky,"完成");
                 Check(editor.IsVisible && editor.Text=="我记得邮票上印的是弯月。","Temporarily filtering preserves a handwritten draft.");
                 Click(sky,"保存更正");
                 Check(Has(sky,"手记更正") && !Find<Button>(sky).Any(b=>AutomationProperties.GetName(b).StartsWith("回到原话 · ")),

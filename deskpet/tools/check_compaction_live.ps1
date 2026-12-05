@@ -129,11 +129,12 @@ try {
         }
         $persona['Turns']=$turns
         $persona['CompletedRounds']=$events.Count
+        $persona['Continuity']=@{CoveredTurns=$turns.Count; Text='Earlier conversations were summarized by an older version.'}
         $persona['Diary']=@{Pages=$pages; Links=@(); Visits=@(); ReviewOffset=0}
         [IO.File]::WriteAllText($store,$json.Serialize($state))
         $service=New-FixtureService $path -Writing
-        $result=$serviceType.GetMethod('ReviewDiaryAsync',$flags).Invoke($service,@($ct)).GetAwaiter().GetResult()
-        Usage 'review of existing pages' @(0,0,0,0)
+        $result=$serviceType.GetMethod('BackfillLegacyAgreementsAsync',$flags).Invoke($service,@($ct)).GetAwaiter().GetResult()
+        Usage 'backfill of old compressed dialogue' @(0,0,0,0)
         if ($result -lt 0) {
             Write-Output ('Last model draft for the synthetic fixture: '+$meter.LastContent)
             throw ($serviceType.GetProperty('MemoryLearningStatus',$flags).GetValue($service,$null))
@@ -142,6 +143,10 @@ try {
         $active=@($reviewed['Pages'] | Where-Object { $_['Agreement'] -and $_['Agreement']['Status'] -eq 'active' })
         Write-Output ('Started with 3 ordinary pages and no agreements. Saved pages: {0}; active agreements: {1}.' -f $reviewed['Pages'].Count,$active.Count)
         if ($meter.Calls -eq 0 -or $reviewed['Pages'].Count -ne $pages.Count) { throw 'Expected a model review of the original three pages.' }
+        $expected=@('fixture-page-0','fixture-page-1')
+        if (Compare-Object $expected @($active | ForEach-Object { $_['Id'] })) {
+            throw 'Expected only the private name and snow promise to acquire agreements on their existing pages.'
+        }
         foreach ($p in $active) { Write-Output ('[{0}] {1}' -f $p['Agreement']['Scope'],$p['Agreement']['Line']) }
         return
     }
@@ -184,6 +189,12 @@ try {
             foreach ($page in $checkpoint['Topics']) {
                 Write-Output ('[{0}] {1} ({2})' -f $page['Title'],$page['Text'],($page['EvidenceIds'] -join ','))
             }
+            $diary=$state['Characters'][0]['Diary']
+            if ($diary) {
+                foreach ($p in $diary['Pages']) {
+                    if ($p['Agreement']) { Write-Output ('Agreement after compaction [{0}]: {1}' -f $p['Agreement']['Status'],$p['Agreement']['Line']) }
+                }
+            }
             $snow = @($checkpoint['Topics'] | Where-Object { $_['EvidenceIds'] -contains 'source02' })
             if ($stage -eq 1) { $firstSnow = @($snow | ForEach-Object { $json.Serialize($_) }) }
             if ($stage -eq 2) { Write-Output ('Unrelated snow page preserved exactly: '+(@($snow | Where-Object {$firstSnow -ccontains $json.Serialize($_)}).Count -gt 0)) }
@@ -224,7 +235,7 @@ try {
         $inPrompt=@($daily | Where-Object {
             $line=$_['Line']
             @($actual | Where-Object {
-                $block=(@($_ -split "\n" | Where-Object { $_ -like '平日 · *' -and $_.Contains($line) }) -join ' ')
+                $block=(@($_ -split "\n" | Where-Object { $_ -like '*平日 · *' -and $_.Contains($line) }) -join ' ')
                 $block.Contains($line) -and $block -match '句号|标点' -and $block -match '疏远|距离|生分|冷淡|冷冰冰' -and $block -match '节奏|自在|自由|自己|自然'
             }).Count -gt 0
         })

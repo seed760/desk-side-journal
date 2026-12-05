@@ -66,27 +66,42 @@ namespace ZhihuPet
                     "每轮为约定短句留出最多约 2400 token，只按实际带入的内容占用上下文。" },
                 ScheduleContextRead);
             var frequencies = new[] { "manual", "light", "normal", "frequent" };
+            var lastUsage=service.LastCatalogUsage();
+            if (lastUsage!=null) diary.Children.Add(Paper.Text(lastUsage,12,Paper.Soft));
             UsageRow(diary, "回看旧日记", p => Array.IndexOf(frequencies, p.DiaryReviewFrequency),
                 (p, i) => p.DiaryReviewFrequency = frequencies[i],
                 new[] { "仅手动", "每周", "每天", "每六小时" },
-                new[] { "想请她回看旧页时，可以点下面的按钮。", "桌宠运行时，每隔七天可复核一小批旧页。",
-                    "桌宠运行时，每隔一天可复核一小批旧页。", "桌宠运行时，每隔六小时可复核一小批旧页。" });
-            var note = Paper.Text("还没有分数的旧手记，她会在打开桌宠后分批重读。点一颗星能看到她给的理由。上面的频率控制已有日记多久复看一次。", 12, Paper.Soft);
+                new[] { "点「现在整理」可分批看完这轮旧页。", "每隔七天开始一轮，在线时分批接着看。",
+                    "每隔一天开始一轮，在线时分批接着看。", "每隔六小时开始一轮，在线时分批接着看。" });
+            var note = Paper.Text("还没有分数的旧手记会分批重读。上面的频率控制日记的回顾、调分和连线。压缩时她核对将移出的约定，早期压过的记录或需要来源授权的原话可点「补查旧约定」。", 12, Paper.Soft);
             diary.Children.Add(note);
             var status = Paper.Text(service.MemoryLearningStatus, 12, Paper.Soft);
             var review = Paper.Button("现在整理", null);
+            var backfill = Paper.Button("补查旧约定", null);
             review.HorizontalAlignment = HorizontalAlignment.Left;
             review.Click += async delegate {
-                review.IsEnabled = false;
+                review.IsEnabled = backfill.IsEnabled = false;
                 status.Text = "她在翻手记……";
                 try {
                     await service.ReviewDiaryAsync(CancellationToken.None);
                     status.Text = service.MemoryLearningStatus;
                 } catch (OperationCanceledException) {
                     status.Text = "这次整理已结束。";
-                } finally { review.IsEnabled = true; }
+                } finally { review.IsEnabled = backfill.IsEnabled = true; }
             };
             diary.Children.Add(review);
+            backfill.HorizontalAlignment = HorizontalAlignment.Left;
+            backfill.Click += async delegate {
+                review.IsEnabled = backfill.IsEnabled = false;
+                status.Text = "她在补查旧版已压缩的原话……";
+                try {
+                    await service.BackfillLegacyAgreementsAsync(CancellationToken.None);
+                    status.Text = service.MemoryLearningStatus;
+                } catch (OperationCanceledException) {
+                    status.Text = "补查已暂停，下次从已保存的进度继续。";
+                } finally { review.IsEnabled = backfill.IsEnabled = true; }
+            };
+            diary.Children.Add(backfill);
             diary.Children.Add(status);
         }
 

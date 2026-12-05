@@ -104,7 +104,7 @@ namespace ZhihuPet
                 if (current != version) return;
                 preview = next;
                 counts.Text = "整理较早的 " + next.CompactRounds + " 轮，保留最近 " + next.KeepRounds + " 轮原话";
-                savings.Text = "以后每轮预计少送约 " + Amount(next.EstimatedSavedTokens) + " 个输入 token";
+                savings.Text = "原话换成短记，预计少送约 " + Amount(next.EstimatedSavedTokens) + " 个输入 token。约定目录和工具的实际变化另计。";
                 message.Text = next.Reason ?? "这是本机估算。点「开始整理」才会调用模型，长对话可能分几次整理。费用还取决于缓存命中情况。";
                 execute.IsEnabled = next.CanCompact;
             }
@@ -135,7 +135,7 @@ namespace ZhihuPet
                     "，输出 " + Amount(result.OutputTokens) + " token，共 " + result.Requests + " 次调用。";
                 if (result.Success) {
                     counts.Text = "已整理 " + selected.CompactRounds + " 轮，保留最近 " + selected.KeepRounds + " 轮原话";
-                    savings.Text = "按生成的短记估算，以后每轮少送约 " + Amount(result.EstimatedSavedTokens) + " 个输入 token。";
+                    savings.Text = "原话换成这份短记，估计少送约 " + Amount(result.EstimatedSavedTokens) + " 个输入 token。约定目录和工具的实际变化另计。";
                     message.Text = result.Requests == 0 ? "本次整理没有调用模型，模型用量为 0。" : cost;
                     execute.Visibility = Visibility.Collapsed;
                     RefreshTopicShelf();

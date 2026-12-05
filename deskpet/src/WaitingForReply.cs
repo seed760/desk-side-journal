@@ -222,6 +222,7 @@ namespace ZhihuPet
                 // A wait decision can quote only visible, first-person conversation. Other people's speech and
                 // restricted turns are never repackaged as evidence about this relationship.
                 var turns=new List<object>(); a.Speakers=new List<ChatEntry>(); int later=0;
+                var originals=new Dictionary<string,string>(StringComparer.Ordinal);
                 int afterIndex=anchor==null ? p.Turns.Count : letter==null ? p.Turns.FindLastIndex(t=>t.DiaryMessageId==anchor.SourceId)+1 :
                     (int)Math.Max(0,p.Turns.Count-2L*(Math.Max(p.CompletedRounds,p.Turns.Count/2)-letter.AfterRound));
                 for (int i=p.Turns.Count-2;i>=0;i-=2) {
@@ -243,14 +244,17 @@ namespace ZhihuPet
                     if (user==null) continue;
                     var shown=!shareable ? null : i+2<p.Turns.Count ? ReplyExposure.Visible(r,p.Turns[i+2].PreviousVisibleLengths??r.DiaryShown) :
                         r.DiaryShown==null ? null : ReplyExposure.Visible(r,r.DiaryShown);
-                    turns.Add(new {user=user,assistant=WaitWords(shown),time=BeijingTime.FromUtc(q.SentAtUtc.Value).ToString("yyyy-MM-dd HH:mm"),
+                    string assistant=WaitWords(shown);
+                    if (q.DiaryMessageId!=null) originals[q.DiaryMessageId]=user;
+                    if (r.DiaryMessageId!=null) originals[r.DiaryMessageId]=assistant;
+                    turns.Add(new {user=user,assistant=assistant,time=BeijingTime.FromUtc(q.SentAtUtc.Value).ToString("yyyy-MM-dd HH:mm"),
                         after=after});
                     a.Speakers.Add(q);
                     if (q.DiaryMessageId!=null) a.Evidence.Add(q.DiaryMessageId);
                     if (shown!=null && r.DiaryMessageId!=null) a.Evidence.Add(r.DiaryMessageId);
                 }
                 turns.Reverse();
-                a.Agreements=LetterAgreements(p,(words??"")+" "+String.Join(" ",a.Speakers.Take(2).Select(q=>Clip(q.Content,120))),now,true);
+                a.Agreements=LetterAgreements(p,(words??"")+" "+String.Join(" ",a.Speakers.Take(2).Select(q=>Clip(q.Content,120))),now,true,originals);
                 a.Evidence.UnionWith(a.Agreements.Pages.Select(page=>page.Id));
                 var memories=BringCloseDiaryPages(p,a.Agreements).Where(page=>{
                     var receipt=MakeDiaryReceipt(p,diary.Value,new[]{page.Id});

@@ -42,7 +42,7 @@ namespace ZhihuPet
             var hits=new List<Tuple<DiaryPage,int[]>>();
             var frequency=new int[clues.Length];
             foreach (var p in world.Pages) {
-                string head=p.Title+" "+p.Kind+" "+p.State+" "+String.Join(" ",p.Aliases ?? new List<string>());
+                string head=p.Title+" "+String.Join(" ",DiaryTraits.Read(p))+" "+DiaryTraits.Labels(p)+" "+p.State+" "+String.Join(" ",p.Aliases ?? new List<string>());
                 if (p.Agreement!=null) head+=" 相处约定 "+p.Agreement.Scene+" "+p.Agreement.Line;
                 if (sceneOnly) head=p.Title+" "+String.Join(" ",p.Aliases??new List<string>())+" "+(p.Agreement==null ? "" : p.Agreement.Scene);
                 int[] row=null;

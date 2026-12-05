@@ -10,6 +10,6 @@ namespace ZhihuPet
 {
     internal static class ReleaseInfo
     {
-        internal const string Version = "0.34.2";
+        internal const string Version = "0.35.0";
     }
 }
