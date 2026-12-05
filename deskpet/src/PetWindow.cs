@@ -39,7 +39,7 @@ namespace ZhihuPet
         Point downScreen, downWindow;
         DateTime lastAttempt;
         bool pressing, dragged, cleaned, exiting;
-        static readonly string[] ShortNames = { "聊天", "待办", "专注", "下棋", "天气", "休息", "收起" };
+        static readonly string[] ShortNames = { "聊天", "待办", "专注", "小游戏", "天气", "休息", "收起" };
 
         internal PetWindow(DeskPanel toolPanel, string dataDirectory, DesktopTray.ShellOperation shell = null,
             Func<IntPtr, bool> locateTray = null, Func<long> onlineClock = null)
@@ -238,10 +238,11 @@ namespace ZhihuPet
                 var b = Paper.Button(label, delegate { RunShortcut(key); });
                 b.Tag = label;
                 b.Focusable = false;
-                b.Width = 35; b.Height = 33; b.MinHeight = 0; b.Padding = new Thickness(0);
+                b.Width = key == 'G' ? 42 : 35; b.Height = 33; b.MinHeight = 0; b.Padding = new Thickness(0);
                 b.Background = Brushes.Transparent; b.BorderThickness = new Thickness(0);
                 var stack = new StackPanel();
                 var name = Paper.Text(key == 'Z' && prefs.Sleeping ? "叫醒" : label, 11.5, Paper.Ink, true);
+                name.TextWrapping = TextWrapping.NoWrap;
                 name.HorizontalAlignment = HorizontalAlignment.Center;
                 if (key == 'Z') sleepLabel = name;
                 var hint = Paper.Text(key == 0x1B ? "Esc" : ((char)key).ToString(), 10, Paper.Soft, true);
@@ -267,7 +268,7 @@ namespace ZhihuPet
             menu.Items.Add("学习待办", null, delegate { OpenPage("agenda"); });
             menu.Items.Add("知乎娘提醒", null, delegate { OpenPage("notices"); });
             menu.Items.Add("专注计时", null, delegate { OpenPage("focus"); });
-            menu.Items.Add("三子棋", null, delegate { OpenPage("game"); });
+            menu.Items.Add("小游戏", null, delegate { OpenPage("game"); });
             menu.Items.Add("查天气", null, delegate { OpenWeather(); });
             menu.Items.Add("设置", null, delegate { OpenPage("settings"); });
             menu.Items.Add("阅读手帐", null, delegate { OpenPage("reading"); });
@@ -333,7 +334,7 @@ namespace ZhihuPet
             Add(menu, "学习待办", delegate { OpenPage("agenda"); }, null, "D");
             Add(menu, "知乎娘提醒", delegate { OpenPage("notices"); });
             Add(menu, "专注计时", delegate { OpenPage("focus"); }, null, "F");
-            Add(menu, "一起下三子棋", delegate { OpenPage("game"); }, null, "G");
+            Add(menu, "小游戏", delegate { OpenPage("game"); }, null, "G");
             Add(menu, "查天气", OpenWeather, null, "W");
             Add(menu, "看山的小知识", delegate { RequestKnowledge(true); });
             Add(menu, PhoneActive ? "收起手机" : "看看手机", TogglePhone).IsEnabled = !prefs.Sleeping && !panel.WaitingForReply;

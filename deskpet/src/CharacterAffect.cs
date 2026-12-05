@@ -17,7 +17,7 @@ namespace ZhihuPet
         public string Gift { get; set; }
     }
 
-    internal enum GiftAffect { Cheer, Novelty, Rest }
+    internal enum GiftAffect { Cheer, Novelty, Rest, Foxtail, Flowers, Coffee }
 
     internal sealed class CharacterAffect
     {
@@ -50,7 +50,8 @@ namespace ZhihuPet
         };
 
         private static readonly Dictionary<string,int[]> Gifts = new Dictionary<string,int[]> {
-            {"cheer",new[]{7,2,0,-4,-2}}, {"novelty",new[]{3,2,6,-9,0}}, {"rest",new[]{3,5,0,-2,-6}}
+            {"cheer",new[]{7,2,0,-4,-2}}, {"novelty",new[]{3,2,6,-9,0}}, {"rest",new[]{3,5,0,-2,-6}},
+            {"foxtail",new[]{0,0,0,-5,0}}, {"flowers",new[]{5,0,0,0,0}}, {"coffee",new[]{0,5,0,0,0}}
         };
 
         private enum FeelingFamily { Other, Glad, Concerned, Sad, Shy, Angry, Settled }
@@ -197,8 +198,16 @@ namespace ZhihuPet
             }
             result.Status = CompanionService.ExperienceStatus(owner,now);
             if (gift != null && MoodClock.Fresh(owner,gift.AtUtc,now,TimeSpan.FromHours(2))) {
-                string effect = gift.Gift == "novelty" ? "添了点新鲜感" : gift.Gift == "rest" ? "松快了一些" : "添了点好心情";
-                result.Status += (result.Status.Length == 0 ? "" : "\n") + "收到的小礼物" + effect + "。";
+                string note;
+                switch (gift.Gift) {
+                    case "foxtail": note = "玩了会儿你送的猫尾草，没那么无聊了。"; break;
+                    case "flowers": note = "收到你送的花花，心情亮了一点。"; break;
+                    case "coffee": note = "喝了你送的咖啡，精神好了一点。"; break;
+                    case "novelty": note = "收到的小礼物添了点新鲜感。"; break;
+                    case "rest": note = "收到的小礼物松快了一些。"; break;
+                    default: note = "收到的小礼物添了点好心情。"; break;
+                }
+                result.Status += (result.Status.Length == 0 ? "" : "\n") + note;
             }
             result.CanClear = result.LatestContributionUtc.HasValue || result.Status.Length > 0;
             return result;
@@ -232,13 +241,12 @@ namespace ZhihuPet
                 Strength=feeling.strength,AtUtc=now.ToUniversalTime()},now);
         }
 
-        // The wallet applies the mood change and debits the purchase in the same transaction.
+        // The wallet records the mood change and consumes one owned gift together.
         internal static bool ApplyGift(StoredPersona owner, Guid receipt, GiftAffect effect, DateTime givenUtc, DateTime now)
         {
             if (receipt == Guid.Empty || !Enum.IsDefined(typeof(GiftAffect),effect)) return false;
-            string gift = effect == GiftAffect.Cheer ? "cheer" : effect == GiftAffect.Novelty ? "novelty" : "rest";
             return AddEvent(owner,new AffectEvent { Id = "gift/" + receipt.ToString("N"),
-                Gift = gift, AtUtc = givenUtc.ToUniversalTime() },now.ToUniversalTime());
+                Gift = effect.ToString().ToLowerInvariant(), AtUtc = givenUtc.ToUniversalTime() },now.ToUniversalTime());
         }
 
         internal static void Retract(StoredPersona owner, DateTime now)

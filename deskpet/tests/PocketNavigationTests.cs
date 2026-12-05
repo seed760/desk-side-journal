@@ -112,7 +112,7 @@ namespace ZhihuPet
                     "The last full page survives intervening agenda, focus and mini-chat windows.");
                 pet.OpenPage("game"); Layout(panel); panel.Hide();
                 pet.OpenPage("journal"); Layout(panel);
-                Check(Controls<Button>(panel).Any(b => AutomationProperties.GetName(b) == "三子棋" &&
+                Check(Controls<Button>(panel).Any(b => AutomationProperties.GetName(b) == "小游戏" &&
                     AutomationProperties.GetItemStatus(b) == "当前页"), "A hidden journal reopens at the same bookmark.");
                 Check(DesktopPreferences.Load(data).LastJournalPage == "game", "The last full page also survives a restart.");
                 Console.WriteLine("Pocket navigation tests passed: pet routes, size, follow, exclusive tools, expand, hide and unsent task.");

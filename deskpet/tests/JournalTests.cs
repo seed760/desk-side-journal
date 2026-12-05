@@ -165,8 +165,8 @@ namespace ZhihuPet
                 store.SetDone(completed.Id, true);
                 panel = new DeskPanel(new CompanionService("示例人设", data));
                 var root = (FrameworkElement)panel.Content;
-                string[] labels = { "聊天", "待办", "专注", "三子棋", "设置" };
-                string[] headings = { "桌边聊天", "待办手帐", "专注计时", "三子棋", "设置" };
+                string[] labels = { "聊天", "待办", "专注", "小游戏", "设置" };
+                string[] headings = { "桌边聊天", "待办手帐", "专注计时", "小游戏", "设置" };
                 foreach (int width in new[] { 450, 728 })
                 {
                     int height = width < 500 ? 343 : 516;

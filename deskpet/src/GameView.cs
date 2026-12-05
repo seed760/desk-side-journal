@@ -21,7 +21,6 @@ namespace ZhihuPet
         private bool thinking, challenge;
         private string gamePersona;
         private Guid chessRound;
-        private string giftFeedback;
         private int gameEpoch;
         private static int[] WinningLine(int[] cells)
         { return lines.FirstOrDefault(l => cells[l[0]] != 0 && cells[l[0]] == cells[l[1]] && cells[l[0]] == cells[l[2]]); }
@@ -94,12 +93,16 @@ namespace ZhihuPet
                 if (currentPage == "game") RefreshStage();
             }; delay.Start();
         }
-        private UIElement GameView()
+        private UIElement ChessView()
         {
             var layout = new Grid();
-            layout.RowDefinitions.Add(Paper.Row()); layout.RowDefinitions.Add(Paper.Row(true)); layout.RowDefinitions.Add(Paper.Row());
+            layout.RowDefinitions.Add(Paper.Row()); layout.RowDefinitions.Add(Paper.Row(true));
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
             var reset = Paper.Button("重新开局", ResetGame); DockPanel.SetDock(reset, Dock.Right); head.Children.Add(reset);
+            var back = Paper.Button("‹ 游戏目录", delegate { ShowGameSection(GameSection.Games); });
+            back.Margin = new Thickness(0, 0, 10, 0);
+            DockPanel.SetDock(back, Dock.Left); head.Children.Add(back);
+            JournalFeedback.UseButtonSound(reset);
             head.Children.Add(Paper.Text("三子棋", 26, Paper.Ink, true)); Paper.Put(layout, head);
             var area = new Grid();
             area.RowDefinitions.Add(Paper.Row()); area.RowDefinitions.Add(Paper.Row(true)); area.RowDefinitions.Add(Paper.Row());
@@ -144,34 +147,7 @@ namespace ZhihuPet
             System.Windows.Automation.AutomationProperties.SetName(choice, "对手棋力");
             difficulty.Children.Add(choice); Paper.Put(area, difficulty, 2);
             Paper.Put(layout, Paper.Card(area, new Thickness(14, 11, 14, 10), NotebookInserts.Ruled, Paper.Line, 5), 1);
-            Paper.Put(layout, GiftShelf(), 2);
             return layout;
-        }
-
-        private UIElement GiftShelf()
-        {
-            var wallet = service.CoinPurse;
-            string persona = service.ActivePersona.Id;
-            var shelf = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-            var row = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-            var balance = Paper.Text("Token 币  " + wallet.Balance, 16, Paper.Blue, true);
-            balance.VerticalAlignment = VerticalAlignment.Center;
-            balance.Margin = new Thickness(0, 0, 12, 0);
-            row.Children.Add(balance);
-            foreach (var gift in DeskGift.Shelf) {
-                var give = Paper.Button("送" + gift.Name + " · " + gift.Price, delegate {
-                    giftFeedback = service.GiveGameGift(persona, gift, wallet.Revision) ?? ("已送出" + gift.Name + "。");
-                    RefreshStage();
-                });
-                give.ToolTip = gift.Effect == GiftAffect.Cheer ? "添一点好心情" :
-                    gift.Effect == GiftAffect.Novelty ? "添点新鲜感，解解闷" : "松口气，提一点精神";
-                give.Margin = new Thickness(2);
-                give.IsEnabled = wallet.Balance >= gift.Price;
-                row.Children.Add(give);
-            }
-            shelf.Children.Add(row);
-            shelf.Children.Add(Paper.Text(giftFeedback ?? "下完一局棋或在看山快跑中捡币，就能送她一份小礼物。", 12, Paper.Soft));
-            return shelf;
         }
 
         internal Guid StartRunnerRound() { return service.StartCoinRound(CoinGame.Runner); }

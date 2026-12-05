@@ -43,6 +43,7 @@ namespace ZhihuPet
                 var tab = id;
                 var b = Paper.Button(tab == "api" ? "接口" : tab == "usage" ? "用量" : tab == "zhihu" ? "知乎" : tab == "persona" ? "人设" : tab == "relationship" ? "相处" : "声音",
                     delegate { settingsPart = tab; settingsMessage = ""; RefreshStage(); });
+                JournalFeedback.UseButtonSound(b);
                 bool active = id == settingsPart || (id == "zhihu" && settingsPart == "reading");
                 b.Template = Paper.ButtonSkin(3);
                 b.Background = active ? Paper.BlueTint : Brushes.Transparent;
@@ -106,7 +107,7 @@ namespace ZhihuPet
                     return;
                 }
                 detail.Text = scope; detail.Foreground = Paper.Soft;
-                if (preview) JournalFeedback.Play("button-tap");
+                if (preview) JournalFeedback.Play("mouse-click");
             };
             settle.Tick += delegate { finish(slider.IsVisible); };
             slider.ValueChanged += delegate {

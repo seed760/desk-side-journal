@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
 using ZhihuPet;
 
 internal static class GameWalletTests
@@ -17,7 +16,15 @@ internal static class GameWalletTests
             var who = pet.ActivePersona.Id;
             var score = pet.RelationshipFor(who).Score;
             var empty = pet.CoinPurse;
-            Check(empty.Balance == 0 && pet.GiveGameGift(who, DeskGift.Shelf[0], empty.Revision) != null, "Old saves start with an empty purse");
+            var grass = DeskGift.Shelf.Single(gift => gift.Name == "猫尾草");
+            var flowers = DeskGift.Shelf.Single(gift => gift.Name == "花花");
+            var coffee = DeskGift.Shelf.Single(gift => gift.Name == "咖啡");
+            Check(DeskGift.Shelf.Length == 3 && grass.Price == 20 && flowers.Price == 30 && coffee.Price == 25,
+                "The shop shows the three agreed prices");
+            Check(grass.Action == PetAction.Foxtail && flowers.Action == PetAction.Flowers && coffee.Action == PetAction.Thanks,
+                "Each gift has the matching finished animation");
+            Check(empty.Balance == 0 && empty.CountOf(grass) == 0 && pet.BuyGameGift(who, grass, empty.Revision) != null &&
+                pet.SendOwnedGameGift(who, grass, empty.Revision) != null, "An empty purse has neither coins nor owned gifts");
             var chess = pet.StartCoinRound(CoinGame.Chess);
             var runner = pet.StartCoinRound(CoinGame.Runner);
             Check(!pet.FinishRunner(chess, 5) && !pet.FinishRunner(runner, -5), "Reject wrong game and invalid counts");
@@ -26,23 +33,45 @@ internal static class GameWalletTests
             pet.RecordChessResult(who, win, 2, line, DateTime.UtcNow, chess);
             pet.RecordChessResult(who, win, 2, line, DateTime.UtcNow, chess);
             Check(pet.CoinPurse.Balance == 4, "A win pays once");
-            var payments = new[] {pet, reopened}.AsParallel().Select(p => p.FinishRunner(runner, 6)).ToArray();
-            Check(payments.Count(ok => ok) == 1 && reopened.CoinPurse.Balance == 10, "One run pays once across concurrent stores");
+            var payments = new[] {pet, reopened}.AsParallel().Select(p => p.FinishRunner(runner, 91)).ToArray();
+            Check(payments.Count(ok => ok) == 1 && reopened.CoinPurse.Balance == 95, "One run pays once across concurrent stores");
+            Check(pet.CoinPurse.Gifts == null && pet.CoinPurse.CountOf(grass) == 0, "A funded wallet without an inventory is supported");
             var quoted = pet.CoinPurse.Revision;
             var before = pet.AffectFor(who, DateTime.UtcNow);
-            var gifts = new[] {pet, reopened}.AsParallel().Select(p => p.GiveGameGift(who, DeskGift.Shelf[0], quoted)).ToArray();
+            var buys = new[] {pet, reopened}.AsParallel().Select(p => p.BuyGameGift(who, grass, quoted)).ToArray();
+            Check(buys.Count(message => message == null) == 1 && reopened.CoinPurse.Balance == 75 &&
+                reopened.CoinPurse.CountOf(grass) == 1, "Concurrent purchase debits and stocks exactly once");
+            Check(pet.AffectFor(who, DateTime.UtcNow).Boredom == before.Boredom, "Buying stores a gift without applying it");
+            quoted = reopened.CoinPurse.Revision;
+            var sends = new[] {pet, reopened}.AsParallel().Select(p => p.SendOwnedGameGift(who, grass, quoted)).ToArray();
             var after = pet.AffectFor(who, DateTime.UtcNow);
-            Check(gifts.Count(message => message == null) == 1 && reopened.CoinPurse.Balance == 7, "One purchase at the same quoted balance");
-            Check(after.Joy > before.Joy && after.Boredom < before.Boredom, "The recipient feels the gift");
+            Check(sends.Count(message => message == null) == 1 && reopened.CoinPurse.CountOf(grass) == 0 &&
+                reopened.CoinPurse.Balance == 75, "The same owned item cannot be sent twice or charged again");
+            Check(after.Boredom == before.Boredom - 5 && after.Joy == before.Joy && after.Energy == before.Energy &&
+                after.Concern == before.Concern && after.Curiosity == before.Curiosity, "Grass changes only boredom");
             Check(pet.RelationshipFor(who).Score == score, "Payouts and presents never create intimacy points");
+            Check(pet.BuyGameGift(who, flowers, pet.CoinPurse.Revision) == null &&
+                pet.BuyGameGift(who, coffee, pet.CoinPurse.Revision) == null, "Gifts can be stocked for later");
+            var restored = new CompanionService("虚构的钱包测试", root);
+            Check(restored.CoinPurse.Balance == 20 && restored.CoinPurse.CountOf(flowers) == 1 && restored.CoinPurse.CountOf(coffee) == 1,
+                "Wallet and inventory survive reopening");
             pet.SetEmotionalContinuity(who, false);
-            Check(pet.GiveGameGift(who, DeskGift.Shelf[1], pet.CoinPurse.Revision) != null && pet.CoinPurse.Balance == 7, "A declined mood effect costs nothing");
+            Check(pet.SendOwnedGameGift(who, flowers, pet.CoinPurse.Revision) != null &&
+                pet.CoinPurse.CountOf(flowers) == 1 && pet.CoinPurse.Balance == 20, "A declined mood effect preserves the gift");
             string other = pet.SavePersona(null, "另一份人设", "另一份虚构手记");
             pet.SelectPersona(other);
-            Check(pet.GiveGameGift(who, DeskGift.Shelf[2], pet.CoinPurse.Revision) != null, "An old gift button cannot buy for a switched persona");
-            Check(pet.GiveGameGift(other, DeskGift.Shelf[2], pet.CoinPurse.Revision) == null && reopened.CoinPurse.Balance == 2, "Personas share coins while keeping separate feelings");
-            Check(pet.AffectFor(other, DateTime.UtcNow).Curiosity > before.Curiosity && pet.RelationshipFor(other).Score == score, "A sticker changes the other recipient's curiosity alone");
-            Console.WriteLine("Game wallet: finished rounds, concurrency, gift moods, persona isolation and zero intimacy change passed.");
+            quoted = pet.CoinPurse.Revision;
+            Check(pet.BuyGameGift(who, grass, quoted) != null && pet.SendOwnedGameGift(who, flowers, quoted) != null &&
+                restored.CoinPurse.Revision == quoted, "Stale controls cannot spend for a switched persona");
+            Check(pet.SendOwnedGameGift(other, flowers, quoted) == null &&
+                pet.SendOwnedGameGift(other, coffee, pet.CoinPurse.Revision) == null, "The shared inventory can be used for the active persona");
+            var otherMood = pet.AffectFor(other, DateTime.UtcNow);
+            Check(otherMood.Joy == before.Joy + 5 && otherMood.Energy == before.Energy + 5 &&
+                otherMood.Boredom == before.Boredom && otherMood.Concern == before.Concern && otherMood.Curiosity == before.Curiosity &&
+                pet.RelationshipFor(other).Score == score, "Flowers and coffee target joy and energy, isolated from the first pet's mood");
+            Check(restored.CoinPurse.CountOf(flowers) == 0 && restored.CoinPurse.CountOf(coffee) == 0 && restored.CoinPurse.Balance == 20,
+                "Sending consumes only the selected item and persists across instances");
+            Console.WriteLine("Game wallet: atomic rewards, purchases, inventory, gifts, reaction mapping, persona checks and mood changes passed.");
             return 0;
         } catch (Exception e) { Console.Error.WriteLine(e); return 1; }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }

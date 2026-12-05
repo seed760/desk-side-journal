@@ -289,6 +289,10 @@ namespace ZhihuPet
                 panel.SetReadingAllowed(true);
                 Check(pet.CurrentAction == PetAction.Idle2,"Reading permission does not start an animation.");
                 panel.SetReadingAllowed(false);
+                Invoke(pet,"PlayGiftReaction",PetAction.Foxtail);
+                WaitFor(pet,PetAction.Foxtail,"Sending grass starts the finished foxtail clip.");
+                Invoke(pet,"PlayGiftReaction",PetAction.Foxtail);
+                Check(pet.CurrentAction==PetAction.Foxtail && pet.DisplayedFrame==-1,"Two separate gifts can replay the same clip.");
                 Invoke(pet,"PlayReplyExpression",PetAction.Comfort);
                 WaitFor(pet,PetAction.Comfort,"An accepted comforting gesture plays its finished animation.");
                 RunUntil(()=>pet.DisplayedFrame>=2,3,"First chat gesture reaches the screen.");
@@ -333,6 +337,8 @@ namespace ZhihuPet
                 Check(!panel.DesktopPrefs.Sleeping,"Seeing the sleeping clip in the ambient rotation does not put the app to sleep.");
                 Invoke(pet,"ToggleSleep");
                 RunSleepLoop(pet);
+                Invoke(pet,"PlayGiftReaction",PetAction.Flowers);
+                Check(pet.CurrentAction==PetAction.Sleep,"A gift never interrupts sleep.");
                 DoubleTap(pet);
                 Check(pet.CurrentAction == PetAction.Pat && panel.DesktopPrefs.Sleeping,"Double tap interrupts sleeping while keeping rest enabled.");
                 RunUntil(() => pet.CurrentAction == PetAction.Pat && pet.DisplayedFrame >= 10,3,"Pat starts after trimmed lead-in.");

@@ -12,7 +12,7 @@ namespace ZhihuPet
     public partial class DeskPanel
     {
         private static readonly string[] JournalPages = { "chat", "agenda", "focus", "game", "settings" };
-        private static readonly string[] JournalLabels = { "聊天", "待办", "专注", "三子棋", "设置" };
+        private static readonly string[] JournalLabels = { "聊天", "待办", "专注", "小游戏", "设置" };
         private static readonly string[] JournalTints = { "#C9DFF4", "#C9E1DE", "#E1D8ED", "#F4DFB0", "#CAD8E8" };
         private Grid book, writing;
         private readonly NotebookPage[] leaves = new NotebookPage[JournalPages.Length];

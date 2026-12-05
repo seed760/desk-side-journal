@@ -193,7 +193,7 @@ namespace ZhihuPet
             Geometry.Parse("M1,2L13,2 13,10 8,10 5,13 5,10 1,10Z M4,5.5L10,5.5"),
             Geometry.Parse("M2,1L12,1 12,13 2,13Z M4,7L6,9 10,5"),
             Geometry.Parse("M5,1L9,1 M7,1L7,3 M2,8A5,5 0 1 1 12,8 A5,5 0 1 1 2,8 M7,5L7,8 9,9"),
-            Geometry.Parse("M5,1L5,13 M9,1L9,13 M1,5L13,5 M1,9L13,9"),
+            Geometry.Parse("M4,3 Q7,4 10,3 Q12,3 13,7 L14,11 Q14,13 12,12 L9,9 L5,9 L2,12 Q0,13 1,10 L2,5 Q2,3 4,3 Z M3,6 L6,6 M4.5,4.5 L4.5,7.5 M9,7 L9.5,7 M11,5.5 L11.5,5.5"),
             Geometry.Parse("M1,3L13,3 M1,8L13,8 M5,1L5,5 M10,6L10,10 M1,12L13,12 M4,10L4,14")
         };
         internal NotebookTab(int index, string label, Brush tint) { this.index=index; this.label=label; Tint=tint; }

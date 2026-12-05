@@ -128,32 +128,33 @@ namespace ZhihuPet
             Check(sounds.SequenceEqual(new[] { "mouse-click", "mouse-click", "mouse-click" }),
                 "Background, margin text and editor clicks sound once; separate buttons and drag handles stay quiet.");
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Check(sounds.Last() == "button-tap" && sounds.Count == 4, "Button mouse route and keyboard click share one cue.");
+            Check(sounds.Last() == "mouse-click" && sounds.Count == 4, "An ordinary button uses one mouse click sound for pointer or keyboard activation.");
             sounds.Clear();
             var run = new Run("帮助"); var link = new Hyperlink(run); text.Inlines.Add(link);
             Tap(run,run); link.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
-            Check(sounds.SequenceEqual(new[] { "button-tap" }), "Inline hyperlink activation plays one button sound and no blank sound.");
+            Check(sounds.SequenceEqual(new[] { "mouse-click" }), "Inline hyperlink activation plays one mouse click.");
             var context = new ContextMenu(); var menuItem = new MenuItem { Header = "选择" };
             context.Items.Add(menuItem); context.PlacementTarget = button; context.IsOpen = true; Pump(25);
             Tap(menuItem,menuItem); menuItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             context.IsOpen = false;
-            Check(sounds.SequenceEqual(new[] { "button-tap","button-tap" }), "Detached WPF menu has a single click route.");
+            Check(sounds.SequenceEqual(new[] { "mouse-click","mouse-click" }), "Detached WPF menu has a single click route.");
             sounds.Clear();
             var closer = new Button { Content = "关闭" }; var closing = new Window { Content = closer, Width = 40, Height = 40,
                 Left = -1900, Top = -2000, WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false, ShowActivated = false };
             closer.Click += delegate { closing.Close(); };
             closing.Show(); closing.UpdateLayout(); Tap(closer,closer);
             closer.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Check(!closing.IsVisible && sounds.SequenceEqual(new[] { "button-tap" }), "Closing its window inside the click does not lose or duplicate the button cue.");
+            Check(!closing.IsVisible && sounds.SequenceEqual(new[] { "mouse-click" }), "Closing the window produces one mouse click.");
             sounds.Clear();
             using (var menu = new System.Windows.Forms.ContextMenuStrip())
             {
                 var entry = menu.Items.Add("打开手记");
                 JournalFeedback.ConnectTrayMenu(menu);
                 entry.PerformClick();
-                Check(sounds.SequenceEqual(new[] { "button-tap" }), "Native notification menu uses the button recording once.");
+                Check(sounds.SequenceEqual(new[] { "mouse-click" }), "Native notification menu uses the mouse recording once.");
             }
             sounds.Clear();
+            new AgendaStore(directory).Add("音效测试", null, DateTimeOffset.UtcNow);
             var journal = new DeskPanel(new CompanionService("测试", directory)) {
                 Left = -2000, Top = -2000, WindowStartupLocation = WindowStartupLocation.Manual,
                 ShowInTaskbar = false, ShowActivated = false };
@@ -165,15 +166,42 @@ namespace ZhihuPet
                 chat.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 agenda.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); journal.UpdateLayout();
                 agenda.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Check(sounds.SequenceEqual(new[] { "paper-page" }), "Only a changed, real journal bookmark plays the page cue.");
+                var bookmarkCues = new[] { "mouse-click", "paper-page", "mouse-click" };
+                Check(sounds.SequenceEqual(bookmarkCues), "A changed bookmark turns a page and reselecting the current one plays a mouse click.");
                 settings.MuteInterfaceSounds = true;
                 Tap(text, text);
                 button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); chat.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Check(sounds.SequenceEqual(new[] { "paper-page" }), "Mute covers mouse clicks, actions and page turns.");
+                Check(sounds.SequenceEqual(bookmarkCues), "Mute covers mouse clicks, actions and page turns.");
                 settings.MuteInterfaceSounds = false;
+                JournalButtonSounds(journal, sounds);
             } finally { journal.ShutdownPanel(); }
             root.Children.Remove(text); root.Children.Remove(slider);
             Pump(480);
+        }
+
+        private static void JournalButtonSounds(DeskPanel journal, List<string> sounds)
+        {
+            Action<string, string> expectSound = delegate(string label, string cue) {
+                journal.UpdateLayout();
+                var button = Find<Button>(journal).Single(b => b.IsVisible && (Equals(b.Content, label) || AutomationProperties.GetName(b) == label));
+                sounds.Clear();
+                Tap(button, button);
+                // The feedback class handler receives handled events. Skip actions such as opening a live website.
+                button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent) { Handled = true });
+                Check(sounds.SequenceEqual(new[] { cue }), label + " should play exactly one " + cue);
+            };
+            journal.Navigate("chat");
+            expectSound("一起看知乎", "button-tap");
+            journal.Navigate("agenda");
+            expectSound("知乎娘提醒", "button-tap"); expectSound("批量管理", "button-tap");
+            journal.Navigate("settings");
+            foreach (string label in new[] { "接口", "用量", "知乎", "人设", "相处", "声音" })
+                expectSound(label, "button-tap");
+            journal.Navigate("game"); journal.UpdateLayout();
+            var play = Find<Button>(journal).Single(b => AutomationProperties.GetName(b) == "打开三子棋");
+            sounds.Clear(); play.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(sounds.SequenceEqual(new[] { "mouse-click" }), "Opening a game plays one ordinary click.");
+            expectSound("重新开局", "button-tap");
         }
 
         private static void VolumeSettings(string directory)
@@ -209,7 +237,7 @@ namespace ZhihuPet
                 var mute = Find<Button>(journal).Single(b => AutomationProperties.GetAutomationId(b) == "JournalSoundSwitch");
                 mute.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 range.SetValue(71); range.SetValue(54); Pump(450);
-                Check(heard.SequenceEqual(new[] { "button-tap/37", "button-tap/54" }), "Unmute restores previous volume; rapid moves yield one preview.");
+                Check(heard.SequenceEqual(new[] { "mouse-click/37", "mouse-click/54" }), "Unmute restores previous volume; rapid moves yield one preview.");
                 string preview = Environment.GetEnvironmentVariable("DESKPET_VOLUME_PREVIEW");
                 if (!String.IsNullOrWhiteSpace(preview))
                 {
@@ -244,7 +272,7 @@ namespace ZhihuPet
             MouseEvent(arrow,Mouse.PreviewMouseUpEvent); Pump(50);
             Check(combo.IsDropDownOpen && popup.IsOpen && automation.ExpandCollapseState == ExpandCollapseState.Expanded &&
                 PresentationSource.FromVisual(popup.Child) != null, "Dropdown button opens the native popup");
-            Check(sounds.SequenceEqual(new[] { "button-tap" }), "Opening a dropdown plays only the button cue");
+            Check(sounds.SequenceEqual(new[] { "mouse-click" }), "Opening a dropdown plays one mouse click");
             string second = (string)((ComboBoxItem)combo.Items[1]).Content;
             var row = (ComboBoxItem)combo.ItemContainerGenerator.ContainerFromIndex(1);
             var content = (UIElement)VisualTreeHelper.GetChild(row,0);
@@ -254,7 +282,7 @@ namespace ZhihuPet
             row.RaiseEvent(select); Pump(40);
             Check(combo.SelectedIndex == 1 && combo.Text == second && !combo.IsDropDownOpen,
                 "Clicking a popup option commits the selected profile and collapses");
-            Check(sounds.SequenceEqual(new[] { "button-tap","button-tap" }), "The separately hosted option adds exactly one activation sound");
+            Check(sounds.SequenceEqual(new[] { "mouse-click","mouse-click" }), "The separately hosted option adds exactly one activation sound");
             var shown = (TextBlock)((DockPanel)VisualTreeHelper.GetChild(VisualTreeHelper.GetChild(combo, 0), 1)).Children[1];
             Check(shown.Text == second && shown.TextTrimming == TextTrimming.CharacterEllipsis && shown.ActualWidth < 100,
                 "Long profile text uses the available width without covering the arrow");
@@ -302,7 +330,8 @@ namespace ZhihuPet
             choice.Items.Add(new ComboBoxItem { Content = "另一个需要在窄窗口中省略的模型名称" });
             choice.SelectedIndex = 0;
             int actions = 0;
-            var button = Paper.Button("写一笔", delegate { actions++; });
+            // A different button with the same label as a featured one still gets the default sound.
+            var button = Paper.Button("一起看知乎", delegate { actions++; });
             var root = new StackPanel();
             foreach (var item in new UIElement[] { sound, editor, readOnly, password, button, choice }) root.Children.Add(item);
             var win = new Window { Content = root, Width = 280, Height = 240, Left = -2000, Top = -2000,
@@ -315,7 +344,7 @@ namespace ZhihuPet
                 Check(settings.MuteInterfaceSounds && DesktopPreferences.Load(directory).MuteInterfaceSounds &&
                     AutomationProperties.GetName(sound) == "开启手记音效", "Mute control survives a restart: " + sound.ToolTip);
                 sounds.Clear(); Tap(root,root); sound.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(!settings.MuteInterfaceSounds && sounds.SequenceEqual(new[] { "button-tap" }), "Muting is silent and enabling sound previews it just once");
+                Check(!settings.MuteInterfaceSounds && sounds.SequenceEqual(new[] { "mouse-click" }), "Muting is silent and enabling sound previews it just once");
                 Pump(450);
                 Picker(choice, password, sounds);
                 if (!SystemParameters.HighContrast)

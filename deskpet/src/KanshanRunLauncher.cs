@@ -31,7 +31,7 @@ namespace ZhihuPet
             var separator = items.OfType<Forms.ToolStripSeparator>().FirstOrDefault();
             items.Insert(separator == null ? items.Count : items.IndexOf(separator), item);
             item.Click += delegate {
-                JournalFeedback.Play("button-tap");
+                JournalFeedback.Play("mouse-click");
                 if (kanshanRunWindow == null)
                 {
                     kanshanRunWindow = new KanshanRunWindow(page, dataDir, panel.StartRunnerRound, panel.FinishRunnerRound) { Owner = this };

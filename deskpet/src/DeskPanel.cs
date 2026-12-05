@@ -220,6 +220,7 @@ namespace ZhihuPet
             var title = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
             var mine = AvatarButton(); DockPanel.SetDock(mine, Dock.Right); title.Children.Add(mine);
             var browse = Paper.Button("一起看知乎", OpenReadingTogether);
+            JournalFeedback.UseButtonSound(browse);
             AutomationProperties.SetName(browse, "一起看知乎"); DockPanel.SetDock(browse, Dock.Right);
             browse.VerticalAlignment = VerticalAlignment.Center; browse.Margin = new Thickness(0, 0, 7, 0);
             title.Children.Add(browse);

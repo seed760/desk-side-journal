@@ -11,6 +11,13 @@ namespace ZhihuPet
         public long Revision { get; set; }
         public List<string> ChessRounds { get; set; }
         public List<string> RunnerRounds { get; set; }
+        public Dictionary<string, int> Gifts { get; set; }
+
+        internal int CountOf(DeskGift gift)
+        {
+            int count;
+            return Gifts != null && Gifts.TryGetValue(gift.Id, out count) ? count : 0;
+        }
 
         internal List<string> Rounds(CoinGame game)
         {
@@ -24,13 +31,16 @@ namespace ZhihuPet
         internal readonly string Name;
         internal readonly int Price;
         internal readonly GiftAffect Effect;
-        private DeskGift(string name, int price, GiftAffect effect)
-        { Name = name; Price = price; Effect = effect; }
+        internal readonly PetAction Action;
+        internal string Id { get { return Effect.ToString().ToLowerInvariant(); } }
+
+        private DeskGift(string name, int price, GiftAffect effect, PetAction action)
+        { Name = name; Price = price; Effect = effect; Action = action; }
 
         internal static readonly DeskGift[] Shelf = {
-            new DeskGift("奶糖", 3, GiftAffect.Cheer),
-            new DeskGift("热茶", 4, GiftAffect.Rest),
-            new DeskGift("小贴纸", 5, GiftAffect.Novelty)
+            new DeskGift("猫尾草", 20, GiftAffect.Foxtail, PetAction.Foxtail),
+            new DeskGift("花花", 30, GiftAffect.Flowers, PetAction.Flowers),
+            new DeskGift("咖啡", 25, GiftAffect.Coffee, PetAction.Thanks)
         };
     }
 
@@ -66,20 +76,46 @@ namespace ZhihuPet
             return Access(s => FinishCoinRound(s, CoinGame.Runner, id, coins), true, paid => paid);
         }
 
-        internal string GiveGameGift(string persona, DeskGift gift, long quotedRevision)
+        private static string CheckGiftWallet(CompanionState state, string persona, long quotedRevision)
+        {
+            if (state.PersonaId != persona) return "人设刚切换，请重新选礼物。";
+            if ((state.Wallet == null ? 0 : state.Wallet.Revision) != quotedRevision)
+                return "钱包或礼物数量有变化，请再选一次。";
+            return null;
+        }
+
+        internal string BuyGameGift(string persona, DeskGift gift, long quotedRevision)
         {
             return Access(s => {
-                if (s.PersonaId != persona) return "人设刚切换，请重新选礼物。";
+                var error = CheckGiftWallet(s, persona, quotedRevision);
+                if (error != null) return error;
                 var wallet = s.Wallet;
                 if (wallet == null || wallet.Balance < gift.Price) return "Token 币还不够。";
-                if (wallet.Revision != quotedRevision) return "余额有变化，请再选一次。";
-                var now = DateTime.UtcNow;
-                if (!CharacterAffect.ApplyGift(s.Character(persona), Guid.NewGuid(), gift.Effect, now, now))
-                    return "这份心情暂时记不下来，Token 币已留在钱包里。";
+                if (wallet.Gifts == null) wallet.Gifts = new Dictionary<string, int>();
+                wallet.Gifts[gift.Id] = checked(wallet.CountOf(gift) + 1);
                 wallet.Balance -= gift.Price;
                 wallet.Revision++;
                 return null;
             }, true, message => message == null);
+        }
+
+        internal string SendOwnedGameGift(string persona, DeskGift gift, long quotedRevision)
+        {
+            string result = Access(s => {
+                var error = CheckGiftWallet(s, persona, quotedRevision);
+                if (error != null) return error;
+                var wallet = s.Wallet;
+                int owned = wallet == null ? 0 : wallet.CountOf(gift);
+                if (owned < 1) return "还没有这份礼物。";
+                var now = DateTime.UtcNow;
+                if (!CharacterAffect.ApplyGift(s.Character(persona), Guid.NewGuid(), gift.Effect, now, now))
+                    return "这会儿没能记下礼物带来的心情，礼物还在。";
+                wallet.Gifts[gift.Id] = owned - 1;
+                wallet.Revision++;
+                return null;
+            }, true, message => message == null);
+            if (result == null) NotifyRelationship(persona);
+            return result;
         }
     }
 }

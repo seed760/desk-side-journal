@@ -71,6 +71,7 @@ namespace ZhihuPet
             RowDefinitions.Add(Paper.Row()); RowDefinitions.Add(Paper.Row());
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
             noticesButton = SmallButton("知乎娘提醒", delegate { SwitchPage(!notices); });
+            JournalFeedback.UseButtonSound(noticesButton);
             noticesButton.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(noticesButton, Dock.Right); head.Children.Add(noticesButton);
             head.Children.Add(heading); Children.Add(head);
@@ -150,6 +151,7 @@ namespace ZhihuPet
             var manage = SmallButton("批量管理", delegate {
                 bulkMode = !bulkMode; selected.Clear(); Render();
             });
+            JournalFeedback.UseButtonSound(manage);
             manage.Visibility = notices ? Visibility.Collapsed : Visibility.Visible;
             manage.Margin = new Thickness(4, 0, 2, 4);
             manageButton = manage; DockPanel.SetDock(manage, Dock.Right); summary.Children.Add(manage);

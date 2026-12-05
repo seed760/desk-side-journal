@@ -74,6 +74,7 @@ namespace ZhihuPet
             };
             panel.ReplyWaitChanged += RefreshFigureMotion;
             panel.GameReaction += PlayGameReaction;
+            panel.GiftReaction += PlayGiftReaction;
             panel.ReplyExpressionRequested += PlayReplyExpression;
         }
 
@@ -114,6 +115,14 @@ namespace ZhihuPet
         {
             if (IsVisible && !cleaned && !previewing && StationaryAction == PetAction.Idle2)
                 RequestAction(action);
+        }
+
+        private void PlayGiftReaction(PetAction action)
+        {
+            if (!IsVisible || cleaned || exiting || systemSuspended || previewing || prefs.Sleeping || panel.WaitingForReply)
+                return;
+            if (currentAction == action && !leavingState) Enter(action);
+            else RequestAction(action);
         }
 
         private PetAction NextAmbient()
@@ -258,6 +267,7 @@ namespace ZhihuPet
                 if (cleaned) {
                     panel.ReplyWaitChanged -= RefreshFigureMotion;
                     panel.GameReaction -= PlayGameReaction;
+                    panel.GiftReaction -= PlayGiftReaction;
                     panel.ReplyExpressionRequested -= PlayReplyExpression;
                 }
                 return;

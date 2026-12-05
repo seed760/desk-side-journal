@@ -20,6 +20,11 @@ namespace ZhihuPet
         private static WeakReference blankPress;
         private static Point pressPosition;
         private const string MuteId = "JournalSoundSwitch";
+        private static readonly DependencyProperty ButtonSound = DependencyProperty.RegisterAttached(
+            "ButtonSound", typeof(bool), typeof(JournalFeedback), new PropertyMetadata(false));
+
+        internal static void UseButtonSound(ButtonBase button)
+        { button.SetValue(ButtonSound, true); }
 
         internal static void Install(DesktopPreferences settings, Action<string, int> soundOutput = null)
         {
@@ -40,10 +45,10 @@ namespace ZhihuPet
         }
 
         private static void OnMenuClick(object sender, RoutedEventArgs args)
-        { if (sender == args.OriginalSource && ((MenuItem)sender).IsEnabled) Play("button-tap"); }
+        { if (sender == args.OriginalSource && ((MenuItem)sender).IsEnabled) Play("mouse-click"); }
 
         private static void OnLinkClick(object sender, RoutedEventArgs args)
-        { if (sender == args.OriginalSource && ((Hyperlink)sender).IsEnabled) Play("button-tap"); }
+        { if (sender == args.OriginalSource && ((Hyperlink)sender).IsEnabled) Play("mouse-click"); }
 
         private static void OnChoiceRelease(object sender, MouseButtonEventArgs args)
         {
@@ -51,14 +56,14 @@ namespace ZhihuPet
             var combo = ItemsControl.ItemsControlFromItemContainer(row) as ComboBox;
             if (args.ChangedButton == MouseButton.Left && row.IsEnabled && combo != null && combo.IsDropDownOpen &&
                 PointerSurface(args.OriginalSource as DependencyObject) == row)
-                Play("button-tap");
+                Play("mouse-click");
         }
 
         internal static void ConnectTrayMenu(System.Windows.Forms.ContextMenuStrip menu)
         {
             foreach (System.Windows.Forms.ToolStripItem item in menu.Items)
                 if (item is System.Windows.Forms.ToolStripMenuItem)
-                    item.Click += delegate { Play("button-tap"); };
+                    item.Click += delegate { Play("mouse-click"); };
         }
 
         private static void QueryCursor(object sender, QueryCursorEventArgs args)
@@ -128,10 +133,10 @@ namespace ZhihuPet
             string id = AutomationProperties.GetAutomationId(button);
             if (id == "JournalBookmark")
             {
-                if (String.IsNullOrEmpty(AutomationProperties.GetItemStatus(button))) Play("paper-page");
+                Play(String.IsNullOrEmpty(AutomationProperties.GetItemStatus(button)) ? "paper-page" : "mouse-click");
             }
             else if (id != MuteId && !(button is RepeatButton))
-                Play("button-tap");
+                Play((bool)button.GetValue(ButtonSound) ? "button-tap" : "mouse-click");
             if (!AllowMotion) return;
             var window = Window.GetWindow(button);
             var root = window == null ? null : window.Content as FrameworkElement;
@@ -206,7 +211,7 @@ namespace ZhihuPet
                     button.ToolTip = "无法保存音效设置"; return;
                 }
                 refresh();
-                if (!settings.MuteInterfaceSounds) Play("button-tap");
+                if (!settings.MuteInterfaceSounds) Play("mouse-click");
             };
             return button;
         }

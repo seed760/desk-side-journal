@@ -20,6 +20,46 @@ namespace ZhihuPet
                 foreach (var child in Find<T>(VisualTreeHelper.GetChild(root, i))) yield return child;
         }
         private static void Check(bool pass, string reason) { if (!pass) throw new Exception(reason); }
+        private static Button ButtonNamed(FrameworkElement root, string name)
+        {
+            return Find<Button>(root).Single(b => AutomationProperties.GetName(b) == name || Equals(b.Content, name));
+        }
+        private static void Click(FrameworkElement root, string name)
+        {
+            var button = ButtonNamed(root, name);
+            Check(button.IsEnabled, name + " is available.");
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); root.UpdateLayout();
+        }
+        private static void CheckGameHub(FrameworkElement root, DeskPanel panel, CompanionService service, string export)
+        {
+            Check(Find<TextBlock>(root).Count(t => t.Text == "待开放") == 2 &&
+                Find<TextBlock>(root).Any(t => t.Text == "看山快跑") && Find<TextBlock>(root).Any(t => t.Text == "看山快打") &&
+                Find<Image>(root).Count(i => i.Source is DrawingImage) >= 3, "All three games have icons; both branch games are placeholders.");
+            Snapshot(export, "games", root);
+            Click(root, "商店");
+            Check(!ButtonNamed(root, "购买花花").IsEnabled && !ButtonNamed(root, "赠送花花").IsEnabled,
+                "A new wallet has no coins or gifts.");
+            var coinRound = service.StartCoinRound(CoinGame.Runner);
+            panel.FinishRunnerRound(coinRound, 75); root.UpdateLayout();
+            var actions = new List<PetAction>(); panel.GiftReaction += actions.Add;
+            var expected = new[] { "20 币 · 无聊 −5 · 持有 0", "30 币 · 愉悦 +5 · 持有 0", "25 币 · 精力 +5 · 持有 0" };
+            Check(expected.All(s => Find<TextBlock>(root).Any(t => t.Text == s)), "Each price, effect and inventory are shown.");
+            Snapshot(export, "shop", root);
+            foreach (var gift in DeskGift.Shelf)
+            {
+                int before = actions.Count;
+                Click(root, "购买" + gift.Name);
+                Check(before == actions.Count && Find<TextBlock>(root).Any(t => t.Text == "已买下" + gift.Name + "。"),
+                    "Buying a gift stores it without playing a reaction.");
+                Click(root, "赠送" + gift.Name);
+                Check(actions.Count == before + 1 && actions.Last() == gift.Action && !ButtonNamed(root, "赠送" + gift.Name).IsEnabled,
+                    "Only sending the owned gift plays its matching action.");
+            }
+            Check(Find<TextBlock>(root).Any(t => t.Text == "Token 币  0"), "The visible balance tracks purchases.");
+            Click(root, "成就");
+            Check(Find<TextBlock>(root).Any(t => t.Text == "还没有解锁的成就"), "Achievements stay empty until defined.");
+            Click(root, "游戏"); Click(root, "打开三子棋");
+        }
         private static void Snapshot(string dir, string page, FrameworkElement root)
         {
             if (String.IsNullOrEmpty(dir)) return;
@@ -62,6 +102,7 @@ namespace ZhihuPet
                     }
                     if (page == "game")
                     {
+                        CheckGameHub(root, panel, service, export);
                         var cells = Find<Button>(root).Where(b => AutomationProperties.GetName(b).StartsWith("第")).ToList();
                         Check(cells.Count == 9, "Paper board offers nine labeled cells.");
                         Check(cells.All(b => b.Template == Paper.CommonButtonSkin && b.Background == Brushes.Transparent),
@@ -77,10 +118,13 @@ namespace ZhihuPet
                             glyphs.CharacterToGlyphMap.ContainsKey(ch) &&
                             !glyphs.GetGlyphOutline(glyphs.CharacterToGlyphMap[ch], 20, 20).Bounds.IsEmpty),
                             "Every character, including punctuation, has a visible 851 outline while the pet thinks.");
+                        Click(root, "‹ 游戏目录"); Click(root, "打开三子棋");
+                        Check(Find<Button>(root).Any(b => AutomationProperties.GetName(b) == "第2行第2列，叉"),
+                            "Returning to the catalogue and reopening the game keeps its board.");
                     }
                     Snapshot(export, page, root);
                 }
-                Console.WriteLine("Notebook inserts passed: ruled settings, real edit control, timer dial and playable ink board.");
+                Console.WriteLine("Notebook inserts passed: fields, timer dial, game catalogue, gift purchase and sending, achievements and playable ink board.");
             }
             finally { panel.ShutdownPanel(); app.Shutdown(); if (Directory.Exists(dir)) Directory.Delete(dir, true); }
         }

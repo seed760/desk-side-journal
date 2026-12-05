@@ -67,20 +67,16 @@ namespace ZhihuPet
             }
         }
 
-        private static void BuyCandy(DeskPanel panel, CompanionService service)
+        private static void CheckShopBalance(DeskPanel panel)
         {
-            var who=service.ActivePersona.Id;
-            int score=service.RelationshipFor(who).Score;
-            int joy=service.AffectFor(who,DateTime.UtcNow).Joy;
             panel.Navigate("game"); panel.Show(); panel.UpdateLayout();
-            var candy=Find<Button>(panel).Single(b=>Equals(b.Content,"送奶糖 · 3"));
-            Check(candy.IsEnabled && Find<TextBlock>(panel).Any(t=>t.Text=="Token 币  3"),"Runner earnings can be spent in the notebook game page");
-            candy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var shop = Find<Button>(panel).Single(b => Equals(b.Content, "商店"));
+            shop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             panel.UpdateLayout();
-            Check(service.CoinPurse.Balance==0 && service.AffectFor(who,DateTime.UtcNow).Joy>joy &&
-                service.RelationshipFor(who).Score==score,"Buying candy with real runner coins lifts mood and preserves intimacy");
-            Check(Find<TextBlock>(panel).Any(t=>t.Text=="已送出奶糖。") && Find<TextBlock>(panel).Any(t=>t.Text=="Token 币  0") &&
-                !Find<Button>(panel).Single(b=>Equals(b.Content,"送奶糖 · 3")).IsEnabled,"The purchase updates the visible balance, feedback and affordability");
+            Check(Find<TextBlock>(panel).Any(t => t.Text == "Token 币  3"),
+                "The notebook shop shows the three coins earned in the real runner.");
+            Check(!Find<Button>(panel).Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "购买猫尾草").IsEnabled,
+                "Three runner coins are below the price of a foxtail.");
         }
 
         private static void CheckTray(Application app, string root)
@@ -148,7 +144,7 @@ namespace ZhihuPet
                 Wait(() => freshView.CoreWebView2 != null && freshView.CoreWebView2.DocumentTitle == "看山快跑",
                     "The renderer starts again after closing an earlier instance.");
                 fresh.Close();
-                BuyCandy(panel,service);
+                CheckShopBalance(panel);
             }
             finally { pet.Cleanup(); panel.ShutdownPanel(); app.Shutdown(); }
         }
@@ -161,7 +157,7 @@ namespace ZhihuPet
             {
                 CheckPaths(root);
                 CheckTray(new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }, root);
-                Console.WriteLine("Kanshan runner discovery, tray launch, three real pickups, collision payout, window lifetime and notebook candy purchase passed.");
+                Console.WriteLine("Kanshan runner discovery, tray launch, three real pickups, collision payout, window lifetime and notebook shop balance passed.");
                 return 0;
             }
             catch (Exception ex)
