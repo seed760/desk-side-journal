@@ -8,6 +8,7 @@ $version = [regex]::Match($settings, 'const string Version = "(\d+\.\d+\.\d+)"')
 if (!$version -or !($report -match ('(?m)^<!-- release: v' + [regex]::Escape($version) + ' -->\r?$'))) {
     throw 'Review docs/model-usage.md for this release and update its version marker.'
 }
+$roadmap = [IO.File]::ReadAllText((Join-Path (Split-Path $doc) 'companion-roadmap.md'))
 foreach ($name in @('model-usage.md', 'companion-roadmap.md', 'memory-and-recall.md', 'memory-plugin-comparison.md', 'agreement-and-compaction.md')) {
     $path = Join-Path (Split-Path $doc) $name
     $markdown = [IO.File]::ReadAllText($path)
@@ -15,24 +16,23 @@ foreach ($name in @('model-usage.md', 'companion-roadmap.md', 'memory-and-recall
         $target = Join-Path (Split-Path $path) $match.Groups[1].Value
         if (!(Test-Path -LiteralPath $target -PathType Leaf)) { throw ('Missing link from ' + $name + ': ' + $target) }
     }
+    # Guides link to individual design proposals. Catch links whose file exists but section moved.
+    $roadmapLink = if ($name -eq 'companion-roadmap.md') { '(?:companion-roadmap\.md)?' } else { 'companion-roadmap\.md' }
+    foreach ($match in [regex]::Matches($markdown, '\]\(' + $roadmapLink + '#([a-z0-9-]+-plan)\)')) {
+        $anchor = $match.Groups[1].Value
+        $declaration = '<a\s+(?:id|name)=["'']' + [regex]::Escape($anchor) + '["''][^>]*>'
+        if ([regex]::Matches($roadmap, $declaration).Count -ne 1) {
+            throw "Expected one roadmap section for the link from $name to #$anchor."
+        }
+    }
 }
 
 # Task numbers are used to assign work. Every index entry must lead to one section in the same order.
-$roadmap = [IO.File]::ReadAllText((Join-Path (Split-Path $doc) 'companion-roadmap.md'))
 $index = [regex]::Match($roadmap, '(?m)(?:^\|[ \t]*[0-9]+[ \t]*\|[^\r\n]*\r?\n)+').Value
 $listed = @([regex]::Matches($index, '(?m)^\|[ \t]*([0-9]+)[ \t]*\|') | ForEach-Object { $_.Groups[1].Value })
 $sections = @([regex]::Matches($roadmap, '(?m)^##[ \t]+([0-9]+)[^\S\r\n]+') | ForEach-Object { $_.Groups[1].Value })
 if (!$listed.Count -or ($listed -join ',') -ne ($sections -join ',') -or (@($listed | Select-Object -Unique).Count -ne $listed.Count)) {
     throw 'Roadmap task numbers in the index must match unique numbered sections.'
-}
-
-# Design tasks use stable explicit anchors so their references survive title edits.
-foreach ($match in [regex]::Matches($roadmap, '\]\(#([a-z0-9-]+-plan)\)')) {
-    $anchor = $match.Groups[1].Value
-    $declaration = '<a\s+(?:id|name)=["'']' + [regex]::Escape($anchor) + '["''][^>]*>'
-    if ([regex]::Matches($roadmap, $declaration).Count -ne 1) {
-        throw "Expected one roadmap section for #$anchor."
-    }
 }
 
 $diaryTask = [regex]::Match($roadmap, '(?ms)^##[ \t]+11[^\S\r\n]+.*?(?=^##[ \t]+|\z)').Value
