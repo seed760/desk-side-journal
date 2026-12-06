@@ -424,7 +424,10 @@ namespace ZhihuPet
             var json=Serializer();
             Dictionary<string,object> root;
             try { root=json.DeserializeObject(text) as Dictionary<string,object>; }
-            catch (ArgumentException) { throw new TopicFormatException("整理回包的 JSON 语法有误，请核对引号与括号。"); }
+            catch (Exception ex) {
+                if (!IsModelJsonFormatError(ex)) throw;
+                throw new TopicFormatException("整理回包的 JSON 语法有误，请核对引号与括号。");
+            }
             if (root==null) throw new TopicFormatException("最外层应当是 JSON 对象。");
             object replacement;
             if (previous!=null && correction>=0 && root.TryGetValue("replace_agreement",out replacement)) {
@@ -443,10 +446,14 @@ namespace ZhihuPet
             if (values==null) throw new TopicFormatException("顶层 "+name+" 请填 JSON 数组。");
             var result=new T[values.Length];
             for (int i=0;i<values.Length;i++) {
-                try { result[i]=Serializer().ConvertToType<T>(values[i]); }
+                try {
+                    CheckDiaryJsonShape(values[i],typeof(T),name+"["+i+"]");
+                    result[i]=Serializer().ConvertToType<T>(values[i]);
+                }
+                catch (System.IO.InvalidDataException ex) { throw new TopicFormatException(ex.Message); }
                 catch (Exception ex) {
-                    if (!(ex is ArgumentException || ex is InvalidOperationException || ex is FormatException || ex is OverflowException)) throw;
-                    throw new TopicFormatException(name+" 第 "+(i+1)+" 项的字段类型有误，请按示例填写对象、字符串、数字和数组。");
+                    if (!IsModelJsonFormatError(ex)) throw;
+                    throw new TopicFormatException(name+" 第 "+(i+1)+" 项的字段类型有误。deadline.days 须填整数天数，其余字段请按示例填写。");
                 }
             }
             return result;

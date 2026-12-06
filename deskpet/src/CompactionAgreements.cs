@@ -9,8 +9,8 @@ namespace ZhihuPet
         private const string EmptyTopicEdits="{\"topics\":[],\"agreements\":[]}";
         private const string CompactAgreementPrompt=
             "\n同时判断将移出窗口的这批话：即使以后没人提，也需要记住怎样和这个人相处吗？返回一个 JSON 对象，顶层必须列出 topics 和 agreements 两个数组。"+
-            "邀请没得到回应、单次技术说明、转述、纯感想可只写话题。谁设的边界或实际答应什么，后来给的自由，都按原话。"+
-            "agreements 每项含 page(给出的旧日记页号，或 new)、agreement。已有日记能承接就沿用它；新页还填 title、text（用我的口吻记下经过）、strength（0至100，日常想起的频度）。可给 traits 选1至3个 experience/promise/preference/interest/plan/reflection。"+
+            "邀请没得到回应、单次技术说明、转述、纯感想可只写话题。谁设的边界或实际答应什么，后来给的自由，都按原话。"+AgreementMeaningPrompt+
+            "agreements 每项含 page(给出的旧日记页号，或 new)、agreement。已有日记能承接就沿用它；新页还填 title、text（用我的口吻记下经过）、strength（0至100的整数，日常想起的频度）。可给 traits 选1至3个 experience/promise/preference/interest/plan/reflection。"+
             "agreement 填 status(active/ended)、scope(daily/scene)、duration(ongoing/once)、kind(boundary/promise/habit/permission)、speaker(user/assistant/both)、line(140字内)、reason(200字内)、quotes:[{id,quote}]，引逐字原话，至少一个本批 r。"+
             "daily 生效时还要 daily_basis:{id,quote} 引持续适用的原句；scene 填场合和结束条件。可用 care:{id,quote} 保留以前的感受，release_care 引其后来改口。"+
             "时间按原话的北京日期。相对期限填 deadline:{source:已引消息id,days:到截止日期相差天数,clock:'HH:mm'}（今天别提=1天后00:00）；绝对日期可填 until:'yyyy-MM-dd HH:mm'。事件期限写在 scene。到期保留当年的经过。"+
@@ -26,7 +26,7 @@ namespace ZhihuPet
             public string page {get;set;}
             public string title {get;set;}
             public string text {get;set;}
-            public int? strength {get;set;}
+            public object strength {get;set;}
             public List<string> traits {get;set;}
             public AgreementDraft agreement {get;set;}
         }
@@ -116,10 +116,11 @@ namespace ZhihuPet
                     if (draft.traits!=null && !DiaryTraits.Valid(draft.traits)) throw new TopicFormatException("traits 可从六个笔记特征里选1至3个。");
                     DiaryPage page;
                     if (prior==null) {
-                        if (!DiaryField(draft.title,120) || !DiaryField(draft.text,1600) || !draft.strength.HasValue || draft.strength<0 || draft.strength>100)
+                        var strength=ReadDiaryStrength(draft.strength);
+                        if (!DiaryField(draft.title,120) || !DiaryField(draft.text,1600) || !strength.HasValue)
                             throw new TopicFormatException("新约定星要填 title、text 和 0 至 100 的 strength。");
                         page=new DiaryPage {Id=NewDiaryId("d"),Title=draft.title.Trim(),Text=draft.text.Trim(),Reason=agreement.Reason,
-                            Strength=draft.strength.Value,Kind=agreement.Kind=="promise" ? "promise" : "preference",Revisions=new List<DiaryRevision>()};
+                            Strength=strength.Value,Kind=agreement.Kind=="promise" ? "promise" : "preference",Revisions=new List<DiaryRevision>()};
                     } else {
                         page=prior.CopyForAgreement();
                         page.Revisions.Add(PreviousVersion(prior));
@@ -135,6 +136,7 @@ namespace ZhihuPet
                     result.Add(page);
                 }
                 catch (TopicFormatException error) { error.AgreementIndex=n; throw; }
+                catch (System.IO.InvalidDataException error) { throw new TopicFormatException(error.Message) {AgreementIndex=n}; }
             }
             return result;
         }

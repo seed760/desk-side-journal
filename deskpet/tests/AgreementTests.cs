@@ -61,7 +61,7 @@ namespace ZhihuPet
             owner.CompletedRounds=2;
             owner.Continuity=new ConversationContinuity {CoveredTurns=4,Text="早先谈过标点。"};
             File.WriteAllText(path,Json.Serialize(state));
-            api.Steps.Enqueue(m=>{
+            Func<Dictionary<string,object>[],string> offer=m=>{
                 var d=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
                 Check(((string)d["agreement_format"]).Contains("一方"),"The same diary request distinguishes whose words these are");
                 var users=Rows(d,"sources").Where(r=>Equals(r["role"],"user")).ToList();
@@ -70,6 +70,30 @@ namespace ZhihuPet
                     kind="preference",state="留下",strength=65,reason="我想记得这份体谅",evidence=new[]{first,id},
                     agreement=new {status="active",scope="daily",duration="ongoing",daily_basis=new {id=id,quote="你按自己的节奏来就好。"},kind="permission",speaker="user",line=Rule,reason="后来他把选择留给我",
                         care=new {id=first,quote=Care},quotes=new[]{new {id=first,quote=Care},new {id=id,quote="你按自己的节奏来就好。"}}}}},links=new object[0]});
+            };
+            // The Framework Int32 converter wraps these fractional model values in a plain Exception.
+            api.Steps.Enqueue(m=>offer(m).Replace("\"strength\":65","\"strength\":0.9"));
+            api.Steps.Enqueue(m=>{
+                var input=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                Check(((string)input["correction"]).Contains("strength") && ((string)input["correction"]).Contains("整数"),
+                    "An out-of-scale score is explained to the model in the correction");
+                return offer(m).Replace("\"strength\":65","\"strength\":\"0.82\"");
+            });
+            Check(service.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()<0 &&
+                service.GetLegacyAgreementBatch(who).Sources.Count==4 && service.GetDiaryWorld(who).Pages.Count==0,
+                "Two invalid scores leave this batch pending without creating a false star or closing the application");
+            api.Steps.Enqueue(m=>"{\"pages\":[{\"agreement\":{\"signals\":[{\"id\":\"s1\",\"quote\":\"蓝羽毛\"}]}}],\"links\":[]}");
+            api.Steps.Enqueue(m=>{
+                Check(((string)m.Last()["content"]).Contains("agreement.signals[0]"),"An object in a list of strings names its actual draft field");
+                return "{\"pages\":[{\"evidence\":[{\"id\":\"s1\"}]}],\"links\":[]}";
+            });
+            Check(service.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()<0 &&
+                service.MemoryLearningStatus.Contains("evidence[0]") && service.GetLegacyAgreementBatch(who).Sources.Count==4,
+                "Unexpected nested list items preserve the raw material for retry");
+            api.Steps.Enqueue(m=>"{\"read\":[{\"id\":\"s1\",\"offset\":0.82}]}");
+            api.Steps.Enqueue(m=>{
+                Check(((string)m.Last()["content"]).Contains("read.offset"),"The wrapped integer error on an offset is also correctable");
+                return offer(m);
             });
             Check(!service.IsAchievementUnlocked("agreement"),"Old conversation alone does not grant an agreement star.");
             Check(service.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==1,"Legacy checkpoint agreement persisted: "+service.MemoryLearningStatus);
@@ -260,6 +284,56 @@ namespace ZhihuPet
             Check(resumed.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==0 &&
                 resumed.GetDiaryWorld(who).Pages.Count==1 && resumed.GetLegacyAgreementBatch(who).Sources.Count==0 && api.Steps.Count==0,
                 "Background-only refusals never become extra stars; an explicit empty decision completes those sources.");
+        }
+
+        private static void FindMeaningAcrossBatches(string dir,Api api)
+        {
+            var pet=new CompanionService("同桌",dir);
+            pet.SaveProfile(null,"回环","http://127.0.0.1:8140","diary-test","",true);
+            string file=Path.Combine(dir,"companion.json");
+            var state=CompanionService.ReadState(file); var owner=state.Character(pet.ActivePersona.Id);
+            string permission="以后写信时，蓝羽毛要不要画由你决定。";
+            string reminder="还记得蓝羽毛吗？";
+            for (int i=0;i<10;i++) {
+                string user=i==0 ? permission : i==7 ? reminder : i==9 ? "蓝羽毛留在窗口" : "今天路过书店。";
+                owner.Turns.Add(new ChatEntry {Role="user",Content=user,DiaryMessageId="q"+i,SentAtUtc=DateTime.UtcNow.AddDays(i-10)});
+                owner.Turns.Add(new ChatEntry {Role="assistant",Content=i==2 ? "蓝羽毛，受限原话" : "嗯。",DiaryMessageId="a"+i,
+                    ReadingScope=i==2 ? "inactive-account" : null,DiaryShown=new[]{-1}});
+            }
+            owner.CompletedRounds=10;
+            owner.Continuity=new ConversationContinuity {Text="之前的聊天",CoveredTurns=16,LegacyAgreementEnd=0,
+                DeferredAgreementSources=new List<string>{"q7"}};
+            File.WriteAllText(file,Json.Serialize(state));
+            api.Steps.Enqueue(m=>{ throw new ApplicationException("测试接口转换失败"); });
+            Check(pet.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()<0 &&
+                pet.MemoryLearningStatus.Contains("测试接口转换失败") && pet.GetLegacyAgreementBatch(owner.Id).Sources.Count==1,
+                "Unexpected provider errors pause the job with a reason and leave the failed input available.");
+            api.Steps.Enqueue(m=>{
+                Check(!((string)m.Last()["content"]).Contains(permission),"The earlier exchange isn't preloaded with the later nickname.");
+                return "{\"search\":{\"query\":\"蓝羽毛\"}}";
+            });
+            api.Steps.Enqueue(m=>{
+                var input=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                Check(Rows(input,"found_originals").Any(r=>Equals(r["text"],permission)),
+                    "An explicit query object runs the same grounded lookup as an array of words");
+                return "{\"search\":\"蓝羽毛\"}";
+            });
+            api.Steps.Enqueue(m=>{
+                var input=(string)m.Last()["content"];
+                var data=(Dictionary<string,object>)Json.DeserializeObject(input);
+                Check(!input.Contains("受限原话") && !input.Contains("留在窗口"),"Search respects the archive permissions and compaction boundary.");
+                var original=Rows(data,"found_originals").Single(r=>Equals(r["text"],permission));
+                var current=Rows(data,"sources").Single(r=>Equals(r["text"],reminder));
+                return Json.Serialize(new {pages=new[]{new {id="p1",title="蓝羽毛",text="写信时我可以自己选。",reason="对方给了我选择权。",strength=61,
+                    agreement=new {status="active",scope="scene",scene="给对方写信时",duration="ongoing",kind="permission",speaker="user",
+                        line="在信里画不画羽毛由我决定。",reason="他当时说过，后来也提起过。",
+                        quotes=new[]{new {id=original["id"],quote=permission},new {id=current["id"],quote=reminder}}}}},links=new object[0]});
+            });
+            Check(pet.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==1,pet.MemoryLearningStatus);
+            var saved=CompanionService.ReadState(file).Character(owner.Id);
+            Check(saved.Diary.Pages.Single().Agreement.Quotes.Select(q=>q.Id).SequenceEqual(new[]{"q0","q7"}) &&
+                saved.Diary.LegacyAgreementSources.SequenceEqual(new[]{"q7"}) && api.Steps.Count==0,
+                "A recalled agreement keeps its original evidence without moving the progress of other batches.");
         }
 
         private static void ResumableSweep(string dir,Api api)
@@ -565,6 +639,7 @@ namespace ZhihuPet
                     Selection(); StoredModelDecision(Path.Combine(dir,"diary"),api); BrightHistory(Path.Combine(dir,"bright"),api);
                     PartialReview(Path.Combine(dir,"partial-review"),api);
                     DeferredReplyRecovery(Path.Combine(dir,"deferred-replies"),api);
+                    FindMeaningAcrossBatches(Path.Combine(dir,"originals"),api);
                     ResumableSweep(Path.Combine(dir,"resume-review"),api);
                     CappedSweep(Path.Combine(dir,"capped-review"),api);
                     PermissionChange(Path.Combine(dir,"scoped"));

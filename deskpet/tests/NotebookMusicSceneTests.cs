@@ -94,6 +94,7 @@ namespace ZhihuPet
                 panel.WindowState = WindowState.Minimized;
                 Check(music.SceneAvailable, "A minimized open journal is a background journal.");
                 Moving(player);
+                Wait(() => player.Position >= TimeSpan.FromSeconds(2), "The track must advance far enough to distinguish resume from restart.");
                 panel.WindowState = WindowState.Normal;
                 panel.Close();
                 Check(!panel.IsVisible && !music.SceneAvailable && panel.DesktopPrefs.MusicEnabled,
@@ -102,9 +103,14 @@ namespace ZhihuPet
                 var atClose = player.Position;
                 pet.Show(); pet.UpdateLayout();
                 Check(!music.SceneAvailable, "Journal-only playback stays paused when only the pet is visible.");
+                var sinceReopen = Stopwatch.StartNew();
                 panel.Show(); panel.UpdateLayout();
-                Check(Background(music) == player && player.Position >= atClose - TimeSpan.FromMilliseconds(40),
-                    "Reopening the journal keeps the current song and position.");
+                Check(Background(music) == player, "Reopening the journal keeps the current song.");
+                // WPF can briefly report zero immediately after Play. A genuine restart can
+                // never get ahead of time elapsed since reopening at normal playback speed.
+                Wait(() => player.Position >= atClose - TimeSpan.FromMilliseconds(40) &&
+                    player.Position > sinceReopen.Elapsed + TimeSpan.FromMilliseconds(500),
+                    "Reopening the journal resumes the paused position after the media clock is ready.");
                 Change(panel, "知乎娘在桌面上时", true);
                 Change(panel, "手记打开时", false);
                 panel.Hide();

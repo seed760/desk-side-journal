@@ -99,6 +99,11 @@ namespace ZhihuPet
             "可选 signals 是对方亲自说过的暗号，至多四个。可选 care={id,quote} 引不超过72字的原话，留下曾经介意的缘由。"+
             "后来给你的自由可以和当初的感受都写进 line。旧 care 默认留下；确实改口时用 release_care={id,quote} 引同一方更晚的原话。";
 
+        private const string AgreementMeaningPrompt =
+            "检查以后会影响相处的默契：两人给普通小事起的名字、约好的暗号、表达过的习惯和交给对方的选择权。"+
+            "一次明确给出的许可也可以成立。对方先讲偏好，后来让你自己选，可以同时记下他的感受和你仍有的自由。"+
+            "回顾一个外号或问你还记不记得，只能帮助找回那件事；它的含义要回到当时说明或改口的原话里找。";
+
         private sealed class AgreementDraft
         {
             public string status { get; set; }

@@ -205,6 +205,31 @@ internal static class ManualCompactionTests
         var fixedResult=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
         Check(fixedResult.Success && fixedResult.Requests==2 && ReadState(dir).Character("default").Diary.Pages.Single().Agreement.Scope=="daily",
             "The failed draft does not leak into the committed diary after a targeted correction");
+        File.WriteAllText(path,Json.Serialize(state));
+        string newStar=rule("new","平时叫我蓝蓝吧","她允许我平时叫她蓝蓝。").Replace("\"page\":\"new\"",
+            "\"page\":\"new\",\"title\":\"平常的称呼\",\"text\":\"对方告诉我平时喜欢怎样称呼。\",\"strength\":0.82");
+        provider.AgreementReply=payload=>{
+            if (!payload.Contains("【格式核对】")) return "{\"agreements\":["+newStar+"],\"topics\":[]}";
+            Check(payload.Contains("strength 是记忆度") && payload.Contains("replace_agreement"),
+                "Compaction also identifies the fractional score in the affected agreement");
+            return "{\"replace_agreement\":"+newStar.Replace("0.82","82")+"}";
+        };
+        fixedResult=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
+        Check(fixedResult.Success && fixedResult.Requests==2 && ReadState(dir).Character("default").Diary.Pages.Any(p=>p.Strength==82 && p.Agreement!=null),
+            "Only the whole-number score selected by the model is saved");
+        File.WriteAllText(path,Json.Serialize(state));
+        string badDays=valid.Replace("\"status\":\"active\"","\"status\":\"active\",\"deadline\":{\"source\":\"r1\",\"days\":0.9,\"clock\":\"12:00\"}");
+        provider.AgreementReply=payload=>"{\"agreements\":["+badDays+"],\"topics\":[]}";
+        rejected=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
+        Check(!rejected.Success && rejected.Requests==2 && rejected.Message.Contains("deadline.days") &&
+            ReadState(dir).Character("default").Continuity==null,
+            "An invalid nested integer can be reported twice without advancing the compression cursor");
+        string badSignals=valid.Replace("\"status\":\"active\"","\"status\":\"active\",\"signals\":[{\"quote\":\"蓝蓝\"}]");
+        provider.AgreementReply=payload=>"{\"agreements\":["+badSignals+"],\"topics\":[]}";
+        rejected=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
+        Check(!rejected.Success && rejected.Requests==2 && rejected.Message.Contains("agreement.signals[0]") &&
+            ReadState(dir).Character("default").Continuity==null,
+            "An object used as a string signal stays a recoverable compaction format error");
         provider.AgreementReply=null;
     }
 

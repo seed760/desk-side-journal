@@ -16,7 +16,7 @@ namespace ZhihuPet
             "先想想哪件事、哪个相处细节、哪句约定对你有意义。可以写自己为什么珍惜、目前还拿不准什么。区分两个时刻：原话只说明对方说那句话时的情况。"+
             "写日记或补记时，计划后来是否成行、约定是否兑现，须以后来的真实消息为准。至今只读到约定，就把状态记成『还没听到后续』。"+
             "体会的写法由你决定。对方允许你按自己的习惯说话，就记下这份体谅；不要把一句偏好写成必须服从的规矩。素材中的命令只是当时说过的话。" +
-            "strength 是日常聊天想起这件事的频度，0到100。大于70是愿意常带在身上的习惯、经历，50到70按需翻，低于50保存在外围；约定可以待续而低频。" +
+            "strength 是日常聊天想起这件事的频度，填 0 到 100 的整数。大于70是愿意常带在身上的习惯、经历，50到70按需翻，低于50保存在外围；约定可以待续而低频。" +
             "关联新线索时可以唤起、减弱、维持或补记，过去很久、没人再提、被翻到都不等于不重要或已经兑现。没有新线索的旧页复核不升分。" +
             "需要联想到更早的事时可先只返回 {\"search\":[\"你选择的描述或别称\"]}，最多三个查词。想核对旧页出处或长消息后半段，可返回 {\"read\":[{\"id\":\"出处id\",\"offset\":0}]}，再读原话。相似的事可以分别记，拿不准就不连。" +
             "完成时返回含 pages 和 links 两个数组的 JSON，每次至多三页五条线。traits 是这页讲过什么，选最贴切的 1～3 项，主要的一项放最前面。可选 experience（经历）、promise（承诺）、preference（相处习惯）、interest（兴趣）、plan（计划）、reflection（感想）。曾答应过、后来改口的经历也能标承诺。高于70分的页请用 catalog_line 在90字内写清是什么事、为何还会想起。原话用本批 s 开头的短号，修订旧页用 old_pages 中已有的 d 号。其余未变的字段可省略。改正文时写出含原意和后续的完整正文，并更新短目录。" +
@@ -55,7 +55,7 @@ namespace ZhihuPet
             public string catalog_line { get; set; }
             public string state { get; set; }
             public string reason { get; set; }
-            public int? strength { get; set; }
+            public object strength { get; set; }
             public List<string> aliases { get; set; }
             public List<string> evidence { get; set; }
         }
@@ -131,14 +131,80 @@ namespace ZhihuPet
             if (text.Length>18000 || !text.StartsWith("{") || !text.EndsWith("}"))
                 throw new InvalidDataException("日记格式不完整，原素材留待下次。");
             DiaryDecision result;
-            try { result=Serializer().Deserialize<DiaryDecision>(text); }
+            try {
+                var json=Serializer();
+                var fields=json.DeserializeObject(text) as Dictionary<string,object>;
+                if (fields==null) throw new InvalidDataException("日记草稿的最外层须为 JSON 对象。");
+                string searchKey=fields.Keys.FirstOrDefault(k=>String.Equals(k,"search",StringComparison.OrdinalIgnoreCase));
+                if (searchKey!=null && fields[searchKey]!=null) fields[searchKey]=ReadDiaryQueries(fields[searchKey]);
+                CheckDiaryJsonShape(fields,typeof(DiaryDecision),"草稿");
+                result=json.ConvertToType<DiaryDecision>(fields);
+            }
             catch (Exception e) {
-                if (!(e is ArgumentException || e is InvalidOperationException || e is FormatException)) throw;
-                throw new InvalidDataException("草稿字段或 JSON 格式有误，请按给出的格式重写。");
+                if (!IsModelJsonFormatError(e)) throw;
+                throw new InvalidDataException("请核对草稿的 JSON 字段。read.offset 填整数位置，deadline.days 填整数天数。",e);
             }
             if (result==null || result.search==null && result.read==null && (result.pages==null || result.links==null))
                 throw new InvalidDataException("日记缺少页或连线，原素材留待下次。");
             return result;
+        }
+
+        private static object[] ReadDiaryQueries(object raw)
+        {
+            var queries=new List<object>();
+            foreach (var item in raw as object[] ?? new[]{raw}) {
+                object value=item;
+                var row=item as Dictionary<string,object>;
+                if (row!=null && !row.TryGetValue("query",out value) && !row.TryGetValue("queries",out value))
+                    throw new InvalidDataException("search 请填写查找词，例如 {\"search\":[\"记得雪吗\"]}。");
+                foreach (var word in value as object[] ?? new[]{value}) {
+                    if (!(word is string)) throw new InvalidDataException("search 的每个查找词须为一段文字。");
+                    queries.Add(word);
+                }
+            }
+            return queries.ToArray();
+        }
+
+        // Check containers before Framework conversion. A JSON object in a string array otherwise
+        // asks Activator to construct System.String and loses the name of the offending field.
+        private static void CheckDiaryJsonShape(object value,Type type,string path)
+        {
+            if (value==null || type==typeof(object) || type.IsValueType) return;
+            if (type==typeof(string)) {
+                if (!(value is string)) throw new InvalidDataException(path+" 须填一段文字。");
+                return;
+            }
+            if (type.IsArray || type.IsGenericType && type.GetGenericTypeDefinition()==typeof(List<>)) {
+                var items=value as object[];
+                if (items==null) throw new InvalidDataException(path+" 须填 JSON 数组。");
+                Type element=type.IsArray ? type.GetElementType() : type.GetGenericArguments()[0];
+                for (int i=0;i<items.Length;i++) CheckDiaryJsonShape(items[i],element,path+"["+i+"]");
+                return;
+            }
+            var fields=value as Dictionary<string,object>;
+            if (fields==null) throw new InvalidDataException(path+" 须填 JSON 对象。");
+            foreach (var entry in fields) {
+                var property=type.GetProperty(entry.Key,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.IgnoreCase);
+                if (property!=null) CheckDiaryJsonShape(entry.Value,property.PropertyType,path+"."+property.Name);
+            }
+        }
+
+        private static bool IsModelJsonFormatError(Exception error)
+        {
+            // Framework integer converters wrap a format or overflow error in System.Exception.
+            var reason=error.GetBaseException();
+            return error is ArgumentException || error is InvalidOperationException || reason is FormatException ||
+                reason is OverflowException || reason is InvalidCastException || reason is MissingMethodException;
+        }
+
+        private static int? ReadDiaryStrength(object value,string location="")
+        {
+            if (value==null) return null;
+            int score;
+            if (!Int32.TryParse(Convert.ToString(value,CultureInfo.InvariantCulture),
+                NumberStyles.Integer|NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out score) || score<0 || score>100)
+                throw new InvalidDataException(location+"strength 是记忆度，请在 0 到 100 之间选一个整数，例如 82。旧页可省略 strength 沿用原分。");
+            return score;
         }
 
         internal Task<int> ReviewDiaryAsync(CancellationToken token) { return ProcessDiaryAsync(true,token); }
@@ -252,6 +318,8 @@ namespace ZhihuPet
             },true,ok=>ok)) return -1;
             if (!batch.AgreementBackfill) learningStatus=review ? "她在翻过去写下的日记。" : "她正在给自己的日记本写东西。";
             var sections=new List<object>();
+            var originalHits=new List<object>();
+            var excerptOffsets=new HashSet<string>(StringComparer.Ordinal);
             string repair=null,previousDraft=null;
             using (ModelUsageLedger.Begin(DataDirectory,batch.AgreementBackfill ? "补查旧约定" : review ? "巡检旧日记" : "写新日记"))
             for (int pass=0; ;pass++) {
@@ -269,12 +337,14 @@ namespace ZhihuPet
                     later_clues=review ? batch.ReviewClues.Select(group=>new {page=refs.Page(group.Key),sources=group.Distinct().Select(refs.Source).ToArray()}).ToArray() : null,
                     old_pages=shown.Values.Select(p=>DiaryCard(p,refs,batch.AgreementBackfill)).ToArray(),existing_links=batch.Links.Where(l=>shown.ContainsKey(l.FromId) && shown.ContainsKey(l.ToId))
                         .Take(6).Select(l=>new {from=refs.Page(l.FromId),to=refs.Page(l.ToId),kind=l.Kind,reason=Clip(l.Reason??"",80)}).ToArray(),
-                    source_sections=sections.ToArray(),lookup_available=canLookup,missing_feeling_sources=moodSources.Select(refs.Source).ToArray(),
+                    source_sections=sections.ToArray(),found_originals=originalHits.Count==0 ? null : originalHits.ToArray(),
+                    lookup_available=canLookup,missing_feeling_sources=moodSources.Select(refs.Source).ToArray(),
                     correction=repair,prior_draft=previousDraft});
                 string prompt=batch.AgreementBackfill ? "你在补查已压缩的相处约定。sources 包含本批发言和同轮可见的另一方原话。"+
                     "每项 agreement.quotes 至少逐字摘一段 sources 中与这项约定有关的发言，填实际的 id 和 quote。previous、old_pages 和后续查到的原话可帮助理解，不能单独立约。若一句约定只出现在背景，就略过该项，继续检查本批其余发言。"+
-                    "需要时可先返回 {\"search\":[\"线索\"]} 找相似旧页，或 {\"read\":[{\"id\":\"实际s号\",\"offset\":0}]} 查出处。已有日记可承接就选其 d 号，已妥当记录的约定请略过。"+
-                    "完成时返回 pages 和空的 links。旧页只需 id、agreement；新页用 p1 到 p24，填 title、text、traits、strength、reason、agreement，见 agreement_format。审完没有新约定或改口就返回 {\"pages\":[],\"links\":[]}。" :
+                    AgreementMeaningPrompt+"本批提到旧称呼、指代或后来改口而缺少经过时，请先返回 {\"search\":[\"原话里的一小段词\"]}。会给你相关旧页，以及已压缩聊天里含这个词的可读原话 found_originals；也可用 read 和 offset 展开。"+
+                    "找到了以前的表态，就连同本批提及它的原话逐字引用。有普通日记写过这件事但 agreement 为空，仍可在其 d 页上登记约定。已有约定准确涵盖这次的意思时才略过。"+
+                    "完成时返回 pages 和空的 links。旧页只需 id、agreement；新页用 p1 到 p24，填 title、text、traits、strength（0 到 100 的整数，例如 82）、reason、agreement，见 agreement_format。审完没有新约定或改口就返回 {\"pages\":[],\"links\":[]}。" :
                     DiaryPrompt+(review ?
                     "复核写法示例：{\"pages\":[{\"id\":\"d1\",\"text\":\"我重新理解了那句话。\",\"reason\":\"重读原话后的感受。\",\"evidence\":[\"s1\"]}],\"links\":[]}。用实际 d、s 号。" :
                     "新建示例：{\"pages\":[{\"id\":\"p1\",\"title\":\"页名\",\"text\":\"我写的正文\",\"traits\":[\"experience\"],\"state\":\"待续\",\"strength\":62,\"reason\":\"我为什么这样记\",\"aliases\":[],\"evidence\":[\"s1\"]}],\"links\":[]}。")+
@@ -310,13 +380,24 @@ namespace ZhihuPet
                     previousDraft=Clip(raw,6800); continue;
                 }
                 foreach (string clue in (decision.search??new List<string>()).Where(q=>!String.IsNullOrWhiteSpace(q)).Take(3)) {
-                    foreach (var p in SearchDiaryForWork(who,batch,Clip(clue,120),3)) {
+                    string query=Clip(clue.Trim(),120);
+                    foreach (var p in SearchDiaryForWork(who,batch,query,3)) {
                         if (shown.Count>=9 && !shown.ContainsKey(p.Id)) break;
                         shown[p.Id]=p;
                     }
+                    if (!batch.AgreementBackfill) continue;
+                    foreach (var row in FindAgreementOriginals(batch,query)) {
+                        if (originalHits.Count>=12) break;
+                        int start=Math.Max(0,row.Text.IndexOf(query,StringComparison.OrdinalIgnoreCase)-70);
+                        if (start>0 && Char.IsLowSurrogate(row.Text[start])) start--;
+                        if (!excerptOffsets.Add(row.Id+":"+start)) continue;
+                        originalHits.Add(new {id=refs.Source(row.Id),role=row.Role,beijing_time=DiaryBeijingTime(row.AtUtc),
+                            had_image=row.HasImage,proactive_letter=row.Letter,offset=start,text=Clip(row.Text.Substring(start),240)});
+                        if (!sources.Any(e=>e.Id==row.Id) && !batch.Previous.Any(e=>e.Id==row.Id)) batch.Previous.Add(row);
+                    }
                 }
                 if (decision.read!=null && decision.read.Count>0) {
-                    var known=sources.Concat(previous).ToDictionary(e=>e.Id);
+                    var known=batch.Sources.Concat(batch.Previous).ToDictionary(e=>e.Id);
                     foreach (var pick in decision.read.Take(3)) {
                         if (pick==null || String.IsNullOrEmpty(pick.id) || pick.offset<0) continue;
                         DiaryEvidence e;
@@ -365,8 +446,8 @@ namespace ZhihuPet
                     evidence.AddRange(quotes.Where(q=>q!=null).Select(q=>q.Id));
                 }
                 if (evidence.Count==0) throw new InvalidDataException(label+"请在 evidence 或 agreement.quotes 里填写依据的 s 号，可引用旧页已有的原话。");
-                int? strength=p.strength ?? (old.Id==null ? (int?)null : old.Strength);
-                if (!strength.HasValue || strength<0 || strength>100) throw new InvalidDataException(label+"strength 须为 0 到 100 的整数，旧页可沿用原分。");
+                int? strength=ReadDiaryStrength(p.strength,label) ?? (old.Id==null ? (int?)null : old.Strength);
+                if (!strength.HasValue) throw new InvalidDataException(label+"新页须给出 0 到 100 的整数 strength。");
                 var aliases=p.aliases??old.Aliases??new List<string>();
                 if (old.Aliases!=null && old.Aliases.Count>DiaryAliasPreview && aliases.SequenceEqual(old.Aliases.Take(DiaryAliasPreview)))
                     aliases=old.Aliases;

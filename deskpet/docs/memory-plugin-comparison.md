@@ -2,6 +2,18 @@
 
 六个上游项目按文中链接的固定提交核对。最初对照桌宠 v0.28.2，下面保留以 v0.29.0 为起点的日记设计记录。v0.30.0 的落地版本从知乎娘头像打开。强度由角色判断，用户选择复核频率；高于 70% 的页可以日常想起，50% 至 70% 和外围暗星可以在线索出现后主动寻找。跨年雪约的演练和现版能力见第 11 项。[派工清单](companion-roadmap.md) · [按强度分层的实际规则](memory-and-recall.md)
 
+<a id="agreement-lists"></a>
+
+## 哪个插件会把「句号通行证」这样的事记进清单
+
+**星汐确实有一份叫「我们的约定」的清单。** 在它按天整理档案的流程里，模型读一天的聊天，同时交日记和分章记忆卡。记忆卡第五章专门收约定，提示还点到了规矩、称呼和纪念日。这样一句只有两个人懂的昵称，即使算不上当天最大的事，也有明确的地方可写。该流程把新条目追加到旧章，按去掉标点后的前 12 字去重。比如先说「句号让我觉得疏远」，后来又说「标点随你」，两句如何共存，还得有人读懂后一句给的是自由。[章节定义](https://github.com/Yuuyuko-uu/dsh-xingxi/blob/e404444a5cf7e6e2862d42bd44d4b69c2c509cdc/index.js#L984-L996) · [按天分章提交](https://github.com/Yuuyuko-uu/dsh-xingxi/blob/e404444a5cf7e6e2862d42bd44d4b69c2c509cdc/index.js#L1232-L1260)
+
+**你给的 AstrBot 插件 3「我会永远陪着你」有两种不同的记录。** 普通回复沿用 AstrBot 自身的聊天流程，以下规则由插件 7.5.3 提供。对于长期相处方式，模型可以凭带出处的原话提议新增或更正，明确的新约定一次就能提；还拿不准的观察可以暂存，后来再接纳或丢弃。它另外有「未完话头」，适合记「你看完那部片子了吗」。用户回应后，模型可以修改、结束或留到以后。这种有下文的事和「以后怎样称呼我」的用途不同。之前提过的默认 4 项、6000 字符限制的是每轮聊天可以携带多少常驻事实，提取阶段可以发现更多条目。[插件与宿主的分工](https://github.com/menglimi/astrbot_plugin_private_companion/blob/6d8227113d852a606dc76f72cda8584a2f00f443/metadata.yaml#L1-L8) · [记忆提议与纠正](https://github.com/menglimi/astrbot_plugin_private_companion/blob/6d8227113d852a606dc76f72cda8584a2f00f443/companion_v2/memory/prompts.py#L5-L28) · [未完话头](https://github.com/menglimi/astrbot_plugin_private_companion/blob/6d8227113d852a606dc76f72cda8584a2f00f443/companion_v2/conversation/open_items_context.py#L13-L23) · [常驻预算](https://github.com/menglimi/astrbot_plugin_private_companion/blob/6d8227113d852a606dc76f72cda8584a2f00f443/companion_v2/memory/models.py#L197-L223)
+
+**鱼的记忆和 Prime Memory 也各有一个适合借鉴的细节。** 鱼在整理导入档案时要求一条只写一件事，保留具体名字，把明确的忌讳、约定与一般喜好分开；遇到会变的同一件事，可以用同一个名字标出新旧状态。Prime 有专门存持续规则、待办和提醒的条目，聊天时挑仍然有效且已置顶的条目，按优先级和篇幅取用。它们分别解决「同一个约定后来怎么改」和「今天聊天要带哪一条」。两种办法都依赖第一步先从聊天里认出那件事。[鱼的逐条整理](https://github.com/Yuuyuko-uu/dsh-fish-memory/blob/4ec4855d8733f34f1847356bdb225bc26ceaca0a/lib/index.js#L1899-L1985) · [Prime 的规则记录工具](https://github.com/drscrewdriver/dsh-prime-memory/blob/f3b4cb83b3efcc88b6d424f57e7ed0e8b3aa1182/src/tools/slots.ts#L133-L148) · [Prime 每轮怎样挑](https://github.com/drscrewdriver/dsh-prime-memory/blob/f3b4cb83b3efcc88b6d424f57e7ed0e8b3aa1182/src/store/slots.ts#L342-L361)
+
+**桌宠该怎样验「句号通行证」？** 可以把题分成三段。第一段只有一个玩笑名字，看她会不会凭空写出规矩。第二段加上当事人亲口给的许可，看她能否写下「可以自行决定」及适用场合，同时保留原来介意什么。第三段隔几轮再改口，看她能不能找到同一件事，读到后来的原话再改理解。链接、图片标题和旧日记可提供查找线索，谁给了许可仍要回到可读的当事人发言核对。验收时既数星，也看**星页记录的是谁给谁什么自由**；把通行证记成「以后都不能用句号」，即使亮了一颗星也算答错。[桌宠压缩与补查的实际流程](agreement-and-compaction.md#diary-backfill)
+
 ## 她说“像另一个人替我写的”，现版实际发生了什么
 
 | v0.29.0 里的事情 | 谁写，能看到什么 | 留下什么 |

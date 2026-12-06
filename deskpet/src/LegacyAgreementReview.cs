@@ -68,6 +68,28 @@ namespace ZhihuPet
         internal DiaryWorkBatch GetLegacyAgreementBatch(string personaId)
         { return NextLegacyAgreementBatch(personaId,null); }
 
+        // A name in this batch can point to an exchange that has already been reviewed.
+        // Return bounded excerpts of readable originals, without advancing that exchange again.
+        private List<DiaryEvidence> FindAgreementOriginals(DiaryWorkBatch batch,string query)
+        {
+            return Access(s=>{
+                var owner=s.Character(batch.Owner);
+                var archive=new DiaryArchive(this,owner);
+                if (s.PersonaId!=batch.Owner || s.PersonaRevision!=batch.PersonaRevision ||
+                    s.ModelRevision!=batch.ModelRevision || archive.World.Revision!=batch.Revision ||
+                    Zhihu.Revision!=batch.PermissionRevision || Zhihu.ReadingScope!=batch.Scope)
+                    throw new InvalidOperationException("补查过程中取材范围有变化，请重新补查。");
+                int end=ContinuityStart(owner);
+                var ids=new HashSet<string>(owner.Turns.Take(end).Select(e=>e.DiaryMessageId),StringComparer.Ordinal);
+                long first=Math.Max(owner.CompletedRounds,owner.Turns.Count/2)-owner.Turns.Count/2;
+                ids.UnionWith((owner.Letters??new List<ChatLetter>()).Where(l=>l.AfterRound<first+end/2).Select(l=>l.DiaryMessageId));
+                var matches=archive.Ordered.Where(e=>ids.Contains(e.Id) && !e.Forwarded &&
+                    e.Text.IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0).ToList();
+                // Show the earliest uses and the most recent amendments if a name recurs.
+                return matches.Take(2).Concat(matches.Skip(Math.Max(2,matches.Count-2))).ToList();
+            });
+        }
+
         private DiaryWorkBatch NextLegacyAgreementBatch(string personaId,HashSet<string> retryLater)
         {
             bool migrated=false;
@@ -147,9 +169,13 @@ namespace ZhihuPet
                     }
                     learningStatus=checkedSources==0 ? "目前没有需要补查的已压缩原话。" : counts();
                     return changes;
-                } catch (Exception ex) {
-                    if (!(ex is System.IO.IOException || ex is System.IO.InvalidDataException || ex is System.Net.Http.HttpRequestException ||
-                        ex is InvalidOperationException || ex is TimeoutException || ex is ArgumentException)) throw;
+                } catch (OperationCanceledException) { throw; }
+                catch (Exception ex) {
+                    // This user-initiated job can stop between its atomic batches. Let the window
+                    // report the failure even if a provider or converter introduces a new exception.
+                    var cause=ex.GetBaseException();
+                    if (cause is OutOfMemoryException || cause is StackOverflowException || cause is AccessViolationException ||
+                        cause is ThreadAbortException || cause is AppDomainUnloadedException) throw;
                     learningStatus="旧约定补查暂停。"+counts()+"未完成的原话可继续补查。"+ex.Message;
                     return -1;
                 } finally { learningGate.Release(); }
