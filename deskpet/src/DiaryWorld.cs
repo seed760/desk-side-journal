@@ -108,6 +108,7 @@ namespace ZhihuPet
         public List<string> ReviewRemaining { get; set; }
         public List<string> ReviewedThisRound { get; set; }
         public List<string> LegacyAgreementSources { get; set; }
+        public string ReviewedAgreementWindow { get; set; }
     }
 
     internal sealed class DiaryEvidence

@@ -356,6 +356,9 @@ namespace ZhihuPet
             if (batch.Count>0) await WriteTopicBatch(owner,archive,checkpoint,batch,previous,sources,prompt,api,summarize,token).ConfigureAwait(false);
             // The summary ends at the cut. The agreements can still be clarified by words on either side of it.
             await ReviewCompactionAgreementsAsync(owner,archive,checkpoint,api,history,summarize,token).ConfigureAwait(false);
+            if (checkpoint.ReviewedAgreementPages>0)
+                checkpoint.ReviewedAgreementWindow=AgreementWindowStamp(owner,OverlayAgreementPages(archive.World.Pages,checkpoint),
+                    history,archive,end);
             token.ThrowIfCancellationRequested();
             return checkpoint;
         }

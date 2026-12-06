@@ -93,11 +93,13 @@ namespace ZhihuPet
             Click(w,"记忆度 · 低于 50%"); Check(Has(w,"1 / 37 篇"),"An active agreement can live in the outer region.");
             Click(w,"完成"); Click(w,"查找日记");
             Check(Has(w,"一枚月亮邮票") && !Has(w,"等你的第一场雪"),"A low-strength interest page with an agreement survives both filters.");
-            Click(w,"翻开日记 · 一枚月亮邮票"); Check(Has(w,"如今怎样相处") && Has(w,"平日相处"),"The filtered star opens its agreement.");
+            Click(w,"翻开日记 · 一枚月亮邮票"); Check(Has(w,"约定生效中") && Has(w,"如今怎样相处") && Has(w,"平日相处"),"The diary heading shows that the agreement is still active.");
             Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"记忆度 · 不限"); Click(w,"相处约定 · 已结束或到期");
             Check(Has(w,"2 / 37 篇"),"Ended and expired agreements share an archive filter; pages without an agreement do not match.");
             Click(w,"完成"); Click(w,"查找日记");
             Check(Has(w,"夹在书里的蓝色") && Has(w,"雨天的旧车票"),"The archive returns the two actual historical agreements.");
+            Click(w,"翻开日记 · 夹在书里的蓝色");
+            Check(Has(w,"当时的约定") && (Has(w,"约定已结束") || Has(w,"约定已到期")) && !Has(w,"如今怎样相处"),"Historical agreements remain readable and display their status above the diary.");
             Click(w,"收起日记"); Click(w,"筛选星图"); Click(w,"相处约定 · 生效中"); Click(w,"笔记特征 · 承诺");
             Check(Has(w,"1 / 37 篇"),"A promise-category note alone does not count as a current agreement.");
             var deadline=new DateTime(2026,12,5,16,0,0,DateTimeKind.Utc);

@@ -92,6 +92,8 @@ namespace ZhihuPet
                             return batch.Decline("第 "+(accepted.Count+1)+" 页仅引用了背景。请在 quotes 中引用本批对话里真正表明约定的原话；这件事只在背景出现时请略过这一页。",true);
                         string error=CheckAgreement(draft.Agreement,old,references,archive);
                         if (error!=null) return batch.Decline("第 "+(accepted.Count+1)+" 页的 agreement："+error,true);
+                        if (batch.AgreementBackfill && RepeatsRetiredAgreement(draft.Agreement,old,archive))
+                            return batch.Decline("这组原引文已在后来结束的约定里。请略过这一项，或在原页引用结束以后重新约定的原话。",true);
                     }
                     bool newClue=references.Any(id=>fresh.Contains(id) && (old==null || !old.EvidenceIds.Contains(id)) &&
                         IndependentDiaryClue(archive.Evidence[id],old));

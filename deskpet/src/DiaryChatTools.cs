@@ -189,7 +189,7 @@ namespace ZhihuPet
 
             private static object AgreementDirectoryTool()
             {
-                return new {type="function",function=new {name="list_agreements",description="按页翻目前有效的相处约定与适用范围。用 open_diary 核对来历。",parameters=new {
+                return new {type="function",function=new {name="list_agreements",description="翻目前生效的约定。压缩和补查时由模型复核，聊天中这个工具只读。需要解释改动时，用 open_diary 核对已有的依据和缘由。",parameters=new {
                     type="object",properties=new {page=new {type="integer",minimum=1}},additionalProperties=false}}};
             }
 

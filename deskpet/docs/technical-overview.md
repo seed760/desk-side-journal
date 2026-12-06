@@ -1,6 +1,6 @@
 # 知乎娘桌宠技术文档
 
-适用版本 v0.43.0。这份文档写给第一次接手代码的人。如果只想使用桌宠，可以直接看[使用手册](../README.md)。
+适用版本 v0.43.1。这份文档写给第一次接手代码的人。如果只想使用桌宠，可以直接看[使用手册](../README.md)。
 
 ## 跑起来
 
@@ -10,7 +10,7 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deskpet\build.ps1 -Test
 ```
 
-在仓库根目录运行。脚本调用 .NET Framework 的 C# 编译器，将图标、手记字体和界面音效等资源编入 EXE。版本来自 ReleaseInfo，并核对 Windows 清单。输出目录为 `deskpet/dist/v0.43.0/`。复制给另一台机器时保留整个目录，尤其是 `bgm/`、`motions/`、`minigames/`、WebView2 DLL 和 `runtimes/`。改动看山快跑或它的启动入口时，在命令末尾追加 `-IncludeKanshanRun`。[构建脚本](../build.ps1) · [版本](../src/ReleaseInfo.cs)
+在仓库根目录运行。脚本调用 .NET Framework 的 C# 编译器，将图标、手记字体和界面音效等资源编入 EXE。版本来自 ReleaseInfo，并核对 Windows 清单。输出目录为 `deskpet/dist/v0.43.1/`。复制给另一台机器时保留整个目录，尤其是 `bgm/`、`motions/`、`minigames/`、WebView2 DLL 和 `runtimes/`。改动看山快跑或它的启动入口时，在命令末尾追加 `-IncludeKanshanRun`。[构建脚本](../build.ps1) · [版本](../src/ReleaseInfo.cs)
 
 ## 从窗口到一条回复
 

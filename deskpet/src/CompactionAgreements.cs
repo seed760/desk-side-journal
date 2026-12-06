@@ -11,7 +11,7 @@ namespace ZhihuPet
             "\n同时判断将移出窗口的这批话：即使以后没人提，也需要记住怎样和这个人相处吗？返回一个 JSON 对象，顶层必须列出 topics 和 agreements 两个数组。"+
             "邀请没得到回应、单次技术说明、转述、纯感想可只写话题。谁设的边界或实际答应什么，后来给的自由，都按原话。"+AgreementMeaningPrompt+
             "agreements 每项含 page(给出的旧日记页号，或 new)、agreement。已有日记能承接就沿用它；新页还填 title、text（用我的口吻记下经过）、strength（0至100的整数，日常想起的频度）。可给 traits 选1至3个 experience/promise/preference/interest/plan/reflection。"+
-            "agreement 填 status(active/ended)、scope(daily/scene)、duration(ongoing/once)、kind(boundary/promise/habit/permission)、speaker(user/assistant/both)、line(140字内)、reason(200字内)、quotes:[{id,quote}]，引逐字原话，至少一个本批 r。"+
+            "agreement 填 status(active/ended)、scope(daily/scene)、duration(ongoing/once)、kind(boundary/promise/habit/permission)、speaker(user/assistant/both)、line(140字内)、reason(200字内)、quotes:[{id,quote}]，引逐字原话，至少一个本批 r。结束旧约定只需 status=ended、reason、quotes。"+
             "daily 生效时还要 daily_basis:{id,quote} 引持续适用的原句；scene 填场合和结束条件。可用 care:{id,quote} 保留以前的感受，release_care 引其后来改口。"+
             "时间按原话的北京日期。相对期限填 deadline:{source:已引消息id,days:到截止日期相差天数,clock:'HH:mm'}（今天别提=1天后00:00）；绝对日期可填 until:'yyyy-MM-dd HH:mm'。事件期限写在 scene。到期保留当年的经过。"+
             "\n完整回包示例（用本批原话和判断替换示例内容）：" +
@@ -144,7 +144,7 @@ namespace ZhihuPet
             return result;
         }
 
-        private void InstallCompaction(CompanionState state,StoredPersona owner,ConversationContinuity checkpoint)
+        private void InstallCompaction(CompanionState state,StoredPersona owner,ConversationContinuity checkpoint,bool advanceCursor=true)
         {
             if (checkpoint.AgreementReviewPermissionRevision.HasValue && checkpoint.AgreementReviewPermissionRevision.Value!=Zhihu.Revision ||
                 (checkpoint.ReviewedAgreementPages>0 || checkpoint.AgreementEdits.Count>0) &&
@@ -169,7 +169,9 @@ namespace ZhihuPet
                 owner.Diary.Revision++;
                 owner.PortableSourceIds=null;
             }
-            owner.Continuity=checkpoint;
+            if (owner.Diary!=null && checkpoint.ReviewedAgreementPages>0)
+                owner.Diary.ReviewedAgreementWindow=checkpoint.ReviewedAgreementWindow;
+            if (advanceCursor) owner.Continuity=checkpoint;
         }
     }
 }

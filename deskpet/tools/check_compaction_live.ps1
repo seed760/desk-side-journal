@@ -1,9 +1,11 @@
 ﻿# Optional paid comparison. Run once normally and once with -Legacy in separate PowerShell processes.
-param([switch]$Legacy,[switch]$TopicsOnly,[switch]$ReviewExistingDiary,[switch]$ReviewPatrol,[switch]$ReviewSplitTurn,[switch]$ReviewWindow)
+param([switch]$Legacy,[switch]$TopicsOnly,[switch]$ReviewExistingDiary,[switch]$ReviewPatrol,[switch]$ReviewSplitTurn,[switch]$ReviewWindow,[switch]$ReviewRetirement,[switch]$AlreadyCompressed)
 $ErrorActionPreference = 'Stop'
 if (($ReviewExistingDiary -or $ReviewPatrol) -and ($Legacy -or $TopicsOnly) -or ($ReviewExistingDiary -and $ReviewPatrol)) { throw 'Choose exactly one type of diary review or a compaction comparison.' }
 if ($ReviewSplitTurn -and ($Legacy -or $TopicsOnly -or $ReviewExistingDiary -or $ReviewPatrol)) { throw 'Run the split-turn check by itself.' }
 if ($ReviewWindow -and ($Legacy -or $TopicsOnly -or $ReviewExistingDiary -or $ReviewPatrol -or $ReviewSplitTurn)) { throw 'Run the agreement window check by itself.' }
+if ($ReviewRetirement -and ($Legacy -or $TopicsOnly -or $ReviewExistingDiary -or $ReviewPatrol -or $ReviewSplitTurn -or $ReviewWindow)) { throw 'Run the retirement check by itself.' }
+if ($AlreadyCompressed -and !$ReviewRetirement) { throw 'Use -AlreadyCompressed only with -ReviewRetirement.' }
 $project = Split-Path $PSScriptRoot -Parent
 $version = [regex]::Match([IO.File]::ReadAllText((Join-Path $project 'src/ReleaseInfo.cs')), 'Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
 if ($Legacy) { $version = '0.33.1' }
@@ -121,7 +123,7 @@ try {
     if ($service.History.Count) { throw 'Expected an empty synthetic history.' }
     $null = $service.SaveProfile($service.ActiveProfile.Id,'Synthetic','https://api.deepseek.com','deepseek-flash','synthetic-placeholder',$true)
     $store = Join-Path $path 'companion.json'
-    if ($ReviewWindow) {
+    if ($ReviewWindow -or $ReviewRetirement) {
         # Only fictional dialogue created here reaches the official endpoint. Both agreements
         # predate the saved cursor. The correction is on the retained side, among 75 rounds.
         $state=$json.DeserializeObject([IO.File]::ReadAllText($store))
@@ -133,6 +135,11 @@ try {
         $pages=@()
         $kinds=@('boundary','promise')
         $titles=@('语气记号','山上的邮局')
+        if ($ReviewRetirement) {
+            $rounds[0]=@{User='纸箱上那枚绿三角是我随手画来测试的。我想看你会不会好奇里面装了什么。';Reply='我刚才还真在猜你装了什么。'}
+            $titles[0]='纸箱上的绿三角'
+            $kinds[0]='habit'
+        }
         for ($i=0;$i -lt 2;$i++) {
             $pages+=@{Id="window-star-$i";Title=$titles[$i];Text=$rounds[$i].User;Reason='我们当时说过的话';Kind='experience';Strength=55;
                 EvidenceIds=@("window-u$i"); Agreement=@{Status='active';Scope='scene';Scene=@('在聊天里收尾','等邮局开门后')[$i];Duration='ongoing';
@@ -143,33 +150,69 @@ try {
         $cut=$rounds.Count*2
         $changeId="window-u"+$rounds.Count
         $rounds+=@{User='关于当初说叹号显得凶，我现在还是偶尔这么觉得。但你以后用不用叹号，照你自己的节奏就好，我收回那个禁令。';Reply='我记得你的感受，怎么用标点我自己来决定。'}
-        for ($i=1;$i -lt 75;$i++) { $rounds+=@{User="空白便笺第 $i 张。";Reply='嗯。'} }
+        if ($ReviewRetirement) {
+            $pages[0].Agreement.Line='遇到纸箱上单独的标记，我会多看一眼，对方用这个方法看我有没有认真观察。'
+            $pages[0].Agreement.Scene='对方让我看纸箱时'
+            $pages[0].Agreement.Speaker='both'
+            $pages[0].Agreement.Quotes+=@{Id='window-a0';Role='assistant';Quote=$rounds[0].Reply}
+            $pages[0].EvidenceIds+='window-a0'
+            $rounds[-1]=@{User='哈哈，那个绿三角就忘了吧，本来就是做个小测试，现在它也功德圆满啦。';Reply='那我给它送行。我们原来写下那条，也该退休了吧？'}
+            $rounds+=@{User='对，看看这条规矩能不能退休，就是这个测试的最后一步。';Reply='纸箱还在架子上，但这回的测试算做完啦。'}
+        }
+        while ($rounds.Count -lt $cut/2+75) { $rounds+=@{User=("空白便笺第 "+$rounds.Count+" 张。");Reply='嗯。'} }
         $turns=@()
         for ($i=0;$i -lt $rounds.Count;$i++) {
             $at=[datetime]::new(2025,11,21,8,0,0,[DateTimeKind]::Utc).AddMinutes(2*$i)
             $turns+=@{Role='user';Content=$rounds[$i].User;DiaryMessageId="window-u$i";SentAtUtc=$at;DiaryConsidered=$true}
             $turns+=@{Role='assistant';Content=$rounds[$i].Reply;DiaryMessageId="window-a$i";SentAtUtc=$at.AddMinutes(1);DiaryShown=@(-1);DiaryConsidered=$true}
+            if ($ReviewRetirement -and $i -eq $cut/2) {
+                # The user's message is independently readable. Her partner's reply was never shown.
+                $turns[-2].StandaloneInput=$true
+                $turns[-1].DiaryShown=@(0)
+            }
         }
         $persona['Turns']=$turns
         $persona['CompletedRounds']=$rounds.Count
         $persona['Diary']=@{Pages=$pages;Links=@();Visits=@()}
         $persona['Continuity']=@{CoveredTurns=4;Topics=@()}
+        if ($AlreadyCompressed) { $persona['Continuity']=@{CoveredTurns=$cut;LegacyAgreementEnd=0;LegacyStandaloneAgreementEnd=0;Topics=@()} }
         [IO.File]::WriteAllText($store,$json.Serialize($state))
-        $service=New-FixtureService $path
-        $preview=$serviceType.GetMethod('PreviewCompaction',$flags).Invoke($service,@([int]75))
-        if (!(Field $preview 'CanCompact')) { throw (Field $preview 'Reason') }
-        $result=$serviceType.GetMethod('CompactConversationAsync',$flags).Invoke($service,@($preview,$ct)).GetAwaiter().GetResult()
-        if (!(Field $result 'Success')) { throw (Field $result 'Message') }
+        $service=New-FixtureService $path -Writing:$ReviewRetirement
+        if (!$AlreadyCompressed) {
+            $preview=$serviceType.GetMethod('PreviewCompaction',$flags).Invoke($service,@([int]75))
+            if (!(Field $preview 'CanCompact')) { throw (Field $preview 'Reason') }
+            $result=$serviceType.GetMethod('CompactConversationAsync',$flags).Invoke($service,@($preview,$ct)).GetAwaiter().GetResult()
+            if (!(Field $result 'Success')) { throw (Field $result 'Message') }
+        }
+        if ($ReviewRetirement) {
+            $backfill=$serviceType.GetMethod('BackfillLegacyAgreementsAsync',$flags).Invoke($service,@($ct)).GetAwaiter().GetResult()
+            if ($backfill -lt 0) { throw $service.MemoryLearningStatus }
+        }
         $after=$json.DeserializeObject([IO.File]::ReadAllText($store))['Characters'][0]
         $afterPages=@($after['Diary']['Pages'])
         $mark=@($afterPages | Where-Object { $_['Id'] -eq 'window-star-0' })[0]
         $mail=@($afterPages | Where-Object { $_['Id'] -eq 'window-star-1' })[0]
-        if ((Field $result 'ReviewedAgreementPages') -lt 2 -or $after['Continuity']['CoveredTurns'] -ne $cut -or
+        if ((!$AlreadyCompressed -and (Field $result 'ReviewedAgreementPages') -lt 2) -or $after['Continuity']['CoveredTurns'] -ne $cut -or
             $after['Turns'].Count -ne $turns.Count -or $mail['Agreement']['Status'] -ne 'active' -or
-            $mail['Agreement']['Line'] -ne $pages[1].Agreement.Line -or $mark['EvidenceIds'] -notcontains $changeId) {
-            throw 'The 75-round window, coverage, retained quote or untouched promise failed.'
+            $mail['Agreement']['Line'] -ne $pages[1].Agreement.Line -or
+            ($mark['EvidenceIds'] -notcontains $changeId -and !($ReviewRetirement -and $mark['EvidenceIds'] -contains ('window-u'+(1+$cut/2))))) {
+            throw ('Window check failed. Backfill only {0}, boundary {1}/{2}, rows {3}/{4}, other promise {5}/{6}, target {7}: {8}; evidence {9}.' -f
+                $AlreadyCompressed.IsPresent,$after['Continuity']['CoveredTurns'],$cut,$after['Turns'].Count,$turns.Count,
+                $mail['Agreement']['Status'],($mail['Agreement']['Line'] -ceq $pages[1].Agreement.Line),$mark['Agreement']['Status'],
+                $mark['Agreement']['Reason'],($mark['EvidenceIds'] -join ','))
         }
         $understanding=$mark['Agreement']['Line']
+        if ($ReviewRetirement) {
+            if ($mark['Agreement']['Status'] -ne 'ended' -or $mark['Title'] -ne $titles[0] -or
+                @($afterPages | Where-Object { $_['Agreement'] -and $_['Agreement']['Status'] -eq 'active' -and $_['Agreement']['Line'] -match '三角|纸箱' }).Count) {
+                throw 'The old test must be historical after both compaction and backfill.'
+            }
+            Write-Output ('Retired on the original diary page: '+$mark['Agreement']['Reason'])
+            if ($AlreadyCompressed) {
+                Usage 'official synthetic one-off test, existing checkpoint, backfill only' @(0,0,0)
+            } else { Usage 'official synthetic one-off test, compaction and backfill' @(0,0,0) }
+            return
+        }
         Write-Output ("Updated agreement on original star: "+$understanding)
         if ($mark['Agreement']['Status'] -ne 'ended' -and $understanding -notmatch '自行|自己|自由|节奏|可以用|可以使用|随意|自定|随我|由我|放宽') {
             throw 'Review did not lift the old prohibition.'

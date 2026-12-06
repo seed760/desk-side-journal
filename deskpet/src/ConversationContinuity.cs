@@ -20,6 +20,7 @@ namespace ZhihuPet
         internal long OriginalDiaryRevision;
         internal int ReviewedAgreementPages;
         internal int? AgreementReviewPermissionRevision;
+        internal string ReviewedAgreementWindow;
     }
 
     internal sealed class ConversationTopic

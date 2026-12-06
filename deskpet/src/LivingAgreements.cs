@@ -85,7 +85,7 @@ namespace ZhihuPet
             "可在某页附 agreement，省略就保留旧理解。问自己：对方只说『晚安』时也需要知道吗？边界/称呼可由一方提出；未答的提议、玩笑、举例、引文不要变成承诺。"+
             "注明谁实际说过，保留偏好与许可的分寸，特别是改口、适用对象、一次性例外、由谁主动和结束条件。相同事情续原页；合并时把被替代页标 ended，同时保留前因。"+
             "先辨清当时是在说明工具能力、发出邀请、自己的感受，还是真的承担了以后要做的事。只有后者能作为承诺。"+
-            "复看时分别判断：今天还适用在哪？哪句话、日期或已经发生的事情支持修改？结束后想保留什么感受？有歧义时等什么自然的机会再确认？仅因没人再提不能判定失效。"+
+            "复看时问：今天还适用在哪？哪句话或事情支持修改？有歧义时等什么机会确认？仅因没人再提不能判定失效。结束旧约定只需 status=ended、reason、quotes，引用当事人后来撤回或兑现的原话。"+
             "下面是写进某一页的 agreement 对象的完整示例；英文键和枚举值请照用，s1 和引文都换成本次实际材料。"+
             "{\"status\":\"active\",\"scope\":\"daily\",\"duration\":\"ongoing\",\"kind\":\"habit\",\"speaker\":\"user\","+
             "\"line\":\"我现在对这件事的理解\",\"scene\":\"\",\"until\":null,\"reason\":\"我为什么这样记\","+
@@ -102,7 +102,7 @@ namespace ZhihuPet
         private const string AgreementMeaningPrompt =
             "检查以后会影响相处的默契：两人给普通小事起的名字、约好的暗号、表达过的习惯和交给对方的选择权。"+
             "一次明确给出的许可也可以成立。对方先讲偏好，后来让你自己选，可以同时记下他的感受和你仍有的自由。"+
-            "回顾一个外号或问你还记不记得，只能帮助找回那件事；它的含义要回到当时说明或改口的原话里找。";
+            "回顾外号可以找回当时的约定；给已做完的事起名、解释用意、追问为何还在清单，本身没有要求以后照做。要重新生效，需有新的承诺、许可、要求或默契。";
 
         private sealed class AgreementDraft
         {
@@ -168,6 +168,18 @@ namespace ZhihuPet
 
         private static string CheckAgreement(LivingAgreement a,DiaryPage old,HashSet<string> sources,DiaryArchive archive)
         {
+            // Closing an existing agreement changes its status, not who originally made it.
+            // The speaker reporting its fulfilment or withdrawing their request can be different.
+            var previous=old==null ? null : old.Agreement;
+            bool closing=previous!=null && a.Status=="ended";
+            if (closing) {
+                a.Kind=a.Kind??previous.Kind;
+                a.Scope=a.Scope??previous.Scope;
+                a.Duration=a.Duration??previous.Duration;
+                a.Scene=a.Scene??previous.Scene;
+                a.Speaker=previous.Speaker??a.Speaker;
+                a.Line=a.Line??previous.Line;
+            }
             DateTime end;
             var errors=new List<string>();
             if (a.DeadlineClock!=null) {
@@ -223,9 +235,11 @@ namespace ZhihuPet
             if (a.Signals!=null && (a.Signals.Count>4 || a.Signals.Any(signal=>!DiaryField(signal,60) ||
                 !a.Quotes.Any(q=>archive.Evidence[q.Id].Text.Contains(signal)))))
                 return "暗号要来自所引当事人的原句，可留空，也可填最多四个。";
-            if (a.Speaker=="both" ? who.Count!=2 : !who.Contains(a.Speaker)) return "约定说话人需要对应的原话；只有一方说过，不能填双方已答应。";
+            bool sameAttribution=closing && a.Speaker==previous.Speaker;
+            if (!sameAttribution && (a.Speaker=="both" ? who.Count!=2 : !who.Contains(a.Speaker)))
+                return "约定说话人需要对应的原话；只有一方说过，不能填双方已答应。";
             var direct=a.Quotes.Where(q=>IndependentAgreementQuote(q,old,archive)).Select(q=>archive.Evidence[q.Id]).ToList();
-            if (direct.Count==0 || a.Speaker=="both" && !direct.Any(e=>e.Role=="user"))
+            if (direct.Count==0 || !sameAttribution && a.Speaker=="both" && !direct.Any(e=>e.Role=="user"))
                 return "只重复自己从旧日记读来的话，不能形成新的相处约定。";
             if (old!=null && old.Agreement!=null && old.Agreement.Quotes!=null) {
                 int last=old.Agreement.Quotes.Select(q=>archive.Evidence[q.Id].Order).DefaultIfEmpty(-1).Max();
@@ -292,7 +306,7 @@ namespace ZhihuPet
                 budget-=cost; seen.Add(cue); content.Add(row); result.Pages.Add(p);
                 result.Decisions[p.Id]=p.Agreement.Scope=="daily" ? "作为平日默契带入" : "列出场景，由她按眼前情况决定";
             }
-            if (content.Count>0 || overflow.Count>0) result.Text="\n【我如今对相处的理解】目录是整理时的理解。原话里后来放宽、改口或撤回，以较晚的原话为准。限场景的只在适用时采用。"+
+            if (content.Count>0 || overflow.Count>0) result.Text="\n【我如今对相处的理解】你在压缩或补查时另读材料修订约定；聊天时可以查阅。清单只显示现状，无法据此断定上次是否有意保留。后来放宽、改口或撤回，以较晚的原话为准。限场景的只在适用时采用。"+
                 (tools ? "可用 open_diary 按页号翻原话。" : "")+"\n"+
                 String.Join("\n",content)+(overflow.Count==0 ? "" : "\n本轮未列 "+String.Join("、",overflow.GroupBy(k=>k)
                     .Select(g=>(g.Key=="boundary" ? "边界" : g.Key=="habit" ? "习惯" : g.Key=="permission" ? "许可" : "承诺")+g.Count()))+

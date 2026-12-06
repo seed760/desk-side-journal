@@ -103,9 +103,15 @@ namespace ZhihuPet
                 var next = await Task.Run(() => service.PreviewCompaction(rounds));
                 if (current != version) return;
                 preview = next;
-                counts.Text = "整理较早的 " + next.CompactRounds + " 轮，保留最近 " + next.KeepRounds + " 轮原话";
-                savings.Text = "原话换成短记，预计少送约 " + Amount(next.EstimatedSavedTokens) + " 个输入 token。约定目录和工具的实际变化另计。";
-                message.Text = next.Reason ?? "这是本机估算。点「开始整理」才会调用模型，长对话可能分几次整理。费用还取决于缓存命中情况。";
+                counts.Text = next.ReviewOnly ? "保留当前 " + next.KeepRounds + " 轮原话" :
+                    "整理较早的 " + next.CompactRounds + " 轮，保留最近 " + next.KeepRounds + " 轮原话";
+                savings.Text = next.ReviewOnly ? "本次无需压短对话。有待复核的约定时，可以单独核对。" :
+                    "原话换成短记，预计少送约 " + Amount(next.EstimatedSavedTokens) + " 个输入 token。约定目录和工具的实际变化另计。";
+                if (next.ReviewOnly && next.CanCompact) {
+                    execute.Content="只复核约定"; AutomationProperties.SetName(execute,"只复核约定");
+                }
+                message.Text = next.Reason ?? (next.ReviewOnly ? "点「只复核约定」才会调用模型。复核时她会结合近期原话判断哪些约定仍然有效。" :
+                    "这是本机估算。点「开始整理」才会调用模型，长对话可能分几次整理。费用还取决于缓存命中情况。");
                 execute.IsEnabled = next.CanCompact;
             }
             catch (Exception ex) {
@@ -124,8 +130,9 @@ namespace ZhihuPet
             var source = new CancellationTokenSource();
             running = source; keep.IsEnabled = execute.IsEnabled = false;
             dismiss.Content = "取消整理"; AutomationProperties.SetName(dismiss, "取消整理");
-            counts.Text = "正在整理 " + preview.CompactRounds + " 轮较早的问答…"; savings.Text = "";
-            message.Text = "可以取消。整理完成后才保存新的短记和进度。已送到接口的批次可能产生用量。";
+            counts.Text = preview.ReviewOnly ? "正在用近期原话复核生效约定…" : "正在整理 " + preview.CompactRounds + " 轮较早的问答…"; savings.Text = "";
+            message.Text = preview.ReviewOnly ? "可以取消。复核完成后一起保存约定的变化。已送到接口的批次可能产生用量。" :
+                "可以取消。整理完成后才保存新的短记和进度。已送到接口的批次可能产生用量。";
             try {
                 var selected = preview;
                 var result = await Task.Run(() => service.CompactConversationAsync(selected, source.Token));
@@ -134,8 +141,9 @@ namespace ZhihuPet
                     (result.Estimated ? "整理用量（含估算）" : "整理用量（接口实测）") + " · 输入 " + Amount(result.InputTokens) +
                     "，输出 " + Amount(result.OutputTokens) + " token，共 " + result.Requests + " 次调用。";
                 if (result.Success) {
-                    counts.Text = "已整理 " + selected.CompactRounds + " 轮，保留最近 " + selected.KeepRounds + " 轮原话";
-                    savings.Text = "原话换成这份短记，估计少送约 " + Amount(result.EstimatedSavedTokens) + " 个输入 token。约定目录和工具的实际变化另计。";
+                    counts.Text = selected.ReviewOnly ? "约定复核完成，保留 " + selected.KeepRounds + " 轮原话" :
+                        "已整理 " + selected.CompactRounds + " 轮，保留最近 " + selected.KeepRounds + " 轮原话";
+                    savings.Text = selected.ReviewOnly ? "" : "原话换成这份短记，估计少送约 " + Amount(result.EstimatedSavedTokens) + " 个输入 token。约定目录和工具的实际变化另计。";
                     string agreements = "本次复核 " + result.ReviewedAgreementPages + " 页约定，写入或更新 " + result.UpdatedAgreements + " 处，其中 " + result.ActiveUpdatedAgreements + " 处当前生效。";
                     if (result.PendingAgreementSources > 0)
                         agreements += "还有 " + result.PendingAgreementSources + " 条可读原话待核对，可到「设置 → 用量」点「补查旧约定」。";

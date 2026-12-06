@@ -87,7 +87,7 @@ namespace ZhihuPet
                     "每隔一天开始一轮，在线时分批接着看。", "每隔六小时开始一轮，在线时分批接着看。" });
             BuildDiaryReviewLimit(diary);
             diary.Children.Add(Paper.Text("日记超出上限时，至少四分之三的名额留给等得最久的页，其余优先看最近有新出处或由你改过的页。",12,Paper.Soft));
-            var note = Paper.Text("巡检频率和每轮覆盖页数会影响后期的记忆召回和聊天选题。回看得越及时，旧事的分数和连线就越早有机会更新，她也可能更早想起相关的话题。还没有分数的旧手记会分批重读。压缩时她核对将移出的约定，早期压过或需要来源授权的原话可点「补查旧约定」。", 12, Paper.Soft);
+            var note = Paper.Text("巡检频率和每轮覆盖页数会影响后期记忆召回和聊天选题。还没有分数的旧手记会分批重读。「补查旧约定」会先查以前压缩过的原话，再用近期已保存的聊天复核有效约定。", 12, Paper.Soft);
             diary.Children.Add(note);
             var status = Paper.Text(service.MemoryLearningStatus, 12, Paper.Soft);
             var review = Paper.Button("现在整理", null);

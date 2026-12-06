@@ -10,12 +10,12 @@ namespace ZhihuPet
     {
         private const string ReviewAgreementPrompt =
             "【约定复核】只返回 JSON 对象。聊天即将压缩。读 conversation 里双方按时间排好的原话，逐一考虑 catalog 里的每项。retained=true 的话将继续留在聊天里，和移出的原话一样可以作证。" +
-            "只改这次有真实进展的约定，例如兑现、改口、误解、后来给的自由；未提、含糊和暂时的感受都可以原样保留。旧短记只帮助理解，不能充当引文。" +
+            "问今后还要遵守什么。旧目录可能把一次尝试写成长期习惯，回到原话看有无约好下次照做。事情已完成或当事人请你放下，物件还在、后来又谈起，都不妨碍结束约定并留下经历。没再提起本身不能判为结束。旧短记仅供理解。" +
             "如果对方仍在意某件事，同时明确把选择权给你，把当初的感受和现在的自由两层都记入 line 或 care，新许可可以在原页继续生效。若只是撤回或已经兑现，就按实际情况结束。" +
             "需要具体来历时先返回 {\"open\":[\"d1\"]}，一次打开本组一页，分段从 quote_offset=0 开始。后一次打开会替换上一次展示的引句。资料不足、无变化直接返回 {\"agreements\":[]}。" +
             "修改请返回 {\"agreements\":[{\"page\":\"d1\",\"agreement\":{...}}]}，只选当前目录已有页。必须引一条本批 conversation 的 r 编号，当事人较晚的放宽或撤回优先。" +
             "revise_story=true 是这次刚写的新日记。如果后文纠正了原判断，可以在 page 旁同时写 title、text、catalog_line（90字以内），用你的话记最终理解。" +
-            "agreement 的 status(active/ended)、scope(daily/scene)、duration(ongoing/once)、kind(boundary/promise/habit/permission)、speaker(user/assistant/both)、line(140字内)、reason(200字内)、quotes:[{id,quote}] 均依实际原话。" +
+            "结束已有约定的 agreement 只需 status=ended、reason、quotes:[{id,quote}]，保留原承诺人，引用后来撤回或兑现的人说的话。其余变更填 status(active/ended)、scope(daily/scene)、duration(ongoing/once)、kind(boundary/promise/habit/permission)、speaker(user/assistant/both)、line(140字内)、reason(200字内)、quotes。" +
             "active 的 daily 要用 daily_basis:{id,quote} 证明平日适用；scene 须填 scene。保留适用期限 until（北京 yyyy-MM-dd HH:mm），相对时间可用 deadline:{source,days,clock}。保留以前的感受可给 care:{id,quote}，明确撤回它用 release_care。引用本批 r 或实际打开的 e，quote 逐字摘取。" +
             "若 can_discard 为真，且前期草稿误立或误改了约定，可额外返回 discard:[{page,source,quote,reason}]，引用当前 r 原话。只撤本次草稿，压缩前已存在的约定恢复原样。曾经成立后来取消的约定应标 ended，保留经历。" +
             "分段时按眼前证据修订，有后续还会再核对。若 phase 显示待撤草稿，后续有新依据可重新提交 agreement。道听途说和工具输出不能作证。";
@@ -48,7 +48,7 @@ namespace ZhihuPet
             internal object Card()
             {
                 var a=Current.Agreement;
-                return new {page=Alias,title=Current.Title,line=a.Line,scene=a.Scene,speaker=a.Speaker,kind=a.Kind,
+                return new {page=Alias,title=Current.Title,line=a.Line,scene=a.Scene,speaker=a.Speaker,kind=a.Kind,duration=a.Duration,
                     scope=a.Scope,until=a.Until,status=a.Status,phase=Discard ? "待撤草稿" : Draft ? "本次草稿" : "先前约定",
                     can_discard=CanDiscard,revise_story=Original==null,prior=Draft && Original!=null && Original.Agreement!=null ?
                         new {line=Original.Agreement.Line,status=Original.Agreement.Status} : null};

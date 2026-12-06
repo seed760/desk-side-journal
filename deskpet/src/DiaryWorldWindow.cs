@@ -423,13 +423,14 @@ namespace ZhihuPet
         private void ShowPage(DiaryPage item)
         {
             if(item.NotebookSource!=null) { ShowNotebookPage(item); return; }
-            Subheading(Stamp(item.UpdatedAtUtc,"yyyy年 M月d日")+"　/　"+DiaryTraits.Labels(item));
+            var agreement=item.Agreement;
+            string status=agreement==null ? "" : "　/　约定"+(agreement.InForce(agreementTimeUtc) ? "生效中" : agreement.Label());
+            Subheading(Stamp(item.UpdatedAtUtc,"yyyy年 M月d日")+"　/　"+DiaryTraits.Labels(item)+status);
             Section(item.Title); Paragraph(item.Text);
             Subheading(DiarySky.Band(item.Strength)+"　"+item.Strength+"%"+(String.IsNullOrWhiteSpace(item.State) ? "" : "　·　"+item.State));
             if(!String.IsNullOrWhiteSpace(item.Reason)) Paragraph(item.Reason);
-            var agreement=item.Agreement;
             if(agreement!=null) {
-                Subheading("如今怎样相处　·　"+agreement.Label());
+                Subheading((agreement.InForce(agreementTimeUtc) ? "如今怎样相处" : "当时的约定")+"　·　"+agreement.Label());
                 Paragraph(agreement.Cue());
                 if(!String.IsNullOrEmpty(agreement.Until)) Paragraph("截至北京时间 "+agreement.Until);
                 Paragraph(agreement.Reason);

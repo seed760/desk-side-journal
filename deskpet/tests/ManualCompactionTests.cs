@@ -345,8 +345,11 @@ internal static class ManualCompactionTests
         const string after="后来我想了想，你可以按照自己的节奏来。";
         string[] promises={"我答应寄一张明信片。","我答应下次借你那本书。"};
         const string cancelBoth="这两个承诺都取消吧。";
-        owner.Turns[0].Content=before+"。"+String.Join("",promises);
+        const string together="下次我们互相借一本书吧。";
+        owner.Turns[0].Content=before+"。"+promises[0]+together;
         owner.Turns[0].DiaryMessageId="before-the-checkpoint";
+        owner.Turns[1].Content=promises[1];
+        owner.Turns[1].DiaryMessageId="her-old-promise";
         owner.Turns[10].Content=cancelBoth;
         owner.Turns[10].DiaryMessageId="cancel-both";
         owner.Turns[12].Content=after;
@@ -373,7 +376,15 @@ internal static class ManualCompactionTests
             if (i==0) page.Agreement.Care=originalQuote;
             if (i==1 || i==2) {
                 page.Agreement.Kind="promise"; page.Agreement.Line=promises[i-1];
-                page.Agreement.Quotes=new List<AgreementQuote>{new AgreementQuote {Id=originalQuote.Id,Role="user",Quote=promises[i-1]}};
+                var origin=i==1 ? owner.Turns[0] : owner.Turns[1];
+                page.EvidenceIds=new List<string>{origin.DiaryMessageId};
+                page.Agreement.Speaker=origin.Role;
+                page.Agreement.Quotes=new List<AgreementQuote>{new AgreementQuote {Id=origin.DiaryMessageId,Role=origin.Role,Quote=promises[i-1]}};
+                if (i==2) {
+                    page.Agreement.Speaker="both";
+                    page.EvidenceIds.Add(originalQuote.Id);
+                    page.Agreement.Quotes.Add(new AgreementQuote {Id=originalQuote.Id,Role="user",Quote=together});
+                }
             }
             if (i==14) page.ContextAccess=new ChatEntry {ReadingScope="revoked-test-account"};
             owner.Diary.Pages.Add(page);
@@ -432,8 +443,7 @@ internal static class ManualCompactionTests
                 line=newLine,reason="后来他给我自由。",quotes=new[]{new {id=source,quote=after}}}}};
             var both=Rows(body,"conversation").Single(row=>((string)row["words"]).Contains(cancelBoth));
             foreach (var promised in shelf.Where(p=>Equals(p["kind"],"promise")))
-                changes.Add(new {page=promised["page"],agreement=new {status="ended",scope="scene",scene="下次见面时",kind="promise",
-                    speaker="user",line=promised["line"]+"已取消。",reason="他明确取消了这两件事。",quotes=new[]{new {id=both["id"],quote=cancelBoth}}}});
+                changes.Add(new {page=promised["page"],agreement=new {status="ended",speaker="user",reason="他明确取消了这两件事。",quotes=new[]{new {id=both["id"],quote=cancelBoth}}}});
             return Json.Serialize(new {agreements=changes});
         };
         var completed=pet.CompactConversationAsync(plan,CancellationToken.None).GetAwaiter().GetResult();
@@ -446,8 +456,10 @@ internal static class ManualCompactionTests
             saved.Turns[12].Content==after && changed.Revisions.Count==1,
             "The same old star keeps its earlier care and quotes a retained user message without moving the raw chat cursor past it.");
         var ended=saved.Diary.Pages.Where(p=>p.Agreement.Kind=="promise").ToList();
-        Check(ended.Count==2 && ended.All(p=>p.Agreement.Status=="ended" && p.Agreement.Quotes.Single().Id=="cancel-both"),
-            "Two different existing promises can both end on the same authentic sentence without collapsing the two pages.");
+        Check(ended.Count==2 && ended.All(p=>p.Agreement.Status=="ended" && p.Agreement.Quotes.Single().Id=="cancel-both" &&
+            p.Agreement.Quotes.Single().Role=="user" && p.Text=="曾经的经历" && p.Revisions.Count==1) &&
+            ended.Single(p=>p.Agreement.Line==promises[1]).Agreement.Speaker=="both",
+            "One party can retire two promises with a single later sentence while the original speakers, diary pages and revisions survive.");
         account.SetProfileAccess("favorites",false);
         var visible=pet.GetDiaryWorld("default").Pages;
         Check(visible.Any(p=>p.Id==changed.Id) && visible.All(p=>p.Title!=privatePage),"Revocation hides only the account-bound star.");

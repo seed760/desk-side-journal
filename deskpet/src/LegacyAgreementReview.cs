@@ -65,6 +65,19 @@ namespace ZhihuPet
             return batch.Sources.Concat(batch.Previous.Where(e=>partners.Contains(e.Id))).OrderBy(e=>e.Order).ToList();
         }
 
+        // A backfill can rediscover the original promise after its own page has been retired.
+        // Its active revision still carries the original exact quotes even when the current one
+        // cites only the later withdrawal. Opening a new page must not bypass that history.
+        private static bool RepeatsRetiredAgreement(LivingAgreement proposed,DiaryPage target,DiaryArchive archive)
+        {
+            if (!proposed.InForce(DateTime.UtcNow)) return false;
+            var quotes=proposed.Quotes;
+            return archive.Pages.Values.Where(p=>p!=target && p.Agreement!=null && !p.Agreement.InForce(DateTime.UtcNow))
+                .Any(p=>(p.Revisions??new List<DiaryRevision>()).Where(r=>r!=null).Select(r=>r.Agreement).Concat(new[]{p.Agreement})
+                    .Any(a=>a!=null && a.Kind==proposed.Kind && a.Quotes!=null && quotes.All(q=>
+                        a.Quotes.Any(old=>old!=null && old.Id==q.Id && old.Quote==q.Quote))));
+        }
+
         internal DiaryWorkBatch GetLegacyAgreementBatch(string personaId)
         { return NextLegacyAgreementBatch(personaId,null); }
 
@@ -167,8 +180,20 @@ namespace ZhihuPet
                         learningStatus=counts()+"另有 "+retryLater.Count+" 条未完成，再点补查会从这些原话继续。"+lastFailure;
                         return -1;
                     }
-                    learningStatus=checkedSources==0 ? "目前没有需要补查的已压缩原话。" : counts();
-                    return changes;
+                    string backfillStatus=checkedSources==0 ? "目前没有需要补查的已压缩原话。" : counts();
+                    var preview=BuildCompactionPreview(Int32.MaxValue,true);
+                    if (preview.NoReviewPending) { learningStatus=backfillStatus+preview.Reason; return changes; }
+                    if (!preview.CanCompact || preview.Model.PersonaId!=state.PersonaId || preview.Model.PersonaRevision!=state.PersonaRevision) {
+                        learningStatus=backfillStatus+"近期原话尚未复核。"+(preview.Reason??"人设已更换。"); return -1;
+                    }
+                    learningStatus=backfillStatus+"正在用近期原话复核生效约定。";
+                    if (progress!=null) progress.Report(learningStatus);
+                    var review=await CompactConversationAsync(preview,ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    if (!review.Success) { learningStatus=backfillStatus+review.Message; return -1; }
+                    learningStatus=backfillStatus+"另用近期原话复核 "+review.ReviewedAgreementPages+" 页，更新 "+review.UpdatedAgreements+
+                        " 处，其中 "+review.ActiveUpdatedAgreements+" 处仍生效。";
+                    return changes+review.UpdatedAgreements;
                 } catch (OperationCanceledException) { throw; }
                 catch (Exception ex) {
                     // This user-initiated job can stop between its atomic batches. Let the window

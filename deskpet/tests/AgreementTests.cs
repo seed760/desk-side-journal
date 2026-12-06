@@ -281,6 +281,12 @@ namespace ZhihuPet
                     "Reopening starts at the unresolved sources without repeating the accepted batch.");
                 return "{\"pages\":[],\"links\":[]}";
             });
+            api.Steps.Enqueue(m=>{
+                var input=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                Check(Rows(input,"catalog").Length==1 && Rows(input,"conversation").All(r=>Equals(r["retained"],true)),
+                    "After legacy sources are checked the recovered page is compared with the retained conversation.");
+                return "{\"agreements\":[]}";
+            });
             Check(resumed.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==0 &&
                 resumed.GetDiaryWorld(who).Pages.Count==1 && resumed.GetLegacyAgreementBatch(who).Sources.Count==0 && api.Steps.Count==0,
                 "Background-only refusals never become extra stars; an explicit empty decision completes those sources.");
@@ -329,11 +335,82 @@ namespace ZhihuPet
                         line="在信里画不画羽毛由我决定。",reason="他当时说过，后来也提起过。",
                         quotes=new[]{new {id=original["id"],quote=permission},new {id=current["id"],quote=reminder}}}}},links=new object[0]});
             });
+            api.Steps.Enqueue(m=>{
+                var input=(string)m.Last()["content"];
+                Check(input.Contains("留在窗口") && !input.Contains("受限原话"),"Only the second pass reads the permitted retained window.");
+                return "{\"agreements\":[]}";
+            });
             Check(pet.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==1,pet.MemoryLearningStatus);
             var saved=CompanionService.ReadState(file).Character(owner.Id);
             Check(saved.Diary.Pages.Single().Agreement.Quotes.Select(q=>q.Id).SequenceEqual(new[]{"q0","q7"}) &&
                 saved.Diary.LegacyAgreementSources.SequenceEqual(new[]{"q7"}) && api.Steps.Count==0,
                 "A recalled agreement keeps its original evidence without moving the progress of other batches.");
+        }
+
+        private static void ReviewWithoutMovingCursor(string dir,Api api)
+        {
+            var pet=new CompanionService("同桌",dir);
+            pet.SaveProfile(null,"回环","http://127.0.0.1:8140","diary-test","",true);
+            string path=Path.Combine(dir,"companion.json"),who=pet.ActivePersona.Id;
+            var state=CompanionService.ReadState(path); var owner=state.Character(who);
+            var words=new[]{"这几天检查桌上的纸鹤。","以后寄到门房就好。","今天天气很好。"};
+            for (int i=0;i<words.Length;i++) {
+                owner.Turns.Add(new ChatEntry{Role="user",Content=words[i],DiaryMessageId="q"+i,SentAtUtc=DateTime.UtcNow.AddDays(-3+i)});
+                owner.Turns.Add(new ChatEntry{Role="assistant",Content="好。",DiaryMessageId="a"+i,DiaryShown=new[]{-1}});
+            }
+            owner.CompletedRounds=3;
+            owner.Continuity=new ConversationContinuity{CoveredTurns=4,Text="两件旧事。",LegacyAgreementEnd=0};
+            owner.Diary=new StoredDiary();
+            for (int i=0;i<2;i++) owner.Diary.Pages.Add(new DiaryPage{Id="sheet-"+i,Title="原来的经历"+i,Text="记录经过，并保留它。",Kind="experience",Strength=55,
+                EvidenceIds=new List<string>{"q"+i},Agreement=new LivingAgreement{Status="active",Speaker="user",Kind="promise",Scope="scene",Duration="once",
+                    Scene="这一次",Line=words[i],Reason="他开口约定了。",Quotes=new List<AgreementQuote>{new AgreementQuote{Id="q"+i,Role="user",Quote=words[i]}}}});
+            File.WriteAllText(path,Json.Serialize(state));
+            var preview=pet.PreviewCompaction(75);
+            Check(preview.CanCompact && preview.ReviewOnly && preview.CompactRounds==0 && preview.KeepRounds==1,
+                "Keeping all available rounds still enables an agreement-only review.");
+            api.Steps.Enqueue(m=>"{\"agreements\":[]}");
+            var review=pet.CompactConversationAsync(preview,CancellationToken.None).GetAwaiter().GetResult();
+            Check(review.Success && review.Requests==1 && review.ReviewedAgreementPages==2 && review.UpdatedAgreements==0,
+                "An unchanged decision records a real review without writing summaries: "+review.Message);
+            state=CompanionService.ReadState(path); owner=state.Character(who);
+            Check(owner.Continuity.CoveredTurns==4 && owner.Continuity.Text=="两件旧事。" &&
+                pet.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==0 &&
+                pet.MemoryLearningStatus.Contains("已经一起复核"),"Repeat uses no model request and leaves the original cursor and text intact.");
+            string release="纸鹤的测试做完了，以后不用检查了。";
+            owner.CompletedRounds++;
+            owner.Turns.Add(new ChatEntry{Role="user",Content=release,DiaryMessageId="release"});
+            owner.Turns.Add(new ChatEntry{Role="assistant",Content="好呀。",DiaryShown=new[]{-1},DiaryMessageId="ack"});
+            File.WriteAllText(path,Json.Serialize(state));
+            api.Steps.Enqueue(m=>{
+                var d=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                var row=Rows(d,"conversation").Single(r=>((string)r["words"]).Contains(release));
+                var card=Rows(d,"catalog").Single(p=>Equals(p["line"],words[0]));
+                return Json.Serialize(new {agreements=new[]{new {page=card["page"],agreement=new {status="ended",
+                    reason="他说测试做完了。",quotes=new[]{new {id=row["id"],quote=release}}}}}});
+            });
+            Check(pet.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==1 &&
+                pet.MemoryLearningStatus.Contains("复核 2 页"),"Even with zero unchecked old lines, the new release is sent: "+pet.MemoryLearningStatus);
+            var saved=pet.GetDiaryWorld(who);
+            Check(saved.Pages.Single(p=>p.Id=="sheet-0").Agreement.Status=="ended" && saved.Pages.Single(p=>p.Id=="sheet-1").Agreement.Status=="active" &&
+                saved.Pages.Single(p=>p.Id=="sheet-0").Text=="记录经过，并保留它。" && !pet.PreviewCompaction(75).CanCompact &&
+                pet.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==0 && api.Steps.Count==0,
+                "Ending one page leaves its history, the unrelated promise, and a persisted post-review watermark.");
+            state=CompanionService.ReadState(path); state.Character(who).Continuity.DeferredAgreementSources=new List<string>{"q0"};
+            File.WriteAllText(path,Json.Serialize(state));
+            api.Steps.Enqueue(m=>{
+                var d=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                var q=Rows(d,"sources").Single(x=>Equals(x["text"],words[0]));
+                return Json.Serialize(new {pages=new[]{new{id="p1",title="旧事重现",text="还要查",strength=53,
+                    agreement=new{status="active",speaker="user",scope="scene",scene="这一次",kind="promise",duration="once",line=words[0],
+                        reason="重读到当年的原话",quotes=new[]{new{id=q["id"],quote=words[0]}}}}},links=new object[0]});
+            });
+            api.Steps.Enqueue(m=>{
+                var d=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                Check(Convert.ToString(d["correction"]).Contains("后来结束"),"The duplicate is rejected with a reason: "+d["correction"]);
+                return "{\"pages\":[],\"links\":[]}";
+            });
+            Check(pet.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==0 && pet.GetDiaryWorld(who).Pages.Count==2,
+                "Revisiting the original promise cannot create a second active star from its retired original evidence: "+pet.MemoryLearningStatus);
         }
 
         private static void ResumableSweep(string dir,Api api)
@@ -640,6 +717,7 @@ namespace ZhihuPet
                     PartialReview(Path.Combine(dir,"partial-review"),api);
                     DeferredReplyRecovery(Path.Combine(dir,"deferred-replies"),api);
                     FindMeaningAcrossBatches(Path.Combine(dir,"originals"),api);
+                    ReviewWithoutMovingCursor(Path.Combine(dir,"window-review"),api);
                     ResumableSweep(Path.Combine(dir,"resume-review"),api);
                     CappedSweep(Path.Combine(dir,"capped-review"),api);
                     PermissionChange(Path.Combine(dir,"scoped"));
