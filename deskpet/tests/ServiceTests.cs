@@ -1153,10 +1153,12 @@ internal static class ServiceTests
             var requests = new List<string>();
             api.Status = "200 OK";
             bool failForeground = true;
+            const string updatedRule = "她了解我的标点偏好，也可以按自己的节奏选择句尾。";
             api.Respond = wire => {
                 requests.Add(wire);
                 bool summary = wire.Contains("【整理请求】");
-                if (!summary && failForeground) api.Status = "503 Service Unavailable";
+                bool review = wire.Contains("【约定复核】");
+                if (!summary && !review && failForeground) api.Status = "503 Service Unavailable";
                 string answer = summary ? wire.Contains("露台花盆在二楼") && !wire.Contains("两人未约定时间") ?
                     TopicFixture("new","露台花盆","用户说露台花盆在二楼。两人未约定时间。","r1") : "{\"topics\":[],\"agreements\":[]}" : "记得花盆。";
                 if (summary && wire.Contains("平时少用句号") && !wire.Contains("两人未约定时间")) {
@@ -1167,15 +1169,30 @@ internal static class ServiceTests
                             reason="对方说得很清楚。",quotes=new[]{quote},daily_basis=quote}}};
                     answer=new JavaScriptSerializer().Serialize(fixture);
                 }
+                if (review) {
+                    var serializer=new JavaScriptSerializer();
+                    var request=(Dictionary<string,object>)serializer.DeserializeObject(wire);
+                    var input=((object[])request["messages"]).Cast<Dictionary<string,object>>().Last(x=>Equals(x["role"],"user"));
+                    var body=(Dictionary<string,object>)serializer.DeserializeObject((string)input["content"]);
+                    var star=((object[])body["catalog"]).Cast<Dictionary<string,object>>().Single();
+                    const string words="句号还是按你自己的节奏写吧";
+                    var retained=((object[])body["conversation"]).Cast<Dictionary<string,object>>()
+                        .FirstOrDefault(x=>Equals(x["retained"],true) && ((string)x["words"]).Contains(words));
+                    answer=retained==null ? "{\"agreements\":[]}" : serializer.Serialize(new {
+                        agreements=new[]{new {page=star["page"],agreement=new {status="active",scope="scene",scene="平时聊天写标点时",
+                            duration="ongoing",kind="permission",speaker="user",line=updatedRule,reason="他后来把选择权给了我。",
+                            quotes=new[]{new {id=retained["id"],quote=words}}}}}});
+                }
                 return new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=answer}}}});
             };
             Func<Task> acceptTurn = () => Task.Run(async delegate {
-                do { await api.AcceptOne(); } while (requests.Last().Contains("【整理请求】"));
+                do { await api.AcceptOne(); } while (requests.Last().Contains("【整理请求】") || requests.Last().Contains("【约定复核】"));
             });
             var accepted = acceptTurn();
             using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
                 Expect<InvalidOperationException>(() => pet.SendAsync("聊聊窗台吧",timeout.Token).GetAwaiter().GetResult());
-            Check(accepted.Wait(2000) && requests.Count >= 2 && CompanionService.ReadState(path).Character(owner.Id).Continuity == null,
+            Check(accepted.Wait(2000) && requests.Any(w=>w.Contains("【约定复核】")) && CompanionService.ReadState(path).Character(owner.Id).Continuity == null &&
+                !pet.GetDiaryWorld(owner.Id).Pages.Any(p=>p.Agreement!=null),
                 "Even successful summarization stays uncommitted when the actual foreground chat fails.");
             requests.Clear();
             failForeground = false;
@@ -1194,13 +1211,17 @@ internal static class ServiceTests
             Check(last.IndexOf("试句79号",StringComparison.Ordinal)<last.IndexOf("两人未约定时间",StringComparison.Ordinal) &&
                 last.IndexOf("两人未约定时间",StringComparison.Ordinal)<last.IndexOf("【本轮手记】",StringComparison.Ordinal),
                 "A fresh automatic compaction leaves all retained chat before the selected summary and current-turn notes.");
-            Check(!summaries.Contains("句号还是按你自己的节奏写吧") && summaries.Contains("当前人设节选") &&
-                last.Contains("平日少用句尾标点") && last.Contains("句号还是按你自己的节奏写吧") &&
+            Check(!requests.Where(w=>w.Contains("【整理请求】")).Any(w=>w.Contains("句号还是按你自己的节奏写吧")) &&
+                requests.Any(w=>w.Contains("【约定复核】") && w.Contains("句号还是按你自己的节奏写吧")) && summaries.Contains("当前人设节选") &&
+                !last.Contains("平日少用句尾标点") && last.Contains("句号还是按你自己的节奏写吧") &&
                 last.Contains("两人未约定时间") && last.Contains("试句79号") && !last.Contains("试句8号") &&
                 !last.Contains("收藏里的私事") && !last.Contains("主动撤回的旧句"),"Foreground receives summary plus recent originals once.");
             var saved = CompanionService.ReadState(path).Character(owner.Id);
-            Check(saved.Diary.Pages.Any(p=>p.Agreement!=null && p.Agreement.Line=="平日少用句尾标点" && p.Agreement.Quotes.Single().Id==saved.Turns[0].DiaryMessageId),
-                "Automatic compaction installs the agreement with the same originals as manual compaction");
+            Check(saved.Diary.Pages.Count(p=>p.Agreement!=null)==1 &&
+                saved.Diary.Pages.Any(p=>p.Agreement!=null && p.Agreement.Line==updatedRule && p.Text.Contains(updatedRule) &&
+                p.CatalogLine.Contains(updatedRule) && !p.Text.Contains("平日少用句尾标点") &&
+                p.Agreement.Quotes.Any(q=>q.Id==saved.Turns[158].DiaryMessageId)),
+                "Automatic compaction revisits a newly extracted agreement using later retained words, then commits it with the real reply.");
             Check(saved.Turns.Count == 162 && saved.Turns[160].StandaloneInput && saved.Turns[16].Content.StartsWith("试句8号") && CompanionService.ContinuityStart(saved)>16 &&
                 CompanionService.ContinuityStart(saved)<160,"Checkpoint is saved with the answer; original early and recent turns stay on disk.");
 
@@ -1222,12 +1243,30 @@ internal static class ServiceTests
             }
             File.WriteAllText(path,new JavaScriptSerializer().Serialize(nextState));
             requests.Clear();
+            bool forgetDuringReview=true;
             api.Respond = wire => {
                 requests.Add(wire);
-                string answer = wire.Contains("【整理请求】") ? wire.Contains("露台花盆昨天搬回二楼") && !wire.Contains("更新摘要") ?
+                string answer = wire.Contains("【约定复核】") ? "{\"agreements\":[]}" : wire.Contains("【整理请求】") ? wire.Contains("露台花盆昨天搬回二楼") && !wire.Contains("更新摘要") ?
                     TopicFixture(nextOwner.Continuity.Topics.Single().Id,"露台花盆","更新摘要。用户昨天把花盆搬回二楼。","r1") : "{\"topics\":[],\"agreements\":[]}" : "嗯，记得。";
+                if (forgetDuringReview && wire.Contains("【约定复核】")) {
+                    var editService=new CompanionService("人设",dir);
+                    Check(editService.ForgetDiaryPage(owner.Id,nextOwner.Diary.Pages.Single(p=>p.Agreement!=null).Id),
+                        "A user can forget the old agreement while the automatic review chooses which page to open.");
+                    answer="{\"open\":[\"d1\"]}";
+                }
                 return new JavaScriptSerializer().Serialize(new {choices=new[]{new {message=new {content=answer}}}});
             };
+            var untilReview=Task.Run(async delegate {
+                do { await api.AcceptOne(); } while (!requests.Last().Contains("【约定复核】"));
+            });
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12)))
+                Expect<InvalidOperationException>(()=>reopened.SendAsync("再聊聊窗台",timeout.Token).GetAwaiter().GetResult());
+            Check(untilReview.Wait(2000) && requests.Count(w=>w.Contains("【约定复核】"))==1 &&
+                !reopened.GetDiaryWorld(owner.Id).Pages.Any(p=>p.Agreement!=null),
+                "Automatic compaction stops before the second network request can send the forgotten star's quotes.");
+            forgetDuringReview=false;
+            File.WriteAllText(path,new JavaScriptSerializer().Serialize(nextState));
+            requests.Clear();
             accepted = acceptTurn();
             using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
                 reopened.SendAsync("再聊聊窗台",timeout.Token).GetAwaiter().GetResult();

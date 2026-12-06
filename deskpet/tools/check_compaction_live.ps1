@@ -1,8 +1,9 @@
 ﻿# Optional paid comparison. Run once normally and once with -Legacy in separate PowerShell processes.
-param([switch]$Legacy,[switch]$TopicsOnly,[switch]$ReviewExistingDiary,[switch]$ReviewPatrol,[switch]$ReviewSplitTurn)
+param([switch]$Legacy,[switch]$TopicsOnly,[switch]$ReviewExistingDiary,[switch]$ReviewPatrol,[switch]$ReviewSplitTurn,[switch]$ReviewWindow)
 $ErrorActionPreference = 'Stop'
 if (($ReviewExistingDiary -or $ReviewPatrol) -and ($Legacy -or $TopicsOnly) -or ($ReviewExistingDiary -and $ReviewPatrol)) { throw 'Choose exactly one type of diary review or a compaction comparison.' }
 if ($ReviewSplitTurn -and ($Legacy -or $TopicsOnly -or $ReviewExistingDiary -or $ReviewPatrol)) { throw 'Run the split-turn check by itself.' }
+if ($ReviewWindow -and ($Legacy -or $TopicsOnly -or $ReviewExistingDiary -or $ReviewPatrol -or $ReviewSplitTurn)) { throw 'Run the agreement window check by itself.' }
 $project = Split-Path $PSScriptRoot -Parent
 $version = [regex]::Match([IO.File]::ReadAllText((Join-Path $project 'src/ReleaseInfo.cs')), 'Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
 if ($Legacy) { $version = '0.33.1' }
@@ -45,7 +46,13 @@ public sealed class CompactionLiveMeter : HttpClientHandler {
             }
         }
         var response=await base.SendAsync(request,token).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Official endpoint returned HTTP "+(int)response.StatusCode);
+        if (!response.IsSuccessStatusCode) {
+            var envelope=serializer.DeserializeObject(await response.Content.ReadAsStringAsync().ConfigureAwait(false)) as Dictionary<string,object>;
+            object rawError, message;
+            var error=envelope!=null && envelope.TryGetValue("error",out rawError) ? rawError as Dictionary<string,object> : null;
+            string reason=error!=null && error.TryGetValue("message",out message) ? Convert.ToString(message) : "";
+            throw new InvalidOperationException("Official endpoint returned HTTP "+(int)response.StatusCode+" after "+Calls+" successful calls. "+reason);
+        }
         var result=(Dictionary<string,object>)serializer.DeserializeObject(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
         var choice=(Dictionary<string,object>)((object[])result["choices"])[0];
         var answer=(Dictionary<string,object>)choice["message"];
@@ -114,6 +121,62 @@ try {
     if ($service.History.Count) { throw 'Expected an empty synthetic history.' }
     $null = $service.SaveProfile($service.ActiveProfile.Id,'Synthetic','https://api.deepseek.com','deepseek-flash','synthetic-placeholder',$true)
     $store = Join-Path $path 'companion.json'
+    if ($ReviewWindow) {
+        # Only fictional dialogue created here reaches the official endpoint. Both agreements
+        # predate the saved cursor. The correction is on the retained side, among 75 rounds.
+        $state=$json.DeserializeObject([IO.File]::ReadAllText($store))
+        $persona=$state['Characters'][0]
+        $rounds=@(
+            @{User='我觉得收尾的叹号看着有点凶。以后先别用叹号了。'; Reply='好，我记下你为什么在意了。'},
+            @{User='等山上的邮局开门，我给你寄一张明信片。'; Reply='等你写好寄出来。'}
+        )
+        $pages=@()
+        $kinds=@('boundary','promise')
+        $titles=@('语气记号','山上的邮局')
+        for ($i=0;$i -lt 2;$i++) {
+            $pages+=@{Id="window-star-$i";Title=$titles[$i];Text=$rounds[$i].User;Reason='我们当时说过的话';Kind='experience';Strength=55;
+                EvidenceIds=@("window-u$i"); Agreement=@{Status='active';Scope='scene';Scene=@('在聊天里收尾','等邮局开门后')[$i];Duration='ongoing';
+                    Kind=$kinds[$i];Speaker='user';Line=$rounds[$i].User;Reason='当时说定的事';Quotes=@(@{Id="window-u$i";Role='user';Quote=$rounds[$i].User})}}
+        }
+        $filler='白纸上有一个浅蓝色三角形。我把这一排的宽度抄在方格本里，纸边压了一块小石头。'
+        for ($i=0;$i -lt 4;$i++) { $rounds+=@{User=("这一页是第"+$i+"次比对。"+$filler*10);Reply='我看到了这份形状记录。'} }
+        $cut=$rounds.Count*2
+        $changeId="window-u"+$rounds.Count
+        $rounds+=@{User='关于当初说叹号显得凶，我现在还是偶尔这么觉得。但你以后用不用叹号，照你自己的节奏就好，我收回那个禁令。';Reply='我记得你的感受，怎么用标点我自己来决定。'}
+        for ($i=1;$i -lt 75;$i++) { $rounds+=@{User="空白便笺第 $i 张。";Reply='嗯。'} }
+        $turns=@()
+        for ($i=0;$i -lt $rounds.Count;$i++) {
+            $at=[datetime]::new(2025,11,21,8,0,0,[DateTimeKind]::Utc).AddMinutes(2*$i)
+            $turns+=@{Role='user';Content=$rounds[$i].User;DiaryMessageId="window-u$i";SentAtUtc=$at;DiaryConsidered=$true}
+            $turns+=@{Role='assistant';Content=$rounds[$i].Reply;DiaryMessageId="window-a$i";SentAtUtc=$at.AddMinutes(1);DiaryShown=@(-1);DiaryConsidered=$true}
+        }
+        $persona['Turns']=$turns
+        $persona['CompletedRounds']=$rounds.Count
+        $persona['Diary']=@{Pages=$pages;Links=@();Visits=@()}
+        $persona['Continuity']=@{CoveredTurns=4;Topics=@()}
+        [IO.File]::WriteAllText($store,$json.Serialize($state))
+        $service=New-FixtureService $path
+        $preview=$serviceType.GetMethod('PreviewCompaction',$flags).Invoke($service,@([int]75))
+        if (!(Field $preview 'CanCompact')) { throw (Field $preview 'Reason') }
+        $result=$serviceType.GetMethod('CompactConversationAsync',$flags).Invoke($service,@($preview,$ct)).GetAwaiter().GetResult()
+        if (!(Field $result 'Success')) { throw (Field $result 'Message') }
+        $after=$json.DeserializeObject([IO.File]::ReadAllText($store))['Characters'][0]
+        $afterPages=@($after['Diary']['Pages'])
+        $mark=@($afterPages | Where-Object { $_['Id'] -eq 'window-star-0' })[0]
+        $mail=@($afterPages | Where-Object { $_['Id'] -eq 'window-star-1' })[0]
+        if ((Field $result 'ReviewedAgreementPages') -lt 2 -or $after['Continuity']['CoveredTurns'] -ne $cut -or
+            $after['Turns'].Count -ne $turns.Count -or $mail['Agreement']['Status'] -ne 'active' -or
+            $mail['Agreement']['Line'] -ne $pages[1].Agreement.Line -or $mark['EvidenceIds'] -notcontains $changeId) {
+            throw 'The 75-round window, coverage, retained quote or untouched promise failed.'
+        }
+        $understanding=$mark['Agreement']['Line']
+        Write-Output ("Updated agreement on original star: "+$understanding)
+        if ($mark['Agreement']['Status'] -ne 'ended' -and $understanding -notmatch '自行|自己|自由|节奏|可以用|可以使用|随意|自定|随我|由我|放宽') {
+            throw 'Review did not lift the old prohibition.'
+        }
+        Usage 'official synthetic agreement review, 75 retained rounds' @(0,0,0)
+        return
+    }
     if ($ReviewExistingDiary -or $ReviewPatrol -or $ReviewSplitTurn) {
         # Old-style diary pages with real chat sources but no structured agreement on any page.
         # Mark the originals as already processed so this reaches the same old-page review as the UI.

@@ -1,6 +1,6 @@
 # 知乎娘桌宠技术文档
 
-适用版本 v0.42.3。这份文档写给第一次接手代码的人。如果只想使用桌宠，可以直接看[使用手册](../README.md)。
+适用版本 v0.43.0。这份文档写给第一次接手代码的人。如果只想使用桌宠，可以直接看[使用手册](../README.md)。
 
 ## 跑起来
 
@@ -10,7 +10,7 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deskpet\build.ps1 -Test
 ```
 
-在仓库根目录运行。脚本调用 .NET Framework 的 C# 编译器，将图标、手记字体和界面音效等资源编入 EXE。版本来自 ReleaseInfo，并核对 Windows 清单。输出目录为 `deskpet/dist/v0.42.3/`。复制给另一台机器时保留整个目录，尤其是 `bgm/`、`motions/`、`minigames/`、WebView2 DLL 和 `runtimes/`。改动看山快跑或它的启动入口时，在命令末尾追加 `-IncludeKanshanRun`。[构建脚本](../build.ps1) · [版本](../src/ReleaseInfo.cs)
+在仓库根目录运行。脚本调用 .NET Framework 的 C# 编译器，将图标、手记字体和界面音效等资源编入 EXE。版本来自 ReleaseInfo，并核对 Windows 清单。输出目录为 `deskpet/dist/v0.43.0/`。复制给另一台机器时保留整个目录，尤其是 `bgm/`、`motions/`、`minigames/`、WebView2 DLL 和 `runtimes/`。改动看山快跑或它的启动入口时，在命令末尾追加 `-IncludeKanshanRun`。[构建脚本](../build.ps1) · [版本](../src/ReleaseInfo.cs)
 
 ## 从窗口到一条回复
 
@@ -23,7 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deskpet\build.ps1 -Test
 
 聊天原文落在本机。模型每轮实际收到的是本次请求中送出的内容。桌宠可以把较早的对话按话题压成几条短记，给最近的原话留出空间。手动点发送按钮旁的蓝色圆环，可以先预览要整理的范围，再决定是否执行。确认整理会用模型，预览在本机完成。查看旧聊天仍可翻原话。[手动压缩](../src/ManualCompaction.cs) · [窗口与摘要](memory-and-recall.md#current-compaction)
 
-以「以后回这句话时留一个空行」为例，压缩时模型可以从即将移出的原话里挑出双方确实形成的约定。后续聊天可携带约定短句，再按需要展开日记和原话。日记、检索时找到的原消息、长期影响说话方式的约定各有用途。它们如何关联、何时复核、每轮带多少，都列在专项说明里。[约定与压缩](agreement-and-compaction.md) · [日记查询工具](../src/DiaryChatTools.cs)
+压缩分批整理较早的对话，先写话题短记和可能的约定。在保存压缩结果前，另交给模型复核本次有权读取的生效约定和约定草稿。模型可以结合仍然选留的近期原话决定如何修订，例如把「回短话时少用句号」更新为「我知道他有时觉得疏远，也知道他说可以按自己的节奏来」。程序核对来源并保存。日常聊天另按用户选的篇幅送约定短句，模型按需展开日记和原话。[约定与压缩](agreement-and-compaction.md#diary-compaction) · [日记查询工具](../src/DiaryChatTools.cs)
 
 ## 数据放在哪里
 

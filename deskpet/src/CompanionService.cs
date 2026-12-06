@@ -636,9 +636,9 @@ namespace ZhihuPet
                         (image == null ? 0 : ContextWindowBudget.ImageAllowance) +
                         (inChat ? ContextWindowBudget.Estimate(ReactionInstructions(true,offerFeeling,offerBond) +
                             (offerBond ? PriorBondContext(persona,true) : "")) : 0);
-                    checkpoint = await PrepareContinuityAsync(persona, api, context, historyLines, reserved,
+                    checkpoint = await PrepareContinuityAsync(atStart, api, context, historyLines, reserved,
                         (batch,token) => RequestReply(endpoint,api.Model,key,batch,token,maxTokens:SummaryTokenLimit(api),jsonReply:true,thinkingMode:"off",usageStep:"自动压缩"),
-                        cancellation).ConfigureAwait(false);
+                        cancellation,persona).ConfigureAwait(false);
                     var topicSources=new HashSet<string>(historyLines.SummarySources);
                     var keptMessages=new HashSet<Dictionary<string,string>>(context);
                     if (checkpoint!=null) {
@@ -658,7 +658,10 @@ namespace ZhihuPet
                         usesScopedHistory|=diarySource.ReadingScope!=null;
                         accountContext|=usesScopedHistory || requestedProfilePermissions.Count!=0;
                         if (accountContext) { inChat=false; CheckZhihuAccount(accountRevision,cancellation); }
-                        if (checkpoint.AgreementEdits!=null) topicSources.UnionWith(checkpoint.AgreementEdits.Where(p=>diaryIds.Contains(p.Id)).SelectMany(p=>p.EvidenceIds));
+                        // Scoped diary sources travel with the page receipt. Only portable originals
+                        // may be replayed independently as conversation topic sources.
+                        var portable=PortableSources(persona);
+                        topicSources.UnionWith(checkpoint.AgreementEdits.Where(p=>diaryIds.Contains(p.Id)).SelectMany(p=>p.EvidenceIds).Where(portable.Contains));
                     }
                     agreements.InnerPages=closePages;
                     agreements.InnerText=CloseDiaryContext(closePages,tools!=null);

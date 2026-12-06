@@ -18,6 +18,8 @@ namespace ZhihuPet
         // A proposal lives only for this request, until the same transaction saves both the diary and the cursor.
         internal readonly List<DiaryPage> AgreementEdits=new List<DiaryPage>();
         internal long OriginalDiaryRevision;
+        internal int ReviewedAgreementPages;
+        internal int? AgreementReviewPermissionRevision;
     }
 
     internal sealed class ConversationTopic

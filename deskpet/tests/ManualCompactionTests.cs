@@ -23,7 +23,9 @@ internal static class ManualCompactionTests
     private sealed class Provider : HttpMessageHandler
     {
         internal int Calls;
+        internal int ReviewInputLimit;
         internal Func<string,string> AgreementReply;
+        internal Func<Dictionary<string,object>,string> ReviewReply;
         internal bool Fail, Empty, ShelfFixture, ReportUsage = true;
         internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim();
         internal TaskCompletionSource<bool> Pause;
@@ -45,7 +47,18 @@ internal static class ManualCompactionTests
             if (Fail) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             var topic = new { id="new", title="书签", text="用户把书签留在窗边。", state="open",
                 sources=ShelfFixture ? new[] {"r1","r2","r3","r4","r5","r6"} : new[] {"r1"} };
-            string reply = AgreementReply==null ? Json.Serialize(new { topics = new[] {topic}, agreements = new object[0] }) : AgreementReply(payload);
+            string reply;
+            if (payload.Contains("【约定复核】")) {
+                var envelope = (Dictionary<string,object>)Json.DeserializeObject(payload);
+                var messages = ((object[])envelope["messages"]).Cast<Dictionary<string,object>>().ToList();
+                if (ReviewInputLimit>0) {
+                    var actual=messages.Select(m=>m.ToDictionary(pair=>pair.Key,pair=>(string)pair.Value));
+                    Check(ContextWindowBudget.MeasureMessages(actual)<=ReviewInputLimit,"Each review and open request must fit the configured input allowance.");
+                }
+                var question = messages.Last(m => Equals(m["role"],"user") && ((string)m["content"]).TrimStart().StartsWith("{"));
+                reply = ReviewReply == null ? "{\"agreements\":[]}" :
+                    ReviewReply((Dictionary<string,object>)Json.DeserializeObject((string)question["content"]));
+            } else reply = AgreementReply==null ? Json.Serialize(new { topics = new[] {topic}, agreements = new object[0] }) : AgreementReply(payload);
             var choices = new[] { new { message = new { content = Empty ? "" : reply } } };
             string body = ReportUsage ? Json.Serialize(new { choices, usage = new { prompt_tokens=420, completion_tokens=Empty ? 0 : 33 } })
                 : Json.Serialize(new { choices });
@@ -101,7 +114,7 @@ internal static class ManualCompactionTests
             var labels = Find<TextBlock>(window).Select(t => t.Text).ToList();
             Check(labels.Any(s => s.Contains("已整理 4 轮，保留最近 4 轮原话")) &&
                 labels.Any(s => s.Contains("估计少送约") && s.Contains("约定目录和工具的实际变化另计")) &&
-                labels.Any(s => s.Contains("本次写入 0 处约定") && s.Contains("接口实测") && s.Contains("输入 420，输出 33 token")),
+                labels.Any(s => s.Contains("本次复核 0 页约定，写入或更新 0 处") && s.Contains("接口实测") && s.Contains("输入 420，输出 33 token")),
                 "The WPF receipt distinguishes model cost from projected future savings");
             for (int visit = 0; visit < 2; visit++) {
                 if (visit == 1) {
@@ -139,9 +152,9 @@ internal static class ManualCompactionTests
         Check(!pending.GetAwaiter().GetResult().Success && pet.GetContextUsage("").CoveredRounds == 0, reason);
     }
 
-    private static CompanionService Seed(string dir)
+    private static CompanionService Seed(string dir,ZhihuAccountService account=null)
     {
-        var pet = new CompanionService("你是蓝墨。", dir);
+        var pet = new CompanionService("你是蓝墨。", dir, account);
         pet.StopMemoryLearning();
         pet.SaveProfileWithThinking(null, "本地接口", "http://127.0.0.1:35599/v1", "test", "", true, "off", 1000000);
         var state = ReadState(dir);
@@ -188,7 +201,7 @@ internal static class ManualCompactionTests
         };
         var saved=pet.CompactConversationAsync(plan,CancellationToken.None).GetAwaiter().GetResult();
         var actual=ReadState(dir).Character("default"); var page=actual.Diary.Pages.Single();
-        Check(saved.Success && saved.Requests==1 && saved.UpdatedAgreements==1 && saved.ActiveUpdatedAgreements==1 &&
+        Check(saved.Success && saved.Requests==2 && saved.UpdatedAgreements==1 && saved.ActiveUpdatedAgreements==1 &&
             saved.PendingAgreementSources==0 && page.Id=="notebook-page" && page.Title=="窗边的新称呼" && page.Strength==38 &&
             page.Agreement.Speaker=="user" && page.Agreement.Quotes.Single().Id=="first" && page.Revisions.Count==1 &&
             actual.Continuity.LegacyAgreementEnd==0 && actual.Continuity.CoveredTurns==10,"Existing star and cursor commit in the same compression transaction");
@@ -203,7 +216,7 @@ internal static class ManualCompactionTests
             return "{\"replace_agreement\":"+valid+"}";
         };
         var fixedResult=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
-        Check(fixedResult.Success && fixedResult.Requests==2 && ReadState(dir).Character("default").Diary.Pages.Single().Agreement.Scope=="daily",
+        Check(fixedResult.Success && fixedResult.Requests==3 && ReadState(dir).Character("default").Diary.Pages.Single().Agreement.Scope=="daily",
             "The failed draft does not leak into the committed diary after a targeted correction");
         File.WriteAllText(path,Json.Serialize(state));
         string newStar=rule("new","平时叫我蓝蓝吧","她允许我平时叫她蓝蓝。").Replace("\"page\":\"new\"",
@@ -215,7 +228,7 @@ internal static class ManualCompactionTests
             return "{\"replace_agreement\":"+newStar.Replace("0.82","82")+"}";
         };
         fixedResult=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
-        Check(fixedResult.Success && fixedResult.Requests==2 && ReadState(dir).Character("default").Diary.Pages.Any(p=>p.Strength==82 && p.Agreement!=null),
+        Check(fixedResult.Success && fixedResult.Requests==3 && ReadState(dir).Character("default").Diary.Pages.Any(p=>p.Strength==82 && p.Agreement!=null),
             "Only the whole-number score selected by the model is saved");
         File.WriteAllText(path,Json.Serialize(state));
         string badDays=valid.Replace("\"status\":\"active\"","\"status\":\"active\",\"deadline\":{\"source\":\"r1\",\"days\":0.9,\"clock\":\"12:00\"}");
@@ -230,6 +243,22 @@ internal static class ManualCompactionTests
         Check(!rejected.Success && rejected.Requests==2 && rejected.Message.Contains("agreement.signals[0]") &&
             ReadState(dir).Character("default").Continuity==null,
             "An object used as a string signal stays a recoverable compaction format error");
+        const string example="刚才是在演练台词，不是我们约好的称呼。";
+        owner.Turns[12].Content=example;
+        foreach (bool useExisting in new[]{true,false}) {
+            File.WriteAllText(path,Json.Serialize(state));
+            provider.AgreementReply=payload=>"{\"agreements\":["+(useExisting ? valid : newStar.Replace("0.82","82"))+"],\"topics\":[]}";
+            provider.ReviewReply=body=>{
+                var star=Rows(body,"catalog").Single();
+                var original=Rows(body,"conversation").Single(row=>((string)row["words"]).Contains(example));
+                return Json.Serialize(new {agreements=new object[0],discard=new[]{new {page=star["page"],source=original["id"],quote=example,reason="是练习台词。"}}});
+            };
+            var dropped=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
+            var survivor=ReadState(dir).Character("default").Diary.Pages.Single();
+            Check(dropped.Success && dropped.UpdatedAgreements==0 && survivor.Id=="notebook-page" && survivor.Agreement==null,
+                "Later retained context can reject a new proposal without deleting an existing ordinary page or committing a spurious star. "+dropped.Message);
+        }
+        provider.ReviewReply=null;
         provider.AgreementReply=null;
     }
 
@@ -296,6 +325,193 @@ internal static class ManualCompactionTests
             Check(checkedWire && result.Success,"Other portable sources can still compact. "+scenario+" "+result.Message);
         }
         provider.AgreementReply=null;
+    }
+
+    private static Dictionary<string,object>[] Rows(Dictionary<string,object> body,string key)
+    { return ((object[])body[key]).Cast<Dictionary<string,object>>().ToArray(); }
+
+    private static void ReviewWholeAgreementShelf(string dir,Provider provider)
+    {
+        var account=new ZhihuAccountService(dir,new ZhihuOfficialClient((url,key,ct)=>Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}")));
+        var pet=Seed(dir,account);
+        account.ConnectAsync("synthetic-compaction",CancellationToken.None).GetAwaiter().GetResult();
+        account.SetProfileAccess("favorites",true);
+        string path=Path.Combine(dir,"companion.json");
+        var state=ReadState(dir);
+        var owner=state.Character("default");
+        owner.Continuity=new ConversationContinuity {CoveredTurns=4,Topics=new List<ConversationTopic>()};
+        owner.Diary=new StoredDiary();
+        const string before="我读到这个时有时会觉得有点远";
+        const string after="后来我想了想，你可以按照自己的节奏来。";
+        string[] promises={"我答应寄一张明信片。","我答应下次借你那本书。"};
+        const string cancelBoth="这两个承诺都取消吧。";
+        owner.Turns[0].Content=before+"。"+String.Join("",promises);
+        owner.Turns[0].DiaryMessageId="before-the-checkpoint";
+        owner.Turns[10].Content=cancelBoth;
+        owner.Turns[10].DiaryMessageId="cancel-both";
+        owner.Turns[12].Content=after;
+        owner.Turns[12].DiaryMessageId="recent-permission";
+        owner.Turns[13].Content="明白了。未展示的尾句不要外发。";
+        owner.Turns[13].DiaryShown=new[]{4};
+        owner.Turns[14].PreviousVisibleLengths=new[]{4};
+        var originalQuote=new AgreementQuote {Id="before-the-checkpoint",Quote=before,Role="user"};
+        var expected=new HashSet<string>();
+        const string target="瓶中信里的小习惯";
+        const string privatePage="只有收藏授权时可见的约定";
+        const string privateQuote="收藏里的这件事只在私下说。";
+        owner.Turns[3].DiaryMessageId="account-only";
+        owner.Turns[3].Content=privateQuote;
+        owner.Turns[3].ReadingScope=account.ReadingScope;
+        owner.Turns[3].ProfilePermissions=new[]{"favorites"};
+        for (int i=0;i<15;i++) {
+            string title=i==0 ? target : "旧页"+i;
+            var page=new DiaryPage {Id="previous-page-"+i,Title=title,Text="曾经的经历",Kind="experience",Strength=18,
+                EvidenceIds=new List<string>{originalQuote.Id},
+                Agreement=new LivingAgreement {Status=i==13 ? "ended" : "active",Scope="scene",Scene="两个人谈心时",
+                    Duration="ongoing",Kind="boundary",Speaker="user",Line=i==0 ? "他曾经在意这件事。" : title+"（"+new string('蓝',54)+"）",
+                    Reason="当时一起说过。",Quotes=new List<AgreementQuote>{originalQuote}}};
+            if (i==0) page.Agreement.Care=originalQuote;
+            if (i==1 || i==2) {
+                page.Agreement.Kind="promise"; page.Agreement.Line=promises[i-1];
+                page.Agreement.Quotes=new List<AgreementQuote>{new AgreementQuote {Id=originalQuote.Id,Role="user",Quote=promises[i-1]}};
+            }
+            if (i==14) page.ContextAccess=new ChatEntry {ReadingScope="revoked-test-account"};
+            owner.Diary.Pages.Add(page);
+            if (i<13) expected.Add(title);
+        }
+        owner.Diary.Pages.Add(new DiaryPage {Id="scoped-page",Title=privatePage,Text=privateQuote,Kind="experience",Strength=20,
+            EvidenceIds=new List<string>{"account-only"},Agreement=new LivingAgreement {
+                Status="active",Scope="scene",Scene="谈及收藏时",Duration="ongoing",Kind="boundary",Speaker="assistant",
+                Line=privateQuote,Reason="当时可以看到这条收藏。",Quotes=new List<AgreementQuote>{
+                    new AgreementQuote{Id="account-only",Role="assistant",Quote=privateQuote}}}});
+        expected.Add(privatePage);
+        File.WriteAllText(path,Json.Serialize(state));
+        var plan=pet.PreviewCompaction(3);
+        Check(plan.CanCompact && plan.CompactRounds==3,"Fixture retains the later permission, with a checkpoint before the older local dialogue.");
+        int reviewCalls=0;
+        provider.ReviewReply=body=>{
+            reviewCalls++;
+            return "{\"agreements\":[{\"page\":\"unknown-star\"}]}";
+        };
+        var rejected=pet.CompactConversationAsync(plan,CancellationToken.None).GetAwaiter().GetResult();
+        Check(!rejected.Success && reviewCalls==2 && ReadState(dir).Character("default").Continuity.CoveredTurns==4 &&
+            ReadState(dir).Character("default").Diary.Pages[0].Agreement.Line=="他曾经在意这件事。",
+            "Two invalid review decisions keep both the old understanding and the same compression checkpoint.");
+        using (var cancel=new CancellationTokenSource()) {
+            provider.ReviewReply=body=>{cancel.Cancel(); return "{\"agreements\":[]}";};
+            var stopped=pet.CompactConversationAsync(plan,cancel.Token).GetAwaiter().GetResult();
+            Check(!stopped.Success && ReadState(dir).Character("default").Continuity.CoveredTurns==4,
+                "Cancellation during the agreement review leaves the successful topic pass uncommitted.");
+        }
+        var seen=new HashSet<string>();
+        bool opened=false;
+        bool sentMisplacedCall=false,correctedMisplacedCall=false;
+        string newLine="他愿意让我自行决定，也记得他以前为什么在意。";
+        provider.ReviewReply=body=>{
+            var shelf=Rows(body,"catalog");
+            foreach (var p in shelf) seen.Add((string)p["title"]);
+            if (shelf.Any(p=>Equals(p["title"],privatePage))) {
+                Check(shelf.Length==1,"An account-bound star is reviewed in isolation from ordinary stars.");
+            } else Check(!Json.Serialize(body).Contains(privateQuote),"Account-bound words cannot enter a portable star review.");
+            Check(!Json.Serialize(body).Contains("未展示的尾句"),"A partially displayed retained reply stays clipped in the review.");
+            var page=shelf.FirstOrDefault(p=>Equals(p["title"],target));
+            if (page==null) return "{\"agreements\":[]}";
+            string id=(string)page["page"];
+            if (!sentMisplacedCall) { sentMisplacedCall=true; return "<|DSML|function_calls><|DSML|invoke name=\"open\"/></|DSML|function_calls>"; }
+            if (body["correction"]!=null) correctedMisplacedCall=true;
+            if (!opened) {
+                opened=true;
+                return Json.Serialize(new {open=new[]{id}});
+            }
+            Check(Json.Serialize(body["opened"]).Contains(before),"Opening the selected old star exposes the actual earlier reason.");
+            var permission=Rows(body,"conversation").Single(row=>((string)row["words"]).Contains(after));
+            Check(Equals(permission["retained"],true),"The only new evidence for this revision is still in the retained window.");
+            string source=(string)permission["id"];
+            var changes=new List<object>{new {page=id,agreement=new {
+                status="active",scope="scene",scene="两个人谈心时",duration="ongoing",kind="permission",speaker="user",
+                line=newLine,reason="后来他给我自由。",quotes=new[]{new {id=source,quote=after}}}}};
+            var both=Rows(body,"conversation").Single(row=>((string)row["words"]).Contains(cancelBoth));
+            foreach (var promised in shelf.Where(p=>Equals(p["kind"],"promise")))
+                changes.Add(new {page=promised["page"],agreement=new {status="ended",scope="scene",scene="下次见面时",kind="promise",
+                    speaker="user",line=promised["line"]+"已取消。",reason="他明确取消了这两件事。",quotes=new[]{new {id=both["id"],quote=cancelBoth}}}});
+            return Json.Serialize(new {agreements=changes});
+        };
+        var completed=pet.CompactConversationAsync(plan,CancellationToken.None).GetAwaiter().GetResult();
+        var saved=ReadState(dir).Character("default");
+        Check(completed.Success && correctedMisplacedCall && opened && seen.SetEquals(expected) && saved.Diary.Pages.Count==16 && saved.Continuity.CoveredTurns==10,
+            "Review all eligible old stars even above the default chat directory quota; exclude ended and inaccessible stars. "+completed.Message);
+        var changed=saved.Diary.Pages.Single(p=>p.Title==target);
+        Check(changed.Id=="previous-page-0" && changed.Agreement.Line==newLine &&
+            changed.Agreement.Care.Quote==before && changed.Agreement.Quotes.Any(q=>q.Id=="recent-permission" && q.Quote==after) &&
+            saved.Turns[12].Content==after && changed.Revisions.Count==1,
+            "The same old star keeps its earlier care and quotes a retained user message without moving the raw chat cursor past it.");
+        var ended=saved.Diary.Pages.Where(p=>p.Agreement.Kind=="promise").ToList();
+        Check(ended.Count==2 && ended.All(p=>p.Agreement.Status=="ended" && p.Agreement.Quotes.Single().Id=="cancel-both"),
+            "Two different existing promises can both end on the same authentic sentence without collapsing the two pages.");
+        account.SetProfileAccess("favorites",false);
+        var visible=pet.GetDiaryWorld("default").Pages;
+        Check(visible.Any(p=>p.Id==changed.Id) && visible.All(p=>p.Title!=privatePage),"Revocation hides only the account-bound star.");
+        // Force both axes to span requests. Every catalogue group must see the dialogue on both sides of the cut.
+        state.Api(state.ApiId).ContextWindowTokens=8192;
+        owner.Diary.Pages.RemoveAll(p=>!expected.Contains(p.Title) || p.Title==privatePage);
+        for (int i=0;i<32;i++) {
+            var extra=owner.Diary.Pages[1].CopyForAgreement();
+            extra.Id="long-directory-"+i;
+            extra.Title="额外的旧约定"+i;
+            owner.Diary.Pages.Add(extra);
+        }
+        owner.Turns[4].Content="较早的一句话。"+new string('林',5400);
+        File.WriteAllText(path,Json.Serialize(state));
+        var firstHalf=new HashSet<string>(); var lastHalf=new HashSet<string>();
+        int groups=0,segments=0;
+        provider.AgreementReply=payload=>"{\"topics\":[],\"agreements\":[]}";
+        provider.ReviewReply=body=>{
+            var names=Rows(body,"catalog").Select(row=>(string)row["title"]).ToArray();
+            var words=Rows(body,"conversation");
+            if ((int)body["segment"]==1) groups++;
+            segments=Math.Max(segments,(int)body["segments"]);
+            if (words.Any(row=>((string)row["words"]).Contains("较早的一句话"))) firstHalf.UnionWith(names);
+            if (words.Any(row=>Equals(row["retained"],true) && ((string)row["words"]).Contains(after))) lastHalf.UnionWith(names);
+            return "{\"agreements\":[]}";
+        };
+        var segmented=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
+        var all=owner.Diary.Pages.Select(p=>p.Title);
+        Check(segmented.Success && segmented.ReviewedAgreementPages==owner.Diary.Pages.Count && groups>1 && segments>1 &&
+            firstHalf.SetEquals(all) && lastHalf.SetEquals(all),"Every star group sees both early and retained speech even in a small context. "+segmented.Message);
+        state.Api(state.ApiId).ContextWindowTokens=4096;
+        owner.Diary.Pages.RemoveAll(p=>p.Id!="previous-page-0");
+        var wide=owner.Diary.Pages.Single();
+        // Long yet valid title, agreement and scope leave little room for dialogue in a 4096-token window.
+        wide.Title=new string('雾',105)+"《藏书票》";
+        wide.Agreement.Line=new string('林',139);
+        wide.Agreement.Scene=new string('泉',90);
+        owner.Turns[4].Content="较早的一句话。";
+        string longRetained=String.Concat(Enumerable.Repeat("蓝色的尾羽🪶。",320))+"最后一句仍在这里";
+        owner.Turns[12].Content=longRetained;
+        File.WriteAllText(path,Json.Serialize(state));
+        bool askedForQuote=false,receivedQuote=false;
+        var delivered=new StringBuilder();
+        var countedParts=new HashSet<int>();
+        provider.ReviewInputLimit=ContextWindowBudget.InputLimit(state.Api(state.ApiId))-640;
+        provider.ReviewReply=body=>{
+            var star=Rows(body,"catalog").Single();
+            if (countedParts.Add((int)body["segment"])) {
+                foreach (var row in Rows(body,"conversation").Where(r=>Equals(r["retained"],true))) {
+                    string words=(string)row["words"];
+                    Check(!Char.IsLowSurrogate(words[0]) && !Char.IsHighSurrogate(words[words.Length-1]),"A split must preserve the emoji code point.");
+                    delivered.Append(words);
+                }
+            }
+            if (!askedForQuote) { askedForQuote=true; return Json.Serialize(new {open=new[]{star["page"]}}); }
+            receivedQuote|=Json.Serialize(body["opened"]).Contains(before);
+            return "{\"agreements\":[]}";
+        };
+        var small=pet.CompactConversationAsync(pet.PreviewCompaction(3),CancellationToken.None).GetAwaiter().GetResult();
+        Check(small.Success && receivedQuote && countedParts.Count>1 && delivered.ToString().Contains(longRetained),
+            "The minimum supported window still reviews an entire long retained message and opens old evidence for a wide star. "+small.Message);
+        provider.ReviewInputLimit=0;
+        provider.AgreementReply=null;
+        provider.ReviewReply=null;
     }
 
     private static void StandaloneAgreementBeforeSeventyFiveRounds(string dir,Provider provider)
@@ -414,8 +630,8 @@ internal static class ManualCompactionTests
                 provider.Fail = false;
                 provider.Empty = true;
                 result = pet.CompactConversationAsync(plan, CancellationToken.None).GetAwaiter().GetResult();
-                Check(!result.Success && result.Requests==1 && !result.Estimated && result.InputTokens==420 && result.OutputTokens==0,
-                    "An empty but billed response retains the provider's receipt and does not advance the cursor");
+                Check(!result.Success && result.Requests==2 && !result.Estimated && result.InputTokens==840 && result.OutputTokens==0,
+                    "Two empty but billed responses keep both provider receipts and do not advance the cursor");
                 provider.Empty = false;
                 result = pet.CompactConversationAsync(plan, CancellationToken.None).GetAwaiter().GetResult();
                 Check(result.Success && result.Requests > 0 && !result.Estimated && result.InputTokens == 420 * result.Requests &&
@@ -442,6 +658,7 @@ internal static class ManualCompactionTests
                 AgreementAtCompaction(Path.Combine(root,"agreement"),provider);
                 PromiseWithLocalBackdrop(Path.Combine(root,"ordinary-inner-star"),provider);
                 StandaloneAgreementBeforeSeventyFiveRounds(Path.Combine(root,"standalone-agreement"),provider);
+                ReviewWholeAgreementShelf(Path.Combine(root,"whole-agreement-shelf"),provider);
             }
         }
         finally {

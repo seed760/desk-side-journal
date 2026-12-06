@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -8,6 +9,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 
 namespace ZhihuPet
 {
@@ -28,6 +31,36 @@ namespace ZhihuPet
         {
             window.UpdateLayout();
             Controls<Button>(window).Single(b=>Equals(b.Content,label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        private static void WaitFor(Func<bool> done,string reason)
+        {
+            var clock=Stopwatch.StartNew();
+            while (!done() && clock.Elapsed.TotalSeconds<30) {
+                Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.ApplicationIdle,new Action(delegate {}));
+                System.Threading.Thread.Sleep(15);
+            }
+            Check(done(),reason);
+        }
+
+        private static void CloseTestBrowser(ExternalWebWindow window)
+        {
+            // Edge can still be creating its profile when the window first appears.
+            // BrowserProcessExited is raised after the runtime releases the profile files.
+            var browser=Controls<WebView2>(window).Single();
+            CoreWebView2Environment environment=null;
+            bool exited=false;
+            Action<CoreWebView2> ready=core=>{
+                if (environment!=null) return;
+                environment=core.Environment;
+                environment.BrowserProcessExited+=delegate { exited=true; };
+                core.NavigationStarting+=delegate(object sender,CoreWebView2NavigationStartingEventArgs e) { e.Cancel=true; };
+            };
+            window.BrowserReady+=ready;
+            if (browser.CoreWebView2!=null) ready(browser.CoreWebView2);
+            WaitFor(()=>environment!=null,"The owned fallback browser should initialize.");
+            window.Close();
+            WaitFor(()=>exited,"The closed fallback browser should release its test profile.");
         }
 
         private static void Visit(CompanionService service,Action<FirstMeetingWindow> actions,bool expected,Action<string> launchPublicPage=null)
@@ -64,7 +97,7 @@ namespace ZhihuPet
                     var browser=w.OwnedWindows.OfType<ExternalWebWindow>().Single();
                     Check(browser.IsVisible && browser.Owner==w && browser.InitialAddress=="https://platform.deepseek.com/api_keys",
                         "When Windows has no HTTPS handler the key page opens above the actual modal wizard.");
-                    browser.Close();
+                    CloseTestBrowser(browser);
                     Check(Controls<PasswordBox>(w).Single().Password==modelKey && !service.ActiveProfile.HasKey && service.NeedsFirstMeeting,
                         "Closing the fallback browser returns to the same unsubmitted step.");
                     Press(w,"稍后设置"); w.Close();
@@ -82,7 +115,7 @@ namespace ZhihuPet
                     Press(w,"获取密钥 ↗");
                     var browser=w.OwnedWindows.OfType<ExternalWebWindow>().Single();
                     Check(browser.IsVisible && browser.InitialAddress==opened.Single(),"Repeating the same link opens it in the notebook.");
-                    browser.Close();
+                    CloseTestBrowser(browser);
                     Press(w,"下一步");
                     w.UpdateLayout(); Controls<PasswordBox>(w).Single().Password=zhihuKey;
                     Press(w,"获取密钥 ↗");
@@ -137,11 +170,7 @@ namespace ZhihuPet
             } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally {
                 app.Shutdown();
-                // The owned WebView can retain its isolated profile briefly after the wizard closes.
-                for (int attempt=0; Directory.Exists(dir); attempt++) {
-                    try { Directory.Delete(dir,true); }
-                    catch (IOException) { if (attempt>=29) throw; System.Threading.Thread.Sleep(100); }
-                }
+                if (Directory.Exists(dir)) Directory.Delete(dir,true);
             }
         }
     }

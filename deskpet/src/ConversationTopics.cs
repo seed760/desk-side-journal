@@ -188,21 +188,21 @@ namespace ZhihuPet
 
         internal Task<ConversationContinuity> SummarizePlanAsync(CompanionState state,CompactionPlan plan,CancellationToken cancellation,Action<int,int,bool> usage)
         {
-            var owner=state.Character(state.PersonaId);
             var api=state.Api(state.ApiId);
             var endpoint=CompletionEndpoint(api.BaseUrl);
             CheckProviderModel(endpoint,api.Model);
             string key=UnprotectKey(api.ProtectedKey);
-            return WriteTopicsAsync(owner,api,plan.Lines.Where(l=>l.EndIndex<=plan.End),plan.End,
+            return WriteTopicsAsync(state,api,plan.Lines,plan.End,
                 (request,token)=>RequestReply(endpoint,api.Model,key,request,token,maxTokens:SummaryTokenLimit(api),jsonReply:true,
                     onCompletionUsage:usage),cancellation);
         }
 
-        internal async Task<ConversationContinuity> PrepareContinuityAsync(StoredPersona owner,StoredApi api,
+        internal async Task<ConversationContinuity> PrepareContinuityAsync(CompanionState state,StoredApi api,
             List<Dictionary<string,string>> context,ConversationHistoryLines lines,int reserved,
-            Func<List<Dictionary<string,string>>,CancellationToken,Task<string>> summarize,CancellationToken token)
+            Func<List<Dictionary<string,string>>,CancellationToken,Task<string>> summarize,CancellationToken token,StoredPersona historyOwner=null)
         {
             token.ThrowIfCancellationRequested();
+            var owner=historyOwner??state.Character(state.PersonaId);
             int total=ContextWindowBudget.MeasureMessages(context)+reserved;
             RecordContextEstimate(owner.Id,api,total);
             int limit=ContextWindowBudget.InputLimit(api);
@@ -215,7 +215,7 @@ namespace ZhihuPet
                 removed.AddRange(group); retained-=group.Sum(l=>MessageCost(l.Message));
             }
             if (removed.Count==0) throw new InvalidOperationException("这条消息连同人设、附件和工具超过当前模型窗口。请缩短本次输入，或选择窗口更大的模型。");
-            var result=await WriteTopicsAsync(owner,api,removed,removed.Last().EndIndex,summarize,token).ConfigureAwait(false);
+            var result=await WriteTopicsAsync(state,api,lines,removed.Last().EndIndex,summarize,token,owner).ConfigureAwait(false);
             var discarded=new HashSet<Dictionary<string,string>>(removed.Select(l=>l.Message));
             var old=lines.PreviousSummary;
             if (old!=null) discarded.Add(old);
@@ -247,6 +247,17 @@ namespace ZhihuPet
         }
         private sealed class TopicSource { internal string Id, Role, Text; internal int Through; }
 
+        private static async Task<string> RequestCompactionDraft(
+            Func<List<Dictionary<string,string>>,CancellationToken,Task<string>> summarize,
+            List<Dictionary<string,string>> messages,CancellationToken token)
+        {
+            // These are completed, billable replies without a usable draft. The same
+            // one-correction path as malformed JSON applies; transport and cancellation propagate.
+            try { return await summarize(messages,token).ConfigureAwait(false); }
+            catch (MissingChatTextException) { return null; }
+            catch (MisplacedToolMarkupException) { return null; }
+        }
+
         private static string TopicClue(string text)
         {
             if (text.StartsWith("【手记·",StringComparison.Ordinal) && text.Contains("\n"))
@@ -270,14 +281,28 @@ namespace ZhihuPet
             }
         }
 
-        private async Task<ConversationContinuity> WriteTopicsAsync(StoredPersona owner,StoredApi api,IEnumerable<ConversationHistoryLine> removed,
-            int end,Func<List<Dictionary<string,string>>,CancellationToken,Task<string>> summarize,CancellationToken token)
+        private async Task<ConversationContinuity> WriteTopicsAsync(CompanionState state,StoredApi api,ConversationHistoryLines history,
+            int end,Func<List<Dictionary<string,string>>,CancellationToken,Task<string>> request,CancellationToken token,StoredPersona historyOwner=null)
         {
+            var owner=historyOwner??state.Character(state.PersonaId);
             var old=ContinuityStart(owner)==0 ? null : owner.Continuity;
             var checkpoint=new ConversationContinuity {CoveredTurns=end,Text=old==null ? null : old.Text,Topics=VisibleTopics(owner,old),
                 LegacyAgreementEnd=old==null ? 0 : old.LegacyAgreementEnd??ContinuityStart(owner),
                 LegacyStandaloneAgreementEnd=old==null ? 0 : old.LegacyStandaloneAgreementEnd??ContinuityStart(owner),
+                AgreementReviewPermissionRevision=Zhihu.Revision,
                 OriginalDiaryRevision=owner.Diary==null ? 0 : owner.Diary.Revision};
+            // Check before each outbound request, including requests to expand old evidence.
+            // A retracted page must not leave the machine again while we wait for the prior response.
+            Func<List<Dictionary<string,string>>,CancellationToken,Task<string>> summarize=(messages,ct)=>{
+                ct.ThrowIfCancellationRequested();
+                if (Zhihu.Revision!=checkpoint.AgreementReviewPermissionRevision || !Access(live=>{
+                    if (live.PersonaId!=state.PersonaId || live.PersonaRevision!=state.PersonaRevision ||
+                        live.ConversationRevision!=state.ConversationRevision || live.ModelRevision!=state.ModelRevision) return false;
+                    var diary=live.Character(live.PersonaId).Diary;
+                    return (diary==null ? 0 : diary.Revision)==checkpoint.OriginalDiaryRevision;
+                })) throw new InvalidOperationException("聊天、模型、日记或取材权限已变化，请重新整理。");
+                return request(messages,ct);
+            };
             var archive=new DiaryArchive(this,owner);
             string prompt=SummarizeInstructions+CompactAgreementPrompt;
             string persona=owner.Prompt??"";
@@ -292,7 +317,7 @@ namespace ZhihuPet
             int budget=Math.Min(12500,(ContextWindowBudget.InputLimit(api)-SummaryTokenLimit(api)-ContextWindowBudget.Estimate(prompt))/2);
             var batch=new List<TopicSource>();
             var sources=new Dictionary<string,TopicSource>(StringComparer.Ordinal);
-            var rows=removed.ToList();
+            var rows=history.Where(line=>line.EndIndex<=end).ToList();
             checkpoint.DeferredAgreementSources=DeferredAtCompaction(owner,old,end,rows.Select(l=>l.EvidenceId));
             var needed=new HashSet<string>(checkpoint.Topics.SelectMany(t=>t.EvidenceIds).Concat(rows.Select(l=>l.EvidenceId).Where(id=>id!=null)));
             var previous=new List<TopicSource>();
@@ -329,6 +354,8 @@ namespace ZhihuPet
                 batch.Add(piece); size+=cost;
             }
             if (batch.Count>0) await WriteTopicBatch(owner,archive,checkpoint,batch,previous,sources,prompt,api,summarize,token).ConfigureAwait(false);
+            // The summary ends at the cut. The agreements can still be clarified by words on either side of it.
+            await ReviewCompactionAgreementsAsync(owner,archive,checkpoint,api,history,summarize,token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             return checkpoint;
         }
@@ -376,7 +403,7 @@ namespace ZhihuPet
             TopicEdits priorDraft=null;
             int correction=-1;
             for (int attempt=0;;attempt++) {
-                string response=await summarize(messages,token).ConfigureAwait(false);
+                string response=await RequestCompactionDraft(summarize,messages,token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 try {
                     TopicEdits parsed=ReadTopicEdits(response,priorDraft,correction);

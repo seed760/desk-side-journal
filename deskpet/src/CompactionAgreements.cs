@@ -26,6 +26,7 @@ namespace ZhihuPet
             public string page {get;set;}
             public string title {get;set;}
             public string text {get;set;}
+            public string catalog_line {get;set;}
             public object strength {get;set;}
             public List<string> traits {get;set;}
             public AgreementDraft agreement {get;set;}
@@ -108,7 +109,9 @@ namespace ZhihuPet
                         .Where(q=>q!=null).Select(q=>q.Id),StringComparer.Ordinal);
                     bool overlaps=prior==null && offered.Values.Any(p=>p.Agreement!=null && p.Agreement.Kind==agreement.Kind &&
                         (p.Agreement.Quotes??new List<AgreementQuote>()).Any(q=>quotes.Any(now=>now.Id==q.Id && now.Quote==q.Quote)));
-                    if (overlaps || result.Any(p=>p.Id==(prior==null ? "" : prior.Id) ||
+                    // A single later message can amend two distinct existing promises.
+                    // For new pages, also guard against creating the same agreement twice.
+                    if (overlaps || result.Any(p=>prior!=null ? p.Id==prior.Id :
                         p.Agreement.Kind==agreement.Kind && p.Agreement.Quotes.Any(q=>quotes.Any(now=>now.Id==q.Id && now.Quote==q.Quote))))
                         throw new TopicFormatException("同一段约定请合到已有页；同一页本批给一次当前理解。");
                     string error=CheckAgreement(agreement,prior,evidence,archive);
@@ -143,10 +146,22 @@ namespace ZhihuPet
 
         private void InstallCompaction(CompanionState state,StoredPersona owner,ConversationContinuity checkpoint)
         {
+            if (checkpoint.AgreementReviewPermissionRevision.HasValue && checkpoint.AgreementReviewPermissionRevision.Value!=Zhihu.Revision ||
+                (checkpoint.ReviewedAgreementPages>0 || checkpoint.AgreementEdits.Count>0) &&
+                (owner.Diary==null ? 0 : owner.Diary.Revision)!=checkpoint.OriginalDiaryRevision)
+                throw new InvalidOperationException("整理期间日记或取材权限已变化，请重新整理。");
             if (checkpoint.AgreementEdits.Count>0) {
-                if ((owner.Diary==null ? 0 : owner.Diary.Revision)!=checkpoint.OriginalDiaryRevision ||
-                    checkpoint.AgreementEdits.Any(p=>!p.EvidenceIds.All(PortableSources(owner).Contains)))
-                    throw new InvalidOperationException("整理期间日记或取材权限已变化，请重新整理。");
+                var portable=PortableSources(owner);
+                var archived=new DiaryArchive(this,owner);
+                foreach (var edit in checkpoint.AgreementEdits) {
+                    DiaryPage prior;
+                    archived.Pages.TryGetValue(edit.Id,out prior);
+                    // An existing scoped page keeps its own readable evidence. New references
+                    // introduced by this review must be safe to carry across conversations.
+                    if (edit.EvidenceIds.Any(id=>!portable.Contains(id) &&
+                        (prior==null || !prior.EvidenceIds.Contains(id) || !archived.Evidence.ContainsKey(id))))
+                        throw new InvalidOperationException("约定引用的原话已不可读，请重新整理。");
+                }
                 if (owner.Diary==null) owner.Diary=new StoredDiary();
                 owner.Diary.Pages=OverlayAgreementPages(owner.Diary.Pages,checkpoint);
                 if (checkpoint.AgreementEdits.Any(p=>p.Agreement!=null && p.Agreement.InForce(DateTime.UtcNow)))

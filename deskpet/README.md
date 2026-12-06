@@ -1,4 +1,4 @@
-# 知乎娘桌宠 v0.42.3
+# 知乎娘桌宠 v0.43.0
 
 每项功能由谁决定、一次通常会问模型几次、目前可选哪些快速模式，见[功能与模型调用清单](docs/model-usage.md)。
 
@@ -8,17 +8,19 @@ Windows 桌面上的学习伙伴。Q 版知乎娘和刘看山并肩站在桌边�
 
 ## 启动与切换版本
 
-在仓库根目录运行 `.\deskpet\build.ps1`，打开脚本打印的 `deskpet\dist\v0.42.3\ZhihuDeskPet.exe`。搬动时复制整个目录，角色动作在 EXE 旁的 `motions\`，小游戏在 `minigames\`，背景音乐在 `bgm\`，内置网页使用同目录的 WebView2 DLL 和 `runtimes\`。如果旧版仍在运行，右击人物点「退出桌宠」，再打开新版。
+在仓库根目录运行 `.\deskpet\build.ps1`，打开脚本打印的 `deskpet\dist\v0.43.0\ZhihuDeskPet.exe`。搬动时复制整个目录，角色动作在 EXE 旁的 `motions\`，小游戏在 `minigames\`，背景音乐在 `bgm\`，内置网页使用同目录的 WebView2 DLL 和 `runtimes\`。如果旧版仍在运行，右击人物点「退出桌宠」，再打开新版。
 
 上一版的本机构建在 `deskpet\dist\v0.42.2\ZhihuDeskPet.exe`。回退前先退出桌宠并备份项目的 `data\`。各正式发布目录附源码压缩包和 SHA-256 校验清单。
 
-第一次打开时先完成「与知乎娘的初识」。DeepSeek 和知乎密钥可以稍后再填。已经有手记的用户可以照常启动，从「设置 → 接口 → 回顾与她的初识」进入同一扉页。需要直接打开桌边聊天时，可以在仓库根目录运行 `.\deskpet\dist\v0.42.3\ZhihuDeskPet.exe --chat`。新版已运行时，这条命令会唤出同一份聊天记录。
+第一次打开时先完成「与知乎娘的初识」。DeepSeek 和知乎密钥可以稍后再填。已经有手记的用户可以照常启动，从「设置 → 接口 → 回顾与她的初识」进入同一扉页。需要直接打开桌边聊天时，可以在仓库根目录运行 `.\deskpet\dist\v0.43.0\ZhihuDeskPet.exe --chat`。新版已运行时，这条命令会唤出同一份聊天记录。
 
 点「获取密钥」或聊天里的外站网址，会先交给 Windows 默认浏览器。如果没看到浏览器，30 秒内再点同一网址就会在手记里打开。也可以右键直接选「在手记中打开」或「复制网址」。旧聊天里直接写在正文中的网址也可以点。
 
 查看本人知乎头像需要在「设置 → 知乎 → 聊天时的知乎网页权限」选「完整浏览已登录的知乎网站」。[头像怎么读，以及怎样确认模型收到了图片](docs/zhihu-avatar.md)
 
 发送键左侧的蓝环显示这一次输入占模型窗口的比例。带「≈」时是本机预估，接口返回实测值后去掉「≈」。悬停能看完整数字和已有摘要覆盖了多少轮。旁边羽毛笔的墨水表示同一窗口剩下的空间。[圆环与压缩说明](docs/memory-and-recall.md#current-compaction)
+
+确认压缩后，她会在保存短记前回看相处约定。例如你先说「句号让我觉得有点疏远」，过几天又说「按你的节奏来」，即使后一句仍在你选留的最近 75 轮，也可以作为修订约定的依据。只打开蓝环预览不会调用模型。[压缩时怎样回看约定](docs/agreement-and-compaction.md#diary-compaction)
 
 ## 桌面操作
 
@@ -191,7 +193,7 @@ Windows 桌面上的学习伙伴。Q 版知乎娘和刘看山并肩站在桌边�
 Windows 上使用 .NET Framework 4.8、Windows PowerShell 和 Git。从仓库根目录运行以下命令。
 
 ```powershell
-.\deskpet\build.ps1          # 本地构建，输出 deskpet\dist\v0.42.3\ZhihuDeskPet.exe
+.\deskpet\build.ps1          # 本地构建，输出 deskpet\dist\v0.43.0\ZhihuDeskPet.exe
 .\deskpet\build.ps1 -Test    # 构建并运行桌宠主线回归
 git log --oneline --decorate -5
 git diff v0.2.0 v0.3.0 -- deskpet/src

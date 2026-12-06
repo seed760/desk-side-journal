@@ -31,7 +31,7 @@ namespace ZhihuPet
             ResizeMode = ResizeMode.NoResize; ShowInTaskbar = false; Background = Paper.Cream;
             var sheet = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
             sheet.Children.Add(Paper.Text("整理较早的对话", 23, Paper.Ink, true));
-            var description = Paper.Text("她会从这次移出的原话里写话题短记、找相处约定。最近保留的轮次继续原样用于聊天。双方的原话都可以在手记里翻看。", 13, Paper.Soft);
+            var description = Paper.Text("她会给较早的对话写短记，再对照前后文回看有效约定和刚发现的约定。最近保留的原话也能用来更正约定，之后聊天时仍能看到。", 13, Paper.Soft);
             description.Margin = new Thickness(0, 5, 0, 16); sheet.Children.Add(description);
 
             var choice = new StackPanel { Orientation = Orientation.Horizontal };
@@ -136,7 +136,7 @@ namespace ZhihuPet
                 if (result.Success) {
                     counts.Text = "已整理 " + selected.CompactRounds + " 轮，保留最近 " + selected.KeepRounds + " 轮原话";
                     savings.Text = "原话换成这份短记，估计少送约 " + Amount(result.EstimatedSavedTokens) + " 个输入 token。约定目录和工具的实际变化另计。";
-                    string agreements = "本次写入 " + result.UpdatedAgreements + " 处约定，其中 " + result.ActiveUpdatedAgreements + " 处当前生效。";
+                    string agreements = "本次复核 " + result.ReviewedAgreementPages + " 页约定，写入或更新 " + result.UpdatedAgreements + " 处，其中 " + result.ActiveUpdatedAgreements + " 处当前生效。";
                     if (result.PendingAgreementSources > 0)
                         agreements += "还有 " + result.PendingAgreementSources + " 条可读原话待核对，可到「设置 → 用量」点「补查旧约定」。";
                     message.Text = agreements + "\n" + (result.Requests == 0 ? "本次整理没有调用模型，模型用量为 0。" : cost);
