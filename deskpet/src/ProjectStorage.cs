@@ -30,11 +30,24 @@ namespace ZhihuPet
                 throw new ArgumentException("启动测试分支需要一个分支名称，例如 --branch 压缩与约定测试。");
             string root = Path.Combine(ProjectStorage.DataPath(executableDirectory), "branches");
             string path = Path.GetFullPath(Path.Combine(root, args[1]));
-            if (!File.Exists(Path.Combine(path, "companion.json")))
-                throw new IOException("找不到这份测试手记。请检查启动的程序和分支名称。\n" + path);
-            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
-                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("测试分支需要独立的存档目录。\n" + path);
+            string journal = Path.Combine(path, "companion.json");
+            try {
+                if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
+                    (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                    (File.GetAttributes(journal) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("测试分支需要独立的存档目录和聊天文件。\n" + path);
+                // File.Exists also returns false for denied access. Probe the same file the chat will read.
+                using (File.Open(journal, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { }
+            }
+            catch (DirectoryNotFoundException ex) {
+                throw new IOException("找不到这份测试手记的目录。请检查快捷方式中的分支名称。\n" + path, ex);
+            }
+            catch (FileNotFoundException ex) {
+                throw new IOException("没有找到测试分支或其中的聊天文件。请检查快捷方式和存档副本。\n" + journal, ex);
+            }
+            catch (UnauthorizedAccessException ex) {
+                throw new UnauthorizedAccessException("当前 Windows 账户没有权限读取测试手记。请在分支目录的属性 → 安全中给此账户添加「修改」权限，并应用到其中的文件。\n" + path, ex);
+            }
             return new SaveBranch(args[1], path);
         }
     }

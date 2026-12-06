@@ -128,7 +128,7 @@ namespace ZhihuPet
                 Dispatcher.BeginInvoke(new Action(CheckNoticeView));
                 if (conversationList != null && conversationDate != BeijingTime.Today) FillConversation();
             };
-            IsVisibleChanged += delegate { if (!IsVisible) EndListening(); SignalActivity(); };
+            IsVisibleChanged += delegate { UpdateMusicScene(); if (!IsVisible) EndListening(); SignalActivity(); };
             PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
                 if (e.Key == Key.Escape && !e.Handled && !(Keyboard.FocusedElement is ComboBox) &&
                     (sending == null || currentPage != "chat")) { Hide(); e.Handled = true; }

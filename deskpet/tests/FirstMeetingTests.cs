@@ -135,7 +135,14 @@ namespace ZhihuPet
                 Console.WriteLine("First meeting passed: actual pages, credentials, deferred tutorial, restart, diary, achievement and replay.");
                 return 0;
             } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
-            finally { app.Shutdown(); if (Directory.Exists(dir)) Directory.Delete(dir,true); }
+            finally {
+                app.Shutdown();
+                // The owned WebView can retain its isolated profile briefly after the wizard closes.
+                for (int attempt=0; Directory.Exists(dir); attempt++) {
+                    try { Directory.Delete(dir,true); }
+                    catch (IOException) { if (attempt>=29) throw; System.Threading.Thread.Sleep(100); }
+                }
+            }
         }
     }
 }

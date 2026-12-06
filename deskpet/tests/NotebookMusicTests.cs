@@ -68,6 +68,15 @@ namespace ZhihuPet
             DeskPanel panel = null;
             try {
                 Directory.CreateDirectory(dir);
+                var desktop = Path.Combine(dir, "desktop.json");
+                foreach (int oldLevel in new[] { 0, 1, 25, 79, 100 }) {
+                    File.WriteAllText(desktop, "{\"MusicVolume\":" + oldLevel + ",\"TrackVolumes\":{\"track\":74}}");
+                    var restored = DesktopPreferences.Load(dir);
+                    Check(restored.MusicVolume == (oldLevel + 2) / 5 && restored.TrackVolumes["track"] == 74,
+                        "Migrate just the old master gain to the nearest point on the wider slider.");
+                    restored.Save(dir);
+                    Check(DesktopPreferences.Load(dir).MusicVolume == restored.MusicVolume, "A saved level is upgraded exactly once.");
+                }
                 File.WriteAllText(Path.Combine(dir, "desktop.json"), "{\"MuteInterfaceSounds\":true,\"InterfaceVolume\":83}");
                 panel = new DeskPanel(new CompanionService("音乐测试", dir)) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
                 panel.Show(); panel.OpenSettingsPart("sound"); panel.UpdateLayout();
@@ -126,6 +135,7 @@ namespace ZhihuPet
                 File.WriteAllText(Path.Combine(broken, "bad.mp3"), "not audio");
                 File.WriteAllText(Path.Combine(broken, "wrong.mp3"), "not audio");
                 using (var damaged = new NotebookMusic(saved, broken)) {
+                    damaged.SetSceneAvailable(true);
                     Wait(() => damaged.PlaybackError != null, "All broken files stop with a visible error.");
                     Check(damaged.CurrentTrack == null, "No failed track is retried on a tight loop.");
                 }

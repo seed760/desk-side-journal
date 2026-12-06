@@ -103,6 +103,25 @@ namespace ZhihuPet
                 "Changes in the branch do not alter the original chat file, including its remembered information.");
             try { SaveBranch.FromArguments(new[] { "--branch", "尚不存在" }, executable); throw new Exception("Missing branch accepted"); }
             catch (IOException) { }
+            string branchChat = Path.Combine(data, "companion.json");
+            var id = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            var denyRead = new System.Security.AccessControl.FileSystemAccessRule(id,
+                System.Security.AccessControl.FileSystemRights.ReadData, System.Security.AccessControl.AccessControlType.Deny);
+            var permissions = File.GetAccessControl(branchChat);
+            permissions.AddAccessRule(denyRead);
+            File.SetAccessControl(branchChat, permissions);
+            try {
+                try { SaveBranch.FromArguments(new[] { "--branch", "压缩实验" }, executable); throw new Exception("Inaccessible journal accepted"); }
+                catch (UnauthorizedAccessException ex) {
+                    Check(ex.Message.Contains("权限") && ex.Message.Contains(data),
+                        "Tell an unreadable existing branch apart from a missing one and identify the folder to repair.");
+                }
+            } finally {
+                permissions.RemoveAccessRuleSpecific(denyRead);
+                File.SetAccessControl(branchChat, permissions);
+            }
+            Check(SaveBranch.FromArguments(new[] { "--branch", "压缩实验" }, executable).DirectoryPath == data,
+                "After restoring file permissions the same shortcut can open the existing snapshot.");
             foreach (var args in new[] { new[] { "--branch" }, new[] { "--branch", ".." }, new[] { "--branch", @"..\原档" } }) {
                 try { SaveBranch.FromArguments(args, executable); throw new Exception("Invalid branch opened or fell back to the main save"); }
                 catch (ArgumentException) { }

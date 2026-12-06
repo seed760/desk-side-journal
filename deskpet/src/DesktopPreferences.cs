@@ -95,11 +95,14 @@ namespace ZhihuPet
             set { diaryReviewFrequency = value == "manual" || value == "fortnightly" || value == "light" || value == "frequent" ? value : "normal"; }
         }
         private int interfaceVolume = 100;
-        private int musicVolume = 25;
+        private int? musicVolume;
+        public int MusicVolumeScaleVersion { get; set; }
         public bool MusicEnabled { get; set; }
+        public bool MusicWhenJournalOpen { get; set; }
+        public bool MusicWhenPetVisible { get; set; }
         public int MusicVolume
         {
-            get { return musicVolume; }
+            get { return musicVolume ?? 25; }
             set { musicVolume = Math.Max(0, Math.Min(100, value)); }
         }
         public List<string> ExcludedMusic { get; set; }
@@ -118,6 +121,7 @@ namespace ZhihuPet
         public DesktopPreferences()
         {
             Size = 1; Topmost = true; ReadingPace = 1;
+            MusicWhenJournalOpen = MusicWhenPetVisible = true;
             ExcludedMusic = new List<string>();
             TrackVolumes = new Dictionary<string,int>();
             IncludeChatWeather = IncludeChatAgenda = IncludeChatMemoryStars = true;
@@ -137,6 +141,11 @@ namespace ZhihuPet
             try {
                 var result = new JavaScriptSerializer().Deserialize<DesktopPreferences>(File.ReadAllText(Path.Combine(dir, "desktop.json")));
                 if (result == null) return null;
+                if (result.MusicVolumeScaleVersion == 0 && result.musicVolume.HasValue) {
+                    // The old 0-100 scale now occupies the first fifth of the slider.
+                    int previous = result.MusicVolume;
+                    result.MusicVolume = (previous + 2) / 5;
+                }
                 if (result.ExcludedMusic == null) result.ExcludedMusic = new List<string>();
                 if (result.TrackVolumes == null) result.TrackVolumes = new Dictionary<string,int>();
                 if (result.Size != 0.80 && result.Size != 1.25) result.Size = 1;
@@ -157,6 +166,7 @@ namespace ZhihuPet
 
         public void Save(string dir)
         {
+            MusicVolumeScaleVersion = 1;
             Directory.CreateDirectory(dir);
             string file = Path.Combine(dir, "desktop.json");
             string temp = file + ".tmp";

@@ -12,6 +12,20 @@ namespace ZhihuPet
 {
     public partial class DeskPanel
     {
+        private bool musicPetVisible;
+
+        internal void SetMusicPetVisible(bool visible)
+        {
+            musicPetVisible = visible;
+            UpdateMusicScene();
+        }
+
+        private void UpdateMusicScene()
+        {
+            Music.SetSceneAvailable((DesktopPrefs.MusicWhenJournalOpen && IsVisible) ||
+                (DesktopPrefs.MusicWhenPetVisible && musicPetVisible));
+        }
+
         private void SaveMusicSettings()
         {
             try { DesktopPrefs.Save(service.DataDirectory); }
@@ -44,7 +58,7 @@ namespace ZhihuPet
             settings.Click += delegate { OpenSettingsPart("sound"); };
             menu.Items.Add(settings); button.ContextMenu = menu;
             Action refresh = delegate {
-                bool playing = Music.PreviewTrack != null || (Music.CurrentTrack != null && DesktopPrefs.MusicEnabled);
+                bool playing = Music.PreviewTrack != null || (Music.SceneAvailable && Music.CurrentTrack != null && DesktopPrefs.MusicEnabled);
                 note.Fill = playing ? Paper.Blue : Paper.Soft; note.Opacity = playing ? 1 : .72;
                 var action = Music.PreviewTrack != null ? "停止试听" : !Music.Tracks.Any(Music.Selected) ? "选择背景音乐" :
                     DesktopPrefs.MusicEnabled ? "暂停背景音乐" : "播放背景音乐";
@@ -80,6 +94,19 @@ namespace ZhihuPet
             var gain = AudioSlider("音乐总音量", DesktopPrefs.MusicVolume);
             var level = Paper.Text("", 13, Paper.Blue, true);
             body.Children.Add(level); body.Children.Add(gain);
+
+            body.Children.Add(Paper.Text("自动播放场景", 13, Paper.Ink, true));
+            var scenes = new WrapPanel { Margin = new Thickness(0, 3, 0, 4) };
+            var journal = MusicSceneChoice("手记打开时", "手记被其他窗口盖住或最小化时也会继续播放。", DesktopPrefs.MusicWhenJournalOpen);
+            var desktop = MusicSceneChoice("知乎娘在桌面上时", "知乎娘收起到托盘时，这个条件会暂停。", DesktopPrefs.MusicWhenPetVisible);
+            RoutedEventHandler changeScene = delegate {
+                DesktopPrefs.MusicWhenJournalOpen = journal.IsChecked == true;
+                DesktopPrefs.MusicWhenPetVisible = desktop.IsChecked == true;
+                UpdateMusicScene(); SaveMusicSettings();
+            };
+            journal.Click += changeScene; desktop.Click += changeScene;
+            scenes.Children.Add(journal); scenes.Children.Add(desktop); body.Children.Add(scenes);
+            body.Children.Add(Paper.Text("满足任一勾选项即可轮播。手记在后台或最小化也算打开。", 12, Paper.Soft));
 
             var settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
             Action saveVolume = delegate {
@@ -151,7 +178,9 @@ namespace ZhihuPet
                 AutomationProperties.SetName(toggle, DesktopPrefs.MusicEnabled ? "暂停轮播" : "开始轮播");
                 status.Text = Music.PlaybackError ?? (Music.Tracks.Length == 0 ? "未找到随桌宠提供的音乐文件。" :
                     Music.PreviewTrack != null ? "正在试听 · " + Music.PreviewTrack : selected == 0 ? "选一首歌加入轮播。" :
-                    Music.CurrentTrack != null && DesktopPrefs.MusicEnabled ? "正在播放 · " + Music.CurrentTrack : "轮播已暂停");
+                    !DesktopPrefs.MusicEnabled ? "轮播已暂停" :
+                    !Music.SceneAvailable ? "等待所选播放场景" :
+                    Music.CurrentTrack != null ? "正在播放 · " + Music.CurrentTrack : "等待播放");
                 foreach (var update in updates) update();
             };
             refresh();
@@ -160,6 +189,16 @@ namespace ZhihuPet
             body.IsVisibleChanged += delegate { if (!body.IsVisible) { saveVolume(); Music.StopPreview(); } };
             var card = Paper.Card(body, new Thickness(14, 12, 14, 10), Paper.White, Paper.Line, 6);
             card.Margin = new Thickness(0, 3, 0, 6); form.Children.Add(card);
+        }
+
+        private static CheckBox MusicSceneChoice(string label, string hint, bool selected)
+        {
+            var choice = new CheckBox { Content = label, IsChecked = selected, ToolTip = hint, Foreground = Paper.Ink,
+                FontSize = 14, VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(2, 2, 8, 2),
+                Margin = new Thickness(0, 0, 8, 0) };
+            Paper.FontRole(choice, "Body");
+            AutomationProperties.SetName(choice, label);
+            return choice;
         }
     }
 }

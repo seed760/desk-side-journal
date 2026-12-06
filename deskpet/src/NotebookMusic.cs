@@ -19,6 +19,7 @@ namespace ZhihuPet
         private bool disposed;
         internal string PreviewTrack { get; private set; }
         internal string PlaybackError { get; private set; }
+        internal bool SceneAvailable { get; private set; }
         internal string CurrentTrack { get { return background == null ? null : Tracks[current]; } }
         internal event Action Changed;
 
@@ -36,6 +37,12 @@ namespace ZhihuPet
         }
 
         internal bool Selected(string track) { return !prefs.ExcludedMusic.Contains(track); }
+        internal void SetSceneAvailable(bool available)
+        {
+            if (SceneAvailable == available) return;
+            SceneAvailable = available;
+            Reconcile();
+        }
         internal int TrackVolume(string track)
         {
             int value;
@@ -63,6 +70,8 @@ namespace ZhihuPet
 
         internal void UpdateVolume()
         {
+            // The shipped tracks already have 5x the old amplitude. WPF's linear
+            // gain of 0.20 reproduces the original full level without clipping.
             if (background != null) background.Volume = prefs.MusicVolume * TrackVolume(CurrentTrack) / 10000.0;
             if (preview != null) preview.Volume = prefs.MusicVolume * TrackVolume(PreviewTrack) / 10000.0;
         }
@@ -102,7 +111,7 @@ namespace ZhihuPet
         {
             if (disposed) return;
             if (background != null && !Selected(CurrentTrack)) Close(ref background);
-            if (preview != null || !prefs.MusicEnabled) {
+            if (preview != null || !prefs.MusicEnabled || !SceneAvailable) {
                 if (background != null) background.Pause();
             } else if (background != null) background.Play();
             else {

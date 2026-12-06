@@ -82,6 +82,7 @@ namespace ZhihuPet
                 UpdateStacking();
             };
             IsVisibleChanged += delegate {
+                UpdatePetMusicVisibility();
                 UpdateStacking();
                 if (!cleaned)
                 {
@@ -92,6 +93,7 @@ namespace ZhihuPet
                 if (!IsVisible) { EndHover(); panel.HideCompacts(); CloseCompactWeather(); }
                 RefreshFigureMotion();
             };
+            StateChanged += delegate { UpdatePetMusicVisibility(); };
             LocationChanged += delegate { ReanchorTools(); };
             SizeChanged += delegate { ReanchorTools(); };
             panel.CompanionNotice += OnNotice;
@@ -139,6 +141,11 @@ namespace ZhihuPet
             return IsVisible && IsMouseOver && !pressing && !menuOpen && !dismissUntilLeave &&
                 !cleaned && !exiting && !(focus != null && focus.IsKeyboardFocused &&
                 (focus is TextBoxBase || focus is PasswordBox));
+        }
+
+        void UpdatePetMusicVisibility()
+        {
+            panel.SetMusicPetVisible(IsVisible && WindowState != WindowState.Minimized && !cleaned && !exiting);
         }
 
         void EndHover()
@@ -734,6 +741,7 @@ namespace ZhihuPet
         {
             if (cleaned) return;
             cleaned = true;
+            UpdatePetMusicVisibility();
             if (achievementNotices!=null) achievementNotices.Dispose();
             CloseArcades();
             StopReminders();
