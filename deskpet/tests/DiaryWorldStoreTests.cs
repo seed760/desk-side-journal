@@ -199,6 +199,27 @@ namespace ZhihuPet
                 pet.GetDiaryReview(who,1).Pages.Single().Id=="z-window","A lookup alone does not consume the other page's review or later clue.");
         }
 
+        private static void RecallOneLinkedPage()
+        {
+            var world=new DiaryWorldSnapshot();
+            world.Pages.AddRange(new[] {
+                new DiaryPage {Id="bag",Title="赴日行李",Text="临走装好一条蓝围巾。",Strength=82},
+                new DiaryPage {Id="snow",Title="初雪",Text="山城落白，颈间温热。",Strength=35},
+                new DiaryPage {Id="book",Title="周末书单",Text="选定两册诗集。",Strength=46},
+                new DiaryPage {Id="garden",Title="窗台水仙",Text="圆盆冒出嫩芽。",Strength=57},
+                new DiaryPage {Id="kitchen",Title="烤箱温度",Text="下回换个烤盘。",Strength=68},
+                new DiaryPage {Id="park",Title="公园长椅",Text="傍晚听见鸟鸣。",Strength=79}
+            });
+            var originalStrengths=world.Pages.Select(p=>p.Strength).ToArray();
+            const string query="赴日行李";
+            var unlinked=CompanionService.RankDiaryPages(world,query,5);
+            Check(unlinked.Select(p=>p.Id).SequenceEqual(new[]{"bag"}),"Without a link only the luggage page matches.");
+            world.Links.Add(new DiaryLink {FromId="bag",ToId="snow",Kind="同一件物品",Reason="下雪时戴的是出发那天装好的围巾。"});
+            var linked=CompanionService.RankDiaryPages(world,query,5);
+            Check(linked.Select(p=>p.Id).SequenceEqual(new[]{"bag","snow"}),"A single link brings first snow into second place for the same query.");
+            Check(world.Pages.Select(p=>p.Strength).SequenceEqual(originalStrengths),"Search keeps the original strength of every page.");
+        }
+
         private static void YearOfStars(string dir)
         {
             var service=new CompanionService("人设",dir);
@@ -233,6 +254,7 @@ namespace ZhihuPet
         }
         public static void Main()
         {
+            RecallOneLinkedPage();
             string root=Path.Combine(Path.GetTempPath(),"diary-store-"+Guid.NewGuid().ToString("N"));
             try { Lifecycle(Path.Combine(root,"lifecycle")); ScopedBatch(Path.Combine(root,"scoped")); CorrectPageNumbers(Path.Combine(root,"numbers")); ReviewEvidence(Path.Combine(root,"review-evidence")); YearOfStars(Path.Combine(root,"year")); }
             finally { if (Directory.Exists(root)) Directory.Delete(root,true); }

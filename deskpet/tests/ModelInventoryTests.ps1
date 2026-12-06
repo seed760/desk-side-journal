@@ -1,6 +1,28 @@
 # Keep the user-facing inventory aligned with the release, including inside the tagged source archive.
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot
+$root = Split-Path $project
+$homePage = [IO.File]::ReadAllText((Join-Path $root 'README.md'))
+# The same page ships in the source archive and renders on GitHub. Follow both a
+# thumbnail and its full-size link, and check the explicit table-of-contents anchors.
+foreach ($link in [regex]::Matches($homePage, '\]\(([^)]+)\)')) {
+    $destination = $link.Groups[1].Value
+    if ($destination -match '^https?://') { continue }
+    if ($destination -match '^/|^[a-zA-Z]+:|\\') {
+        throw "The project homepage needs a repository-relative link: $destination"
+    }
+    $parts = $destination -split '#', 2
+    $linkedText = $homePage
+    if ($parts[0]) {
+        $path = Join-Path $root $parts[0]
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing homepage link: $destination" }
+        if ($parts.Count -eq 2) { $linkedText = [IO.File]::ReadAllText($path) }
+    }
+    if ($parts.Count -eq 2) {
+        $anchor = '<a\s+(?:id|name)=["'']' + [regex]::Escape($parts[1]) + '["''][^>]*>'
+        if ([regex]::Matches($linkedText, $anchor).Count -ne 1) { throw "Missing or duplicate homepage anchor: $destination" }
+    }
+}
 $doc = Join-Path $project 'docs/model-usage.md'
 $report = [IO.File]::ReadAllText($doc)
 $settings = [IO.File]::ReadAllText((Join-Path $project 'src/ReleaseInfo.cs'))
