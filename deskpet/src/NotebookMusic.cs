@@ -20,7 +20,7 @@ namespace ZhihuPet
         private string current;
         private MediaPlayer background, preview;
         private readonly DispatcherTimer previewLimit = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
-        private bool disposed;
+        private bool disposed, filmPlaying;
         internal string PreviewTrack { get; private set; }
         internal string PlaybackError { get; private set; }
         internal bool SceneAvailable { get; private set; }
@@ -46,6 +46,12 @@ namespace ZhihuPet
         {
             if (SceneAvailable == available) return;
             SceneAvailable = available;
+            Reconcile();
+        }
+        internal void SetFilmPlaying(bool playing)
+        {
+            filmPlaying = playing;
+            if (playing) ClosePreview();
             Reconcile();
         }
         internal int TrackVolume(string track)
@@ -137,7 +143,7 @@ namespace ZhihuPet
         {
             if (disposed) return;
             if (background != null && !Selected(CurrentTrack)) Close(ref background);
-            if (preview != null || !prefs.MusicEnabled || !SceneAvailable) {
+            if (preview != null || !prefs.MusicEnabled || !SceneAvailable || filmPlaying) {
                 if (background != null) background.Pause();
             } else if (background != null) background.Play();
             else {

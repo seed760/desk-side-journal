@@ -82,6 +82,7 @@ if ($Release) {
         $portable = Join-Path $package $name
         $null = New-Item -ItemType Directory -Path $portable
         Copy-Item -LiteralPath $built -Destination (Join-Path $portable 'ZhihuDeskPet.exe')
+        Copy-Item -LiteralPath (Join-Path (Split-Path $built) 'intro.mp4') -Destination $portable
         Copy-Item -LiteralPath (Join-Path $export 'LICENSE') -Destination (Join-Path $portable 'LICENSE')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\docs\asset-licenses.md') -Destination (Join-Path $portable 'ASSET-LICENSES.md')
         foreach ($notice in @(
@@ -121,6 +122,8 @@ if ($Release) {
 }
 $outDir = Join-Path $project ('dist\v' + $version)
 $null = New-Item -ItemType Directory -Force -Path $outDir
+$intro = Join-Path $project 'media\intro.mp4'
+Copy-Item -LiteralPath $intro -Destination $outDir -Force
 $argsBase = @('/nologo','/langversion:5','/utf8output','/codepage:65001','/optimize+','/platform:anycpu')
 Copy-WebViewSdk $outDir
 Copy-MotionClips (Join-Path $project "art") $outDir
@@ -179,6 +182,7 @@ if ($Test) {
     $testDir = Join-Path $testTempRoot ('ZhihuDeskPet-tests-' + [Guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $testDir
     try {
+        Copy-Item -LiteralPath $intro -Destination $testDir
         Copy-WebViewSdk $testDir
         Copy-MotionClips (Join-Path $project "art") $testDir
         Copy-ArcadeGames $project $testDir

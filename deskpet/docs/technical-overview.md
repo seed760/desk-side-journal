@@ -1,6 +1,6 @@
 # 桌边手记开发者技术文档
 
-适用版本 v0.44.0。仓库首页用实际聊天、星图和流程图介绍项目；下文从编译、模型请求和存档讲到发布，供接手代码时查阅。[图文项目首页](../../README.md) · [桌宠使用手册](../README.md)
+适用版本 v0.44.1。仓库首页用实际聊天、星图和流程图介绍项目；下文从编译、模型请求和存档讲到发布，供接手代码时查阅。[图文项目首页](../../README.md) · [桌宠使用手册](../README.md)
 
 ## 跑起来
 
@@ -10,9 +10,11 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deskpet\build.ps1 -Test
 ```
 
-在仓库根目录运行。脚本调用 .NET Framework 的 C# 编译器，将图标、手记字体和界面音效等资源编入 EXE。版本来自 ReleaseInfo，并核对 Windows 清单。输出目录为 `deskpet/dist/v0.44.0/`。复制给另一台机器时保留整个目录，尤其是 `bgm/`、`motions/`、`minigames/`、WebView2 DLL 和 `runtimes/`。改动看山快跑或它的启动入口时，在命令末尾追加 `-IncludeKanshanRun`。[构建脚本](../build.ps1) · [版本](../src/ReleaseInfo.cs)
+在仓库根目录运行。脚本调用 .NET Framework 的 C# 编译器，将图标、手记字体和界面音效等资源编入 EXE。版本来自 ReleaseInfo，并核对 Windows 清单。输出目录为 `deskpet/dist/v0.44.1/`。复制给另一台机器时保留整个目录，尤其是 `bgm/`、`motions/`、`minigames/`、WebView2 DLL 和 `runtimes/`。改动看山快跑或它的启动入口时，在命令末尾追加 `-IncludeKanshanRun`。[构建脚本](../build.ps1) · [版本](../src/ReleaseInfo.cs)
 
 ## 从窗口到一条回复
+
+初识第三页直接播放随程序提供的本地视频。构建时将源文件复制到 EXE 同目录，便携版和开发版使用同一份 `intro.mp4`。安装后离线也能看。[宣传片源文件](../media/intro.mp4) · [初识窗口](../src/FirstMeetingWindow.cs)
 
 1. **启动。** Windows 发布包在 EXE 旁附有 `portable.ini`。这个标记让程序在本目录下的 `data/` 建立手记，同一解压目录再次启动会唤回原有窗口。新用户先看到初识，再见到人物和手记。开发构建沿用项目档案，带 `--branch` 的启动进入指定副本。人设取自编译资源。[程序入口](../src/App.cs) · [存档定位](../src/ProjectStorage.cs) · [默认人设](../resources/default-persona.md)
 2. **收到输入。** 手记聊天页和桌边小窗共用同一个服务。当前人设、允许回看的历史、对话摘要和本轮获准附带的资料会一起组成模型请求。例如问「今天有什么待办」，可用的是当前手记里的任务和北京时间。不同的用量档位会改变模型能看到的材料或可调用的工具。[聊天主流程](../src/CompanionService.cs) · [各档实际行为](model-usage.md)

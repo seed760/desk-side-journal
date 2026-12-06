@@ -53,10 +53,7 @@ namespace ZhihuPet
             if (index==2) {
                 page.Children.Add(Paper.Text("要看看使用教程吗？",23,Paper.Ink,true));
                 Paragraph("宣传片将带你认识桌边手记。你也可以先和她见面，以后从「设置 → 接口 → 回顾与她的初识」回来。");
-                var choices=Paper.Buttons(Paper.Button("观看宣传片",delegate {
-                    feedback.Text="宣传片还在制作中。现在可以先进入桌面。";
-                    feedback.Foreground=Paper.Blue;
-                }),Paper.Button("先和她见面",Finish,true));
+                var choices=Paper.Buttons(Paper.Button("观看宣传片",WatchFilm),Paper.Button("先和她见面",Finish,true));
                 page.Children.Add(choices);
             } else {
                 bool model=index==0;
@@ -95,6 +92,23 @@ namespace ZhihuPet
         {
             var line=Paper.Text(text,13,Paper.Soft);
             line.Margin=new Thickness(0,6,0,6); page.Children.Add(line);
+        }
+
+        private void WatchFilm()
+        {
+            string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,FirstMeetingFilmWindow.FileName);
+            if (!File.Exists(path)) {
+                feedback.Text="找不到随程序提供的 intro.mp4。可以先和她见面。";
+                return;
+            }
+            var journal=Owner as DeskPanel;
+            var film=new FirstMeetingFilmWindow(this,path);
+            if (journal!=null) journal.Music.SetFilmPlaying(true);
+            bool enter=false;
+            try { enter=film.ShowDialog()==true; }
+            finally { if (journal!=null) journal.Music.SetFilmPlaying(false); }
+            if (enter) Finish();
+            else if (film.PlaybackFailed) feedback.Text="宣传片播放失败。可以先和她见面，稍后再试。";
         }
 
         private async void Next()

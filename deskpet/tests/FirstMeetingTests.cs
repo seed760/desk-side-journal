@@ -77,6 +77,21 @@ namespace ZhihuPet
             Check(window.Greeted==expected,"Only first completion produces the greeting.");
         }
 
+        private static void Watch(FirstMeetingWindow meeting,Action<FirstMeetingFilmWindow> inspect)
+        {
+            Exception failure=null;
+            meeting.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(delegate {
+                var film=meeting.OwnedWindows.OfType<FirstMeetingFilmWindow>().SingleOrDefault();
+                try {
+                    Check(film!=null && film.IsVisible,"Watching opens the local film over the wizard.");
+                    inspect(film);
+                } catch (Exception ex) { failure=ex; }
+                finally { if (film!=null && film.IsVisible) film.Close(); }
+            }));
+            Press(meeting,"观看宣传片");
+            if (failure!=null) throw failure;
+        }
+
         [STAThread] public static int Main()
         {
             string dir=Path.Combine(Path.GetTempPath(),"first-meeting-"+Guid.NewGuid().ToString("N"));
@@ -123,10 +138,14 @@ namespace ZhihuPet
                         Controls<PasswordBox>(w).Single().Password==zhihuKey && !service.Zhihu.IsConnected,
                         "The second page opens the Zhihu credential portal without submitting its draft.");
                     Press(w,"下一步");
-                    Press(w,"观看宣传片");
-                    Check(service.NeedsFirstMeeting && service.Transcript.Count==0,"Viewing the tutorial choice does not finish early.");
-                    Check(Controls<TextBlock>(w).Any(t=>t.Text.Contains("还在制作中")),"The unavailable film is clearly explained.");
-                    Press(w,"先和她见面");
+                    Watch(w,film=>{
+                        var player=Controls<MediaElement>(film).Single(); player.IsMuted=true;
+                        Check(Path.GetFileName(player.Source.LocalPath)==FirstMeetingFilmWindow.FileName &&
+                            File.Exists(player.Source.LocalPath),"The player loads the packaged film beside the executable.");
+                        film.Close();
+                    });
+                    Check(service.NeedsFirstMeeting && service.Transcript.Count==0,"Closing the film returns to the wizard without completing setup.");
+                    Watch(w,film=>Press(film,"跳过并继续"));
                 },true,opened.Add);
                 var restarted=new CompanionService("虚构的人设",dir);
                 var entry=restarted.Transcript.Single();
@@ -138,6 +157,35 @@ namespace ZhihuPet
                 Check(!File.ReadAllText(Path.Combine(dir,"companion.json")).Contains(modelKey) &&
                     !File.ReadAllText(Path.Combine(dir,"zhihu-account.json")).Contains(zhihuKey),"Keys are encrypted in their proper stores.");
                 Visit(restarted,w=>{ Press(w,"下一步"); Press(w,"下一步"); Press(w,"上一步"); Press(w,"稍后设置"); Press(w,"先和她见面"); },false);
+                Visit(restarted,w=>{
+                    Press(w,"稍后设置"); Press(w,"稍后设置");
+                    Watch(w,film=>{
+                        var player=Controls<MediaElement>(film).Single(); player.IsMuted=true;
+                        WaitFor(()=>film.PlaybackFailed || (player.NaturalVideoWidth>0 && player.NaturalDuration.HasTimeSpan),
+                            "The actual bundled film should open with a video track and duration.");
+                        Check(!film.PlaybackFailed && player.NaturalDuration.TimeSpan>TimeSpan.FromSeconds(2),
+                            "Windows decodes the packaged MP4.");
+                        Press(film,"暂停"); Press(film,"继续播放");
+                        player.Position=player.NaturalDuration.TimeSpan-TimeSpan.FromMilliseconds(500);
+                        WaitFor(()=>!film.IsVisible,"Reaching the end proceeds from the film without another click.");
+                    });
+                },false);
+                Visit(restarted,w=>{
+                    string badPath=Path.Combine(dir,"broken-film.mp4");
+                    File.WriteAllText(badPath,"invalid media");
+                    var film=new FirstMeetingFilmWindow(w,badPath);
+                    Exception playbackError=null;
+                    film.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(delegate {
+                        try {
+                            WaitFor(()=>film.PlaybackFailed,"An undecodable clip should report a failure.");
+                            Press(film,"跳过并继续");
+                        } catch (Exception ex) { playbackError=ex; }
+                        finally { if (film.IsVisible) film.Close(); }
+                    }));
+                    bool? result=film.ShowDialog();
+                    if (playbackError!=null) throw playbackError;
+                    Check(result==true && film.PlaybackFailed,"Playback failure leaves a working way forward.");
+                },false);
                 Check(restarted.Transcript.Count==1 && restarted.Zhihu.IsConnected,"Replay keeps both keys and the single greeting.");
                 string official=restarted.ActiveProfile.Id;
                 string custom=restarted.SaveProfile(null,"另一个接口","https://example.test/v1","test-model","custom-test-key",true);
@@ -165,7 +213,7 @@ namespace ZhihuPet
                 legacy.Remove("AwaitingFirstMeeting"); legacy.Remove("FirstMeetingUtc");
                 File.WriteAllText(file,json.Serialize(legacy));
                 Check(!new CompanionService("旧版",dir).NeedsFirstMeeting,"An existing save starts directly.");
-                Console.WriteLine("First meeting passed: actual pages, credentials, deferred tutorial, restart, diary, achievement and replay.");
+                Console.WriteLine("First meeting passed: credentials, packaged film playback, close, skip, pause, natural end, restart, diary and replay.");
                 return 0;
             } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally {

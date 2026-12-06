@@ -4,6 +4,7 @@
 
 | 随项目出现的内容 | 来源和适用范围 |
 | --- | --- |
+| 《桌边手记》宣传片 | 维护者提供的 1080p 成片，随本项目展示并供初识教程播放。片中角色、画面和配乐沿用各自的授权范围。[宣传片](../media/intro.mp4) |
 | 微软 WebView2 SDK、DLL 与本机加载器 | 微软的许可和通知随 SDK 保留。Edge WebView2 Runtime 是运行依赖。[SDK 许可](../vendor/webview2/LICENSE.txt) · [微软通知](../vendor/webview2/NOTICE.txt) |
 | 情绪／口吻参考材料 | 随仓库的 mood-tone 材料保留它自己的 MIT 版权声明。AstrBot 的 private_companion 标注 AGPL-3.0-only，星汐和鱼使用各自的作者许可。公开前按对照文档区分独立实现的设计、实际引入的文件和素材，直接引用或移植的部分须按上游条款处理。[原许可](../vendor/mood-tone/LICENSE.txt) · [参考项目](memory-plugin-comparison.md) |
 | 字体 | 851MkPOP 使用作者自己的条款。其余字体随源码保留各自的版权声明和许可，游戏标题使用的字体子集在小游戏目录另附许可。[851MkPOP](../art/851mkpop/NOTICE.txt) · [内海](../art/naikai/LICENSE.txt) · [寒蝉圆体](../art/chillround/LICENSE.txt) · [喜脉喜欢体](../art/fontqu-smile/LICENSE.txt) · [猫啃珠圆](../art/maoken-zhuyuan/LICENSE.txt) · [寒蝉龙藏楷书](../art/longcang/LICENSE.txt) · [猫啃忘形圆](../art/wangxing/LICENSE.txt) |

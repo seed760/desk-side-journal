@@ -51,6 +51,10 @@ try {
     $tag = 'v' + $version
     $null = New-Item -ItemType Directory -Path (Join-Path $pet 'resources')
     [IO.File]::WriteAllText((Join-Path $pet 'resources\default-persona.md'), 'Fixture release persona.')
+    $null = New-Item -ItemType Directory -Path (Join-Path $pet 'media')
+    $intro = Join-Path $pet 'media\intro.mp4'
+    [IO.File]::WriteAllBytes($intro, [byte[]](0,0,0,20,102,116,121,112,105,115,111,109,0,0,0,1,105,115,111,109))
+    $introHash = (Get-FileHash -LiteralPath $intro).Hash
     [IO.File]::WriteAllText((Join-Path $repo 'private-draft.md'), 'A workspace file outside the release inputs.')
     [IO.File]::WriteAllText((Join-Path $pet 'src\App.cs'), 'namespace ZhihuPet { class AppEntry { static void Main() {} } }')
     [IO.File]::WriteAllText((Join-Path $pet 'tests\FixtureTests.cs'), 'public class FixtureTests { public static void Main() {} }')
@@ -92,7 +96,7 @@ try {
     $portableZip = [IO.Compression.ZipFile]::OpenRead($download)
     try {
         $runtimeFiles = @(Get-ChildItem -LiteralPath $released -File -Recurse)
-        if ($portableZip.Entries.Count -ne $runtimeFiles.Count -or !$portableZip.GetEntry('portable.ini') -or
+        if ($portableZip.Entries.Count -ne $runtimeFiles.Count -or !$portableZip.GetEntry('portable.ini') -or !$portableZip.GetEntry('intro.mp4') -or
             !$portableZip.GetEntry('ZhihuDeskPet.exe') -or $portableZip.Entries.FullName -match '(^|/)(data|branches|src|tests|docs|\.git)(/|$)|source-.*\.zip|\.key$|companion\.json$|desktop\.json$') {
             throw 'Download must contain only the pristine portable runtime.'
         }
@@ -104,6 +108,13 @@ try {
     } finally { $portableZip.Dispose() }
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
+        $sourceIntro = $zip.GetEntry('deskpet/media/intro.mp4')
+        if (!$sourceIntro) { throw 'Missing tutorial film in tagged source.' }
+        $stream = $sourceIntro.Open()
+        try { $sourceIntroHash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+        if ($sourceIntroHash -ne $introHash -or (Get-FileHash -LiteralPath (Join-Path $released 'intro.mp4')).Hash -ne $introHash) {
+            throw 'The portable tutorial film must match the bytes from the release tag.'
+        }
         if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry('deskpet/resources/default-persona.md') -or $zip.GetEntry('private-draft.md') -or
             !$zip.GetEntry('deskpet/vendor/mood-tone/LICENSE.txt') -or
             !$zip.GetEntry('deskpet/art/motions/idle2.zip') -or !$zip.GetEntry('deskpet/art/idle.png') -or
