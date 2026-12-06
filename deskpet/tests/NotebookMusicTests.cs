@@ -45,6 +45,35 @@ namespace ZhihuPet
         private static bool Advancing(MediaPlayer player)
         { return player != null && player.NaturalDuration.HasTimeSpan && player.Position.TotalMilliseconds > 90; }
 
+        private static void CheckFirstMeetingPlaylist(string dir)
+        {
+            var service = new CompanionService("初识音乐测试", dir);
+            Check(service.NeedsFirstMeeting && !service.TakeFirstMeetingMusic(), "A new journal has no music cue before the meeting.");
+            Check(service.CompleteFirstMeeting(), "The first meeting completes.");
+            // Restart before the pet becomes visible, then enter via the normal journal player.
+            var restarted = new CompanionService("初识音乐测试", dir);
+            var panel = new DeskPanel(restarted);
+            try {
+                var music = panel.Music;
+                panel.DesktopPrefs.MusicVolume = 0;
+                Check(panel.DesktopPrefs.MusicEnabled && panel.DesktopPrefs.MusicWhenPetVisible && music.CurrentTrack == null,
+                    "A fresh journal is ready to play music when the pet appears.");
+                panel.SetMusicPetVisible(true);
+                Check(music.CurrentTrack == NotebookMusic.FirstMeetingTrack, "The welcome opens the cafe recording.");
+                var selected = music.Tracks.Where(music.Selected).ToList();
+                var heard = new HashSet<string>();
+                for (int i = 0; i < selected.Count; i++) {
+                    string current = music.CurrentTrack;
+                    Check(selected.Contains(current) && heard.Add(current), "Each enabled track is heard once in a shuffled round.");
+                    var player = Player(music, "background");
+                    Wait(() => Advancing(player), "The selected recording plays.");
+                    player.Position = player.NaturalDuration.TimeSpan - TimeSpan.FromMilliseconds(160);
+                    Wait(() => music.CurrentTrack != current, "Even at the round boundary, the next song is different.");
+                }
+                Check(!restarted.CompleteFirstMeeting() && !restarted.TakeFirstMeetingMusic(), "Replay never schedules another welcome song.");
+            } finally { panel.ShutdownPanel(); }
+        }
+
         private static void CheckPackagedMusic(string[] tracks, [CallerFilePath] string suite = null)
         {
             var source = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(suite), "..", "art", "bgm"));
@@ -68,6 +97,7 @@ namespace ZhihuPet
             DeskPanel panel = null;
             try {
                 Directory.CreateDirectory(dir);
+                CheckFirstMeetingPlaylist(Path.Combine(dir,"first-meeting"));
                 var desktop = Path.Combine(dir, "desktop.json");
                 foreach (int oldLevel in new[] { 0, 1, 25, 79, 100 }) {
                     File.WriteAllText(desktop, "{\"MusicVolume\":" + oldLevel + ",\"TrackVolumes\":{\"track\":74}}");
@@ -77,7 +107,7 @@ namespace ZhihuPet
                     restored.Save(dir);
                     Check(DesktopPreferences.Load(dir).MusicVolume == restored.MusicVolume, "A saved level is upgraded exactly once.");
                 }
-                File.WriteAllText(Path.Combine(dir, "desktop.json"), "{\"MuteInterfaceSounds\":true,\"InterfaceVolume\":83}");
+                File.WriteAllText(Path.Combine(dir, "desktop.json"), "{\"MuteInterfaceSounds\":true,\"InterfaceVolume\":83,\"MusicEnabled\":false}");
                 panel = new DeskPanel(new CompanionService("音乐测试", dir)) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
                 panel.Show(); panel.OpenSettingsPart("sound"); panel.UpdateLayout();
                 var music = panel.Music;
@@ -86,7 +116,6 @@ namespace ZhihuPet
                 Check(music.Tracks.All(music.Selected) && !prefs.MusicEnabled &&
                     prefs.MusicVolume == 25 && music.Tracks.All(t => music.TrackVolume(t) == 100),
                     "Legacy saves start with every packaged track selected, playback paused and independent volume defaults.");
-                string first = music.Tracks[0], second = music.Tracks[1];
                 Check(Player(music, "background") == null && Player(music, "preview") == null, "An upgrade starts quietly.");
                 // Keep the fixture quiet, while verifying the real mixer values once playback has opened.
                 var gain = Find<Slider>(panel).Single(s => AutomationProperties.GetName(s) == "音乐总音量");
@@ -95,7 +124,8 @@ namespace ZhihuPet
                 Click(header);
                 var bg = Player(music, "background");
                 Wait(() => Advancing(bg), "The music icon played a real packaged MP3.");
-                Check(music.CurrentTrack == first && prefs.MuteInterfaceSounds, "Music can play with muted interface sounds.");
+                string first = music.CurrentTrack, second = music.Tracks.First(t => t != first);
+                Check(music.Tracks.Contains(first) && prefs.MuteInterfaceSounds, "Music can play with muted interface sounds.");
                 Click(NamedButton(panel, "试听 " + second));
                 var preview = Player(music, "preview");
                 Wait(() => Advancing(preview), "An independent real MP3 preview started.");
@@ -109,7 +139,7 @@ namespace ZhihuPet
                 Wait(() => music.PreviewTrack == null && bg.Position > pos + TimeSpan.FromMilliseconds(60),
                     "Preview end resumes the original track and position.");
                 bg.Position = bg.NaturalDuration.TimeSpan - TimeSpan.FromMilliseconds(180);
-                Wait(() => music.CurrentTrack == second && Advancing(Player(music, "background")), "The playlist advances on natural end.");
+                Wait(() => music.CurrentTrack != first && Advancing(Player(music, "background")), "The playlist advances on natural end.");
                 Click(NamedButton(panel, "全不选"));
                 Check(!music.Tracks.Any(music.Selected) && Player(music, "background") == null, "Empty selection immediately stops the playlist.");
                 Click(NamedButton(panel, "试听 " + first));
@@ -127,6 +157,8 @@ namespace ZhihuPet
                 Check(saved.MusicEnabled && saved.ExcludedMusic.SequenceEqual(new[] { first }) &&
                     saved.TrackVolumes[second] == 35 && saved.MusicVolume == 0 && saved.MuteInterfaceSounds,
                     "Playlist, master gain, individual gain and transport survive restart.");
+                Click(Find<Button>(panel).Single(b => AutomationProperties.GetAutomationId(b) == "JournalMusic"));
+                Check(!DesktopPreferences.Load(dir).MusicEnabled, "A manual pause survives reopening the journal.");
                 panel.ShutdownPanel(); panel = null;
                 Check(Player(music, "background") == null && Player(music, "preview") == null, "Exiting releases both audio players.");
 

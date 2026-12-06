@@ -380,7 +380,6 @@ namespace ZhihuPet
             Add(menu, "小游戏", delegate { OpenPage("game"); }, null, "G");
             Add(menu, "查天气", OpenWeather, null, "W");
             Add(menu, "看山的小知识", delegate { RequestKnowledge(true); });
-            Add(menu, PhoneActive ? "收起手机" : "看看手机", TogglePhone).IsEnabled = !prefs.Sleeping && !panel.WaitingForReply;
             menu.Items.Add(MotionPreviewMenu());
             Add(menu, "打开知乎热榜", delegate { panel.OpenZhihuBrowser(ZhihuBrowserWindow.HotUrl); });
             Add(menu, "允许她自己看知乎", ToggleReading, prefs.AllowZhihuReading);
@@ -394,13 +393,14 @@ namespace ZhihuPet
             Add(menu, "模型、人格与记忆", delegate { OpenPage("settings"); });
             menu.Items.Add(new Separator());
             var size = new MenuItem { Header = "桌宠大小" };
-            foreach (double factor in new[] { .80, 1.0, 1.25 })
+            foreach (var option in new[] { new { Label = "更小", Scale = 0.65 }, new { Label = "小巧", Scale = 0.80 },
+                new { Label = "标准", Scale = 1.0 }, new { Label = "放大", Scale = 1.25 } })
             {
-                double target = factor;
-                Add(size, factor == 1 ? "标准" : factor < 1 ? "小巧" : "放大", delegate
+                double target = option.Scale;
+                Add(size, option.Label, delegate
                 {
                     prefs.Size = target; SizePet(); PlacePet(new Point(Left, Top)); Persist();
-                }, prefs.Size == factor);
+                }, prefs.Size == target);
             }
             menu.Items.Add(size);
             Add(menu, "始终置顶", ToggleTopmost, prefs.Topmost);

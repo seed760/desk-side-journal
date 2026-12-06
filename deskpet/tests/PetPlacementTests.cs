@@ -120,7 +120,8 @@ namespace ZhihuPet
             string data = Path.Combine(Path.GetTempPath(), "ZhihuPet-edges-" + Guid.NewGuid().ToString("N"));
             try
             {
-                foreach (double size in new[] { .8, 1.0, 1.25 })
+                Check(DesktopPreferences.Load(data).Size == .8, "A clean install starts at the compact size.");
+                foreach (double size in new[] { .65, .8, 1.0, 1.25 })
                 {
                     new DesktopPreferences { Size = size, Sleeping = true, Left = 32000, Top = 32000 }.Save(data);
                     var panel = new DeskPanel(new CompanionService("test", data)) { Opacity = 0, ShowActivated = false };
@@ -128,6 +129,11 @@ namespace ZhihuPet
                     try
                     {
                         pet.Show(); pet.UpdateLayout();
+                        var menu = (ContextMenu)typeof(PetWindow).GetMethod("BuildPetMenu",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(pet,null);
+                        var sizes = menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,"桌宠大小")).Items.OfType<MenuItem>().ToArray();
+                        Check(sizes.Select(i=>(string)i.Header).SequenceEqual(new[]{"更小","小巧","标准","放大"}) &&
+                            sizes.Single(i=>i.IsChecked).Header.Equals(size==.65 ? "更小" : size==.8 ? "小巧" : size==1 ? "标准" : "放大"),
+                            "The four saved sizes are distinct in the right-click menu.");
                         var scene = (Grid)((Viewbox)pet.Content).Child;
                         var figure = scene.Children.OfType<Image>().First();
                         Point imageOrigin = figure.TranslatePoint(new Point(0, 0), pet);
@@ -158,7 +164,7 @@ namespace ZhihuPet
                 }
             }
             finally { app.Shutdown(); if (Directory.Exists(data)) Directory.Delete(data, true); }
-            Console.WriteLine("Pet placement tests passed: four edges/corners, three sizes, monitor seams, restore, recall and visible pocket.");
+            Console.WriteLine("Pet placement tests passed: four edges/corners, four sizes, monitor seams, restore, recall and visible pocket.");
         }
     }
 }

@@ -155,6 +155,7 @@ namespace ZhihuPet
     {
         // Old saves have neither field and keep their ordinary startup.
         public bool AwaitingFirstMeeting { get; set; }
+        public bool FirstMeetingMusicPending { get; set; }
         public DateTime? FirstMeetingUtc { get; set; }
         public string PendingFirstGreetingFor { get; set; }
         public GameWallet Wallet { get; set; }
@@ -1356,16 +1357,16 @@ namespace ZhihuPet
         {
             return new CompanionState {
                 Version = 1, ApiId = "deepseek", PersonaId = "default", DeepSeekDefaultsApplied = true, AwaitingFirstMeeting = true,
-                Apis = new List<StoredApi> { NewDeepSeek("deepseek"), new StoredApi { Id = "zhihu", Name = "知乎直答",
+                Apis = new List<StoredApi> { NewDeepSeek("deepseek","max"), new StoredApi { Id = "zhihu", Name = "知乎直答",
                     BaseUrl = "https://developer.zhihu.com/v1", Model = "zhida-fast-1p5" } },
                 Characters = new List<StoredPersona> { new StoredPersona { Id = "default", Name = "知乎娘",
                     Prompt = defaultPersona, Turns = new List<ChatEntry>() } }
             };
         }
 
-        private static StoredApi NewDeepSeek(string id)
+        private static StoredApi NewDeepSeek(string id,string thinkingMode=null)
         {
-            return new StoredApi { Id = id, Name = DeepSeekName, BaseUrl = DeepSeekBaseUrl, Model = DeepSeekModel };
+            return new StoredApi { Id = id, Name = DeepSeekName, BaseUrl = DeepSeekBaseUrl, Model = DeepSeekModel, ThinkingMode = thinkingMode };
         }
 
         private static bool HasOfficialHost(StoredApi api, string host)

@@ -84,6 +84,13 @@ internal static class ApiTemplateTests
         try
         {
             var service = new CompanionService("初始人设测试", dir);
+            var fresh = DesktopPreferences.Load(dir);
+            Check(fresh.Size==.80 && fresh.Topmost && fresh.ReadingPace==2 && fresh.InterfaceVolume==16 &&
+                fresh.MusicEnabled && fresh.MusicVolume==41 && fresh.MusicWhenJournalOpen && fresh.MusicWhenPetVisible &&
+                fresh.ExcludedMusic.SequenceEqual(new[]{"新叶替枝头醒来"}) && fresh.TrackVolumes.Count==0 &&
+                fresh.KnowledgeGrade==UsageGrade.Quick && fresh.ReadingGrade==UsageGrade.Autonomous &&
+                fresh.AgreementBudgetTokens==480 && !fresh.Sleeping && !fresh.CatMotionUnlocked && !fresh.Left.HasValue,
+                "New notebook inherits presentation and usage choices without progress or desktop coordinates.");
             string original = service.ActiveProfile.Id;
             var migratedDir = Path.Combine(dir,"legacy");
             Directory.CreateDirectory(migratedDir);
@@ -126,12 +133,12 @@ internal static class ApiTemplateTests
                 VisibleMessage(root, service.ChatDataDirectory), "first open is the active DeepSeek profile and shows the real data path");
             Press(root, "用量");
             CheckUsageLedger(root,dir);
-            Check(Usage(root, "回看旧日记", "每天").IsChecked == true, "Daily review is selected initially");
+            Check(Usage(root, "回看旧日记", "每周").IsChecked == true, "Weekly review is selected for new notebooks");
             Usage(root, "回看旧日记", "每两周").IsChecked = true;
             Check(DesktopPreferences.Load(dir).DiaryReviewFrequency == "fortnightly", "Two-week review survives reloading preferences");
             Usage(root, "回看旧日记", "仅手动").IsChecked = true;
             Check(DesktopPreferences.Load(dir).DiaryReviewFrequency == "manual", "Manual review persists without pausing new diary writing");
-            Check(migrated.ReviewPageBudget==100 && Usage(root,"每轮巡检上限","100 页").IsChecked==true,"New and migrated settings start with a bounded sweep");
+            Check(migrated.ReviewPageBudget==100 && Usage(root,"每轮巡检上限","500 页").IsChecked==true,"New notebooks use 500 pages and migrated settings retain 100");
             foreach (int size in new[]{300,500,0}) {
                 Usage(root,"每轮巡检上限",size==0?"无上限":size+" 页").IsChecked=true;
                 Check(DesktopPreferences.Load(dir).ReviewPageBudget==size,"Preset saved");
@@ -145,7 +152,7 @@ internal static class ApiTemplateTests
             Usage(root,"每轮巡检上限","100 页").IsChecked=true;
             Usage(root,"每轮巡检上限","手动输入").IsChecked=true;
             Check(DesktopPreferences.Load(dir).ReviewPageBudget==7,"Returning to custom restores its saved value");
-            Check(Usage(root, "公开搜索", "她自己查").IsChecked == true && Usage(root, "她自己看知乎", "不主动看").IsChecked == true &&
+            Check(Usage(root, "公开搜索", "她自己查").IsChecked == true && Usage(root, "她自己看知乎", "自主阅读").IsChecked == true &&
                 Usage(root, "公开网页", "允许浏览").IsChecked == true,
                 "Graded controls show current defaults");
             Check(VisibleMessage(root, "旧手记", "分批重读", "频率") &&
@@ -216,7 +223,7 @@ internal static class ApiTemplateTests
 
             SelectProfile(root, original);
             var thinking=Controls<ComboBox>(root).Single(c=>AutomationProperties.GetName(c)=="DeepSeek 思考强度");
-            Check((string)thinking.SelectedItem=="高（默认）","Existing and new official profiles default to high reasoning");
+            Check((string)thinking.SelectedItem=="最高","The factory DeepSeek profile starts at maximum reasoning");
             var nameDraft = Controls<TextBox>(root).Single(t => t.Text == service.ActiveProfile.Name);
             nameDraft.Text = "尚未保存的接口名字";
             Controls<PasswordBox>(root).Single().Password = "key-still-in-form";

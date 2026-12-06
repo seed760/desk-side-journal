@@ -130,6 +130,18 @@ namespace ZhihuPet
             ModelBond = ModelInitiative = ModelReadingChoice = true;
         }
 
+        // A missing file means first launch. Existing files deserialize with the defaults of
+        // their original schema, including music off and reading paused when those fields are absent.
+        private static DesktopPreferences FirstLaunch()
+        {
+            return new DesktopPreferences {
+                Size = 0.80, InterfaceVolume = 16, MusicEnabled = true, MusicVolume = 41,
+                ExcludedMusic = new List<string> { "新叶替枝头醒来" },
+                AllowZhihuReading = true, ReadingPace = 2, ModelKnowledge = false,
+                DiaryReviewFrequency = "light", DiaryReviewLimit = 500
+            };
+        }
+
         public static DesktopPreferences Load(string dir)
         {
             return Read(dir) ?? new DesktopPreferences();
@@ -148,7 +160,7 @@ namespace ZhihuPet
                 }
                 if (result.ExcludedMusic == null) result.ExcludedMusic = new List<string>();
                 if (result.TrackVolumes == null) result.TrackVolumes = new Dictionary<string,int>();
-                if (result.Size != 0.80 && result.Size != 1.25) result.Size = 1;
+                if (result.Size != 0.65 && result.Size != 0.80 && result.Size != 1.25) result.Size = 1;
                 if (result.ReadingPace < 0 || result.ReadingPace > 2) result.ReadingPace = 1;
                 if (result.SpeechRemainingTicks < 0 || result.SpeechRemainingTicks > TimeSpan.FromHours(2).Ticks)
                     result.SpeechRemainingTicks = null;
@@ -156,8 +168,8 @@ namespace ZhihuPet
                     result.KnowledgeRemainingTicks = null;
                 return result;
             }
-            catch (FileNotFoundException) { return new DesktopPreferences(); }
-            catch (DirectoryNotFoundException) { return new DesktopPreferences(); }
+            catch (FileNotFoundException) { return FirstLaunch(); }
+            catch (DirectoryNotFoundException) { return FirstLaunch(); }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
             catch (ArgumentException) { return null; }

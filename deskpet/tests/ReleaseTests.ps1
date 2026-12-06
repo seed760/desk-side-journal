@@ -49,11 +49,9 @@ try {
     Copy-Item -LiteralPath $releaseInfo -Destination (Join-Path $pet 'src')
     $version = [regex]::Match([IO.File]::ReadAllText($releaseInfo), 'const string Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
     $tag = 'v' + $version
-    $personaName = ([char]0x77e5).ToString() + [char]0x4e4e + [char]0x5a18 + '-' + [char]0x521d + [char]0x59cb + [char]0x4eba + [char]0x683c + '.md'
-    [IO.File]::WriteAllText((Join-Path $repo $personaName), 'Fixture persona.')
-    $cardFolder = ([char]0x4eba).ToString() + [char]0x683c
-    $null = New-Item -ItemType Directory -Path (Join-Path $repo $cardFolder)
-    [IO.File]::WriteAllText((Join-Path (Join-Path $repo $cardFolder) $personaName), 'Persona from the editing folder.')
+    $null = New-Item -ItemType Directory -Path (Join-Path $pet 'resources')
+    [IO.File]::WriteAllText((Join-Path $pet 'resources\default-persona.md'), 'Fixture release persona.')
+    [IO.File]::WriteAllText((Join-Path $repo 'private-draft.md'), 'A workspace file outside the release inputs.')
     [IO.File]::WriteAllText((Join-Path $pet 'src\App.cs'), 'namespace ZhihuPet { class AppEntry { static void Main() {} } }')
     [IO.File]::WriteAllText((Join-Path $pet 'tests\FixtureTests.cs'), 'public class FixtureTests { public static void Main() {} }')
     [IO.File]::WriteAllLines((Join-Path $repo '.gitignore'), @('/releases/','/deskpet/dist/','LocalOnly.cs','*.key'))
@@ -79,17 +77,34 @@ try {
     [IO.File]::WriteAllText((Join-Path $worktree 'local.key'), 'test marker')
     & $build -Release | Out-Null
 
-    $released = Join-Path $worktree ('releases\' + $tag)
-    $zipPath = Join-Path $released ('source-' + $tag + '.zip')
-    $exePath = Join-Path $released ('ZhihuDeskPet-' + $tag + '.exe')
+    $archive = Join-Path $worktree ('releases\' + $tag)
+    $name = 'ZhihuDeskPet-' + $tag
+    $released = Join-Path $archive $name
+    $zipPath = Join-Path $archive ('source-' + $tag + '.zip')
+    $download = Join-Path $archive ($name+'-windows.zip')
+    $exePath = Join-Path $released 'ZhihuDeskPet.exe'
     $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exePath))
     $reader = New-Object IO.StreamReader($assembly.GetManifestResourceStream('pet.persona'))
-    try { if ($reader.ReadToEnd() -cne 'Persona from the editing folder.') { throw 'Wrong bundled persona.' } } finally { $reader.Dispose() }
+    try { if ($reader.ReadToEnd() -cne 'Fixture release persona.') { throw 'Wrong bundled persona.' } } finally { $reader.Dispose() }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $checksums = Get-Content -Encoding UTF8 -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
+    $allHashes = Get-Content -Encoding UTF8 -LiteralPath (Join-Path $archive 'SHA256SUMS.txt')
+    $checksums = $allHashes | ForEach-Object { $_.Replace(('  '+$name+'/'),'  ') }
+    $portableZip = [IO.Compression.ZipFile]::OpenRead($download)
+    try {
+        $runtimeFiles = @(Get-ChildItem -LiteralPath $released -File -Recurse)
+        if ($portableZip.Entries.Count -ne $runtimeFiles.Count -or !$portableZip.GetEntry('portable.ini') -or
+            !$portableZip.GetEntry('ZhihuDeskPet.exe') -or $portableZip.Entries.FullName -match '(^|/)(data|branches|src|tests|docs|\.git)(/|$)|source-.*\.zip|\.key$|companion\.json$|desktop\.json$') {
+            throw 'Download must contain only the pristine portable runtime.'
+        }
+        foreach ($entry in $portableZip.Entries) {
+            $stream = $entry.Open()
+            try { $entryHash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+            if ($checksums -notcontains ($entryHash+'  '+$entry.FullName.Replace('\','/'))) { throw ('Download differs from runtime: '+$entry.FullName) }
+        }
+    } finally { $portableZip.Dispose() }
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
-        if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry($personaName) -or
+        if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry('deskpet/resources/default-persona.md') -or $zip.GetEntry('private-draft.md') -or
             !$zip.GetEntry('deskpet/vendor/mood-tone/LICENSE.txt') -or
             !$zip.GetEntry('deskpet/art/motions/idle2.zip') -or !$zip.GetEntry('deskpet/art/idle.png') -or
             !$zip.GetEntry('deskpet/art/chillround/ChillRoundF.ttf') -or !$zip.GetEntry('deskpet/art/chillround/LICENSE.txt') -or
@@ -152,7 +167,7 @@ try {
     if ([IO.File]::ReadAllText($fontLicense).Replace("`r`n","`n") -cne $sourceLicense.Replace("`r`n","`n")) {
         throw 'Released font license must match the distributed font.'
     }
-    foreach ($path in @($exePath,$zipPath,$fontLicense,(Join-Path $released 'FontQuSmile-LICENSE.txt'),(Join-Path $released 'MaokenZhuyuan-LICENSE.txt'),
+    foreach ($path in @($exePath,$zipPath,$download,$fontLicense,(Join-Path $released 'FontQuSmile-LICENSE.txt'),(Join-Path $released 'MaokenZhuyuan-LICENSE.txt'),
         (Join-Path $released '851MkPOP-NOTICE.txt'),(Join-Path $released 'Kenney-Audio-NOTICE.txt'),(Join-Path $released 'mood-tone-LICENSE.txt'))) {
         $expected = (Get-FileHash -LiteralPath $path).Hash + '  ' + [IO.Path]::GetFileName($path)
         if ($checksums -notcontains $expected) { throw ('Checksum mismatch: ' + $path) }

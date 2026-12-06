@@ -1,6 +1,6 @@
 # 知乎娘桌宠技术文档
 
-适用版本 v0.43.1。这份文档写给第一次接手代码的人。如果只想使用桌宠，可以直接看[使用手册](../README.md)。
+适用版本 v0.44.0。这份文档写给第一次接手代码的人。如果只想使用桌宠，可以直接看[使用手册](../README.md)。
 
 ## 跑起来
 
@@ -10,11 +10,11 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deskpet\build.ps1 -Test
 ```
 
-在仓库根目录运行。脚本调用 .NET Framework 的 C# 编译器，将图标、手记字体和界面音效等资源编入 EXE。版本来自 ReleaseInfo，并核对 Windows 清单。输出目录为 `deskpet/dist/v0.43.1/`。复制给另一台机器时保留整个目录，尤其是 `bgm/`、`motions/`、`minigames/`、WebView2 DLL 和 `runtimes/`。改动看山快跑或它的启动入口时，在命令末尾追加 `-IncludeKanshanRun`。[构建脚本](../build.ps1) · [版本](../src/ReleaseInfo.cs)
+在仓库根目录运行。脚本调用 .NET Framework 的 C# 编译器，将图标、手记字体和界面音效等资源编入 EXE。版本来自 ReleaseInfo，并核对 Windows 清单。输出目录为 `deskpet/dist/v0.44.0/`。复制给另一台机器时保留整个目录，尤其是 `bgm/`、`motions/`、`minigames/`、WebView2 DLL 和 `runtimes/`。改动看山快跑或它的启动入口时，在命令末尾追加 `-IncludeKanshanRun`。[构建脚本](../build.ps1) · [版本](../src/ReleaseInfo.cs)
 
 ## 从窗口到一条回复
 
-1. **启动。** 程序先确定存档位置和本次启动的实例。普通启动使用主档案；带 `--branch` 的启动只进入指定副本。桌面上已经有同一份手记在运行时，再开会唤回它。新用户先看到初识界面，之后才出现人物和手记。[程序入口](../src/App.cs) · [存档定位](../src/ProjectStorage.cs)
+1. **启动。** Windows 发布包在 EXE 旁附有 `portable.ini`。这个标记让程序在本目录下的 `data/` 建立手记，同一解压目录再次启动会唤回原有窗口。新用户先看到初识，再见到人物和手记。开发构建沿用项目档案，带 `--branch` 的启动进入指定副本。人设取自编译资源。[程序入口](../src/App.cs) · [存档定位](../src/ProjectStorage.cs) · [默认人设](../resources/default-persona.md)
 2. **收到输入。** 手记聊天页和桌边小窗共用同一个服务。当前人设、允许回看的历史、对话摘要和本轮获准附带的资料会一起组成模型请求。例如问「今天有什么待办」，可用的是当前手记里的任务和北京时间。不同的用量档位会改变模型能看到的材料或可调用的工具。[聊天主流程](../src/CompanionService.cs) · [各档实际行为](model-usage.md)
 3. **查资料。** 模型需要打开网页、找图或回忆时，会交回工具名和参数。桌宠执行相应操作，把实际结果交回后，模型再组织回答。模型访问公开网页、经授权访问知乎，以及用户亲手打开外站网页，有各自的浏览环境。手记里点一个普通链接无需请求模型。[工具调用](../src/ChatToolConversation.cs) · [公开网页](../src/PublicWebsiteSession.cs) · [用户手动打开网页](../src/ExternalWebLink.cs)
 4. **回复落盘。** 一条回复可以分成多个气泡。消息时间、可见的出处和图片随存档保存。聊天也可以产生心情、口吻和关系判断。桌宠把结果用于状态和表现，下次对话再读取这些状态。主动来信有独立的开口机会，角色可选择沉默。[气泡拆分](../src/ChatReplyBubbles.cs) · [日常亲密度](../src/DialogueBond.cs) · [主动来信](../src/OpportunityConversation.cs)
@@ -39,7 +39,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deskpet\build.ps1 -Test
 
 ## 媒体、小游戏与权限
 
-桌宠从本地动作包取帧。音乐从 EXE 旁的 `bgm/` 读取，由 WPF MediaPlayer 播放。先按曲名排序，再逐一播放勾选的项目。播放器分别记录用户的播放意愿和当前场景。手记失焦或最小化仍算打开，人物收起到托盘后不再算桌面可见。离开所有已选场景时只暂停，回来从原位置续播。主动试听会暂时按住轮播，界面音效继续使用自己的设置。[动作播放器](../src/MotionPlayer.cs) · [音乐播放器](../src/NotebookMusic.cs) · [界面音效](../src/InterfaceAudio.cs)
+桌宠从本地动作包取帧。音乐从 EXE 旁的 `bgm/` 读取，由 WPF MediaPlayer 播放。初识完成后，第一首选《在咖啡馆的早晨》。这首也算入本轮已播曲目，随后从已勾选曲目中随机轮换。播放器分别记录用户的播放意愿和当前场景。手记失焦或最小化仍算打开，人物收起到托盘后不再算桌面可见。离开所有已选场景时暂停，回来从原位置续播。主动试听会暂时暂停轮播，界面音效继续使用自己的设置。[动作播放器](../src/MotionPlayer.cs) · [音乐播放器](../src/NotebookMusic.cs) · [界面音效](../src/InterfaceAudio.cs)
 
 通过 Windows 的进程专属音频回环测量同一段测试音：旧满档的输出 RMS（有效信号幅度）为 0.00249384，新 20% 为 0.00249144，两者相差约 0.008 dB；新 100% 为 0.01244882，约为旧满档幅度的 4.99 倍。在相同的单曲设置下，旧总音量会除以 5 并取最近的滑条整数。单曲百分比和界面音量继续沿用。
 

@@ -95,7 +95,7 @@ namespace ZhihuPet
             voiceInput = dictation ?? new VoiceInput();
             Permissions = permissions ?? new DevicePermissions(service.DataDirectory);
             DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
-            Music = new NotebookMusic(DesktopPrefs, System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bgm"));
+            Music = new NotebookMusic(DesktopPrefs, System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bgm"), service.TakeFirstMeetingMusic);
             service.MuteChatExpressions = DesktopPrefs.MuteChatExpressions;
             Knowledge = new ZhihuKnowledgeService(service.ChatDataDirectory, service.Zhihu);
             Reader = new ZhihuReadingService(service);

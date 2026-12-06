@@ -26,6 +26,7 @@ namespace ZhihuPet
                 owner.Letters.Add(new ChatLetter {Receipt=FirstMeetingReceipt,DiaryMessageId=NewDiaryId("l"),MemoryId=note.Id,
                     Body=FirstGreeting,SentAtUtc=now,AfterRound=Math.Max(owner.CompletedRounds,owner.Turns.Count/2)});
                 s.FirstMeetingUtc=now;
+                s.FirstMeetingMusicPending=s.AwaitingFirstMeeting;
                 s.AwaitingFirstMeeting=false;
                 s.PendingFirstGreetingFor=owner.Id;
                 s.ConversationRevision++;
@@ -46,6 +47,15 @@ namespace ZhihuPet
                 if (consume) s.PendingFirstGreetingFor=null;
                 return true;
             },consume,found=>found);
+        }
+
+        internal bool TakeFirstMeetingMusic()
+        {
+            return Access(s=>{
+                bool pending=s.FirstMeetingMusicPending;
+                s.FirstMeetingMusicPending=false;
+                return pending;
+            },true,pending=>pending);
         }
 
         internal ApiProfile FirstMeetingModel()

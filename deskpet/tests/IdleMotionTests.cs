@@ -125,7 +125,8 @@ namespace ZhihuPet
             var build = typeof(PetWindow).GetMethod("BuildPetMenu",BindingFlags.Instance | BindingFlags.NonPublic);
             var menu = (ContextMenu)build.Invoke(pet,null);
             var preview = menu.Items.OfType<MenuItem>().Single(i => Equals(i.Header,"动作预览"));
-            Check(!menu.Items.OfType<MenuItem>().Any(i => Equals(i.Header,"空闲时散步") || Equals(i.Header,"朗读聊天回复")),
+            Check(!menu.Items.OfType<MenuItem>().Any(i => Equals(i.Header,"空闲时散步") || Equals(i.Header,"朗读聊天回复") ||
+                Equals(i.Header,"看看手机") || Equals(i.Header,"收起手机")),
                 "Retired actions are absent from the pet's own menu.");
             var entries = preview.Items.OfType<MenuItem>().SelectMany(group => group.Items.OfType<MenuItem>())
                 .ToDictionary(item => (string)item.Header);
@@ -330,11 +331,11 @@ namespace ZhihuPet
                 },17,"Phone finishes one viewing.");
                 Check(sawTaps && returned && !replayedTaps && pet.CurrentAction == PetAction.Idle2,
                     "Both taps play once, and the way up skips the tapping sequence.");
-                Invoke(pet,"TogglePhone");
+                Invoke(pet,"RequestAction",PetAction.Phone);
                 RunUntil(() => pet.CurrentAction == PetAction.Phone && pet.DisplayedFrame >= 30,3,"A second phone session starts.");
-                Invoke(pet,"TogglePhone");
+                Invoke(pet,"RequestAction",PetAction.Idle2);
                 CheckReturn(pet,PetAction.Phone,2*.65);
-                WaitFor(pet,PetAction.Idle2,"The same menu command can put the phone away early.");
+                WaitFor(pet,PetAction.Idle2,"An interrupted phone clip can still return to the idle pose.");
                 Invoke(pet,"RequestAction",PetAction.Thanks);
                 RunUntil(() => pet.CurrentAction == PetAction.Thanks && pet.DisplayedFrame >= 155,12,"Thanks reaches its full bow before rising.");
                 CheckReturn(pet,PetAction.Thanks,1.7*.65);

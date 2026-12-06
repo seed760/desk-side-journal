@@ -75,7 +75,7 @@ namespace ZhihuPet
                 MessageBox.Show(ex.Message, "知乎娘 · 打开测试分支", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
-            string suffix = branch == null ? "" : branch.InstanceSuffix;
+            string suffix = branch == null ? ProjectStorage.MainInstanceSuffix(AppDomain.CurrentDomain.BaseDirectory) : branch.InstanceSuffix;
             bool openChat = branch != null || ChatRequested(args);
             bool first;
             using (var mutex = new Mutex(true, @"Local\ZhihuDeskPet.2026" + suffix, out first))

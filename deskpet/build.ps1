@@ -1,8 +1,8 @@
 param([switch]$Test, [switch]$Release, [switch]$IncludeKanshanRun)
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
-function Copy-WebViewSdk([string]$target) {
-    $sdk = Join-Path $project 'vendor\webview2'
+function Copy-WebViewSdk([string]$target,[string]$projectDirectory = $project) {
+    $sdk = Join-Path $projectDirectory 'vendor\webview2'
     foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll','runtimes')) {
         Copy-Item -LiteralPath (Join-Path $sdk $name) -Destination $target -Recurse -Force
     }
@@ -60,7 +60,8 @@ if ($Release) {
     if ($LASTEXITCODE -ne 0) { throw "Tag $tag must identify a commit." }
     $head = & git -C $parent rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0 -or $commit -ne $head) { throw "Release tag $tag must point to HEAD." }
-    $changes = & git -C $parent status --porcelain --untracked-files=normal
+    $inputs = @('deskpet','LICENSE','README.md')
+    $changes = & git -C $parent status --porcelain --untracked-files=normal -- @inputs .gitattributes
     if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Commit or set aside working tree changes before releasing.' }
 
     $archiveRoot = Split-Path $releaseDir
@@ -71,28 +72,37 @@ if ($Release) {
     $export = Join-Path $tempRoot ('ZhihuDeskPet-export-' + [Guid]::NewGuid().ToString('N'))
     try {
         $zip = Join-Path $package ('source-' + $tag + '.zip')
-        & git -C $parent archive --format=zip "--output=$zip" $commit
+        & git -C $parent archive --format=zip "--output=$zip" $commit -- @inputs
         if ($LASTEXITCODE -ne 0) { throw 'Git source archive failed.' }
         Expand-Archive -LiteralPath $zip -DestinationPath $export
         # Only compile files exported from this commit, including its tests.
         & (Join-Path $export 'deskpet\build.ps1') -Test -IncludeKanshanRun:$IncludeKanshanRun
         $built = Join-Path $export ('deskpet\dist\' + $tag + '\ZhihuDeskPet.exe')
-        $binary = Join-Path $package ('ZhihuDeskPet-' + $tag + '.exe')
-        Copy-Item -LiteralPath $built -Destination $binary
-        Copy-Item -LiteralPath (Join-Path $export 'LICENSE') -Destination (Join-Path $package 'LICENSE')
-        Copy-Item -LiteralPath (Join-Path $export 'deskpet\docs\asset-licenses.md') -Destination (Join-Path $package 'ASSET-LICENSES.md')
-        $fontLicense = Join-Path $package 'ChillRound-LICENSE.txt'
-        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\chillround\LICENSE.txt') -Destination $fontLicense
-        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\fontqu-smile\LICENSE.txt') -Destination (Join-Path $package 'FontQuSmile-LICENSE.txt')
-        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\maoken-zhuyuan\LICENSE.txt') -Destination (Join-Path $package 'MaokenZhuyuan-LICENSE.txt')
-        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\851mkpop\NOTICE.txt') -Destination (Join-Path $package '851MkPOP-NOTICE.txt')
-        Copy-MotionClips (Join-Path $export "deskpet\art") $package
-        Copy-ArcadeGames (Join-Path $export 'deskpet') $package
-        Copy-BackgroundMusic (Join-Path $export 'deskpet') $package
-        Copy-WebViewSdk $package
-        Copy-Item -LiteralPath (Join-Path $export 'deskpet\vendor\mood-tone\LICENSE.txt') -Destination (Join-Path $package 'mood-tone-LICENSE.txt')
-        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\naikai\LICENSE.txt') -Destination (Join-Path $package 'Naikai-LICENSE.txt')
-        Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\notebook\sounds\NOTICE.txt') -Destination (Join-Path $package 'Kenney-Audio-NOTICE.txt')
+        $name = 'ZhihuDeskPet-' + $tag
+        $portable = Join-Path $package $name
+        $null = New-Item -ItemType Directory -Path $portable
+        Copy-Item -LiteralPath $built -Destination (Join-Path $portable 'ZhihuDeskPet.exe')
+        Copy-Item -LiteralPath (Join-Path $export 'LICENSE') -Destination (Join-Path $portable 'LICENSE')
+        Copy-Item -LiteralPath (Join-Path $export 'deskpet\docs\asset-licenses.md') -Destination (Join-Path $portable 'ASSET-LICENSES.md')
+        foreach ($notice in @(
+            @('art\chillround\LICENSE.txt','ChillRound-LICENSE.txt'),
+            @('art\fontqu-smile\LICENSE.txt','FontQuSmile-LICENSE.txt'),
+            @('art\maoken-zhuyuan\LICENSE.txt','MaokenZhuyuan-LICENSE.txt'),
+            @('art\851mkpop\NOTICE.txt','851MkPOP-NOTICE.txt'),
+            @('vendor\mood-tone\LICENSE.txt','mood-tone-LICENSE.txt'),
+            @('art\naikai\LICENSE.txt','Naikai-LICENSE.txt'),
+            @('art\notebook\sounds\NOTICE.txt','Kenney-Audio-NOTICE.txt')
+        )) {
+            Copy-Item -LiteralPath (Join-Path $export ('deskpet\' + $notice[0])) -Destination (Join-Path $portable $notice[1])
+        }
+        Copy-MotionClips (Join-Path $export 'deskpet\art') $portable
+        Copy-ArcadeGames (Join-Path $export 'deskpet') $portable
+        Copy-BackgroundMusic (Join-Path $export 'deskpet') $portable
+        Copy-WebViewSdk $portable (Join-Path $export 'deskpet')
+        [IO.File]::WriteAllText((Join-Path $portable 'portable.ini'), "[storage]`r`nmode=portable`r`n", [Text.Encoding]::ASCII)
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($portable,(Join-Path $package ($name+'-windows.zip')),
+            [IO.Compression.CompressionLevel]::Fastest,$false,[Text.Encoding]::UTF8)
         $hashes = Get-ChildItem -LiteralPath $package -File -Recurse | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + '  ' + $_.FullName.Substring($package.Length + 1).Replace('\','/')
         }
@@ -125,12 +135,7 @@ foreach ($lib in @('System','System.Core','System.Xaml','System.Drawing','System
 foreach ($lib in @('PresentationFramework','PresentationCore','WindowsBase','System.Speech','UIAutomationClient','UIAutomationTypes','UIAutomationProvider')) {
     $argsBase += '/reference:' + (Join-Path $wpf ($lib + '.dll'))
 }
-# Keep the build script ASCII-compatible with Windows PowerShell 5.1.
-$personaName = ([char]0x77e5).ToString() + [char]0x4e4e + [char]0x5a18 + '-' + [char]0x521d + [char]0x59cb + [char]0x4eba + [char]0x683c + '.md'
-$persona = Join-Path (Split-Path $project) $personaName
-$cardFolder = ([char]0x4eba).ToString() + [char]0x683c
-$editedCard = Join-Path (Join-Path (Split-Path $project) $cardFolder) $personaName
-if (Test-Path -LiteralPath $editedCard -PathType Leaf) { $persona = $editedCard }
+$persona = Join-Path $project 'resources\default-persona.md'
 $argsBase += @('/resource:' + (Join-Path $project 'art\idle.png') + ',pet.idle')
 $argsBase += @('/resource:' + (Join-Path $project 'art\portrait.png') + ',pet.portrait')
 $argsBase += @('/resource:' + (Join-Path $project 'art\pet.ico') + ',pet.ico')

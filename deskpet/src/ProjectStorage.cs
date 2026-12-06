@@ -15,9 +15,7 @@ namespace ZhihuPet
         {
             Name = name;
             DirectoryPath = path;
-            using (var sha = SHA256.Create())
-                InstanceSuffix = ".Branch." + BitConverter.ToString(sha.ComputeHash(
-                    Encoding.UTF8.GetBytes(path.ToUpperInvariant()))).Replace("-", "");
+            InstanceSuffix = ".Branch." + ProjectStorage.PathHash(path);
         }
 
         internal static SaveBranch FromArguments(string[] args, string executableDirectory)
@@ -54,6 +52,7 @@ namespace ZhihuPet
 
     internal static class ProjectStorage
     {
+        private const string PortableMarker = "portable.ini";
         private const string ImportMarker = ".imported-v0.3.0";
         private static readonly string[] PrimaryFiles = { "agenda.json", "desktop.json", "focus.xml", "weather.json" };
 
@@ -72,6 +71,7 @@ namespace ZhihuPet
             try
             {
                 Directory.CreateDirectory(target);
+                if (IsPortableRelease(executableDirectory)) return target;
                 string marker = Path.Combine(target, ImportMarker);
                 if (File.Exists(marker)) return target;
 
@@ -109,6 +109,7 @@ namespace ZhihuPet
         internal static string DataPath(string executableDirectory)
         {
             var location = new DirectoryInfo(executableDirectory);
+            if (IsPortableRelease(location.FullName)) return Path.Combine(location.FullName, "data");
             var output = location;
             Version parsed;
             bool versioned = location.Name.StartsWith("v", StringComparison.OrdinalIgnoreCase) &&
@@ -124,6 +125,22 @@ namespace ZhihuPet
             if (candidate != null && File.Exists(Path.Combine(candidate.FullName, "deskpet", "app.manifest")))
                 return Path.Combine(candidate.FullName, "data");
             return Path.Combine(location.FullName, "data");
+        }
+
+        private static bool IsPortableRelease(string executableDirectory)
+        {
+            return File.Exists(Path.Combine(executableDirectory, PortableMarker));
+        }
+
+        internal static string MainInstanceSuffix(string executableDirectory)
+        {
+            return IsPortableRelease(executableDirectory) ? ".Portable." + PathHash(DataPath(executableDirectory)) : "";
+        }
+
+        internal static string PathHash(string path)
+        {
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(path.ToUpperInvariant()))).Replace("-", "");
         }
 
         private static void ImportFile(List<string> unavailable, string target, string name, params string[] sourceDirectories)

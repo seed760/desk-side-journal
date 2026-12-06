@@ -37,11 +37,11 @@ internal static class DeepSeekThinkingTests
         var pet=new CompanionService("同桌。",root);
         pet.StopMemoryLearning();
         var current=pet.ActiveProfile;
-        Check(current.ThinkingMode=="high","New and legacy official settings default to high");
+        Check(current.ThinkingMode=="max" && DeepSeekThinking.Mode(null)=="high","Fresh installs use max and legacy settings without an explicit choice retain high");
         pet.SaveProfile(current.Id,current.Name,current.BaseUrl,current.Model,"local-fixture-credential",true);
         var ordinary=await pet.SendTurnAsync("今天我把书签剪好了。",CancellationToken.None,DateTime.UtcNow,null);
-        Check(ordinary.Content=="书签放好了。" && capture.Type=="enabled" && (string)capture.Last["reasoning_effort"]=="high",
-            "A normal official text turn explicitly uses high; internal model text is never displayed");
+        Check(ordinary.Content=="书签放好了。" && capture.Type=="enabled" && (string)capture.Last["reasoning_effort"]=="max",
+            "A fresh official text turn explicitly uses max; internal model text is never displayed");
         pet.SaveProfileWithThinking(current.Id,current.Name,current.BaseUrl,current.Model,null,true,"max");
         var model=pet.GetModelTaskProfile();
         await pet.RunModelTaskAsync(model,"写一句短消息。","测试素材",200,CancellationToken.None,true);

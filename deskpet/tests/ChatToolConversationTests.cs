@@ -330,7 +330,7 @@ internal static class ChatToolConversationTests
         api.Expected.Enqueue(p=>{
             var names=((object[])p["tools"]).Cast<Dictionary<string,object>>().Select(d=>(string)((Dictionary<string,object>)d["function"])["name"]);
             Check(names.OrderBy(s=>s).SequenceEqual(new[]{"browse_public_web","fetch_image","mark_diary","open_diary","read_chat_context","read_local_weather","read_zhihu_profile","search_chat_history","search_diary","search_history","search_images","search_public","send_image"}) &&
-                (string)p["reasoning_effort"]=="high" && ((string)Messages(p).Last()["content"]).Contains("搜搜柯南"),
+                (string)p["reasoning_effort"]=="max" && ((string)Messages(p).Last()["content"]).Contains("搜搜柯南"),
                 "Mixed colloquial message and the available tools reach the default official model");
             return Calls(Call("go","search_public",new {query="柯南",source="web"}));
         });

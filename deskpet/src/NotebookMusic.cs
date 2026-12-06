@@ -12,21 +12,26 @@ namespace ZhihuPet
         private readonly DesktopPreferences prefs;
         private readonly string directory;
         private readonly HashSet<string> failed = new HashSet<string>();
+        private readonly HashSet<string> played = new HashSet<string>();
+        private readonly Random random = new Random();
+        private Func<bool> takeFirstMeetingMusic;
+        internal const string FirstMeetingTrack = "在咖啡馆的早晨";
         internal readonly string[] Tracks;
-        private int current = -1;
+        private string current;
         private MediaPlayer background, preview;
         private readonly DispatcherTimer previewLimit = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
         private bool disposed;
         internal string PreviewTrack { get; private set; }
         internal string PlaybackError { get; private set; }
         internal bool SceneAvailable { get; private set; }
-        internal string CurrentTrack { get { return background == null ? null : Tracks[current]; } }
+        internal string CurrentTrack { get { return background == null ? null : current; } }
         internal event Action Changed;
 
-        internal NotebookMusic(DesktopPreferences prefs, string directory)
+        internal NotebookMusic(DesktopPreferences prefs, string directory, Func<bool> takeFirstMeetingMusic = null)
         {
             this.prefs = prefs;
             this.directory = directory;
+            this.takeFirstMeetingMusic = takeFirstMeetingMusic;
             previewLimit.Tick += delegate { StopPreview(); };
             try {
                 Tracks = Directory.GetFiles(directory, "*.mp3").Select(Path.GetFileNameWithoutExtension)
@@ -107,6 +112,27 @@ namespace ZhihuPet
             StopPreview();
         }
 
+        private string NextTrack()
+        {
+            var selected = Tracks.Where(t => Selected(t) && !failed.Contains(t)).ToList();
+            if (selected.Count == 0) return null;
+            if (takeFirstMeetingMusic != null) {
+                var claim = takeFirstMeetingMusic;
+                takeFirstMeetingMusic = null;
+                // A temporarily locked journal should not stop the independent music player.
+                try { if (claim() && selected.Contains(FirstMeetingTrack)) return FirstMeetingTrack; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            var remaining = selected.Where(t => !played.Contains(t)).ToList();
+            if (remaining.Count == 0) {
+                played.Clear();
+                remaining = selected;
+                if (remaining.Count > 1) remaining.Remove(current);
+            }
+            return remaining[random.Next(remaining.Count)];
+        }
+
         private void Reconcile()
         {
             if (disposed) return;
@@ -117,9 +143,10 @@ namespace ZhihuPet
             else {
                 // One pass only: a directory full of broken files must not spin forever.
                 for (int i = 0; i < Tracks.Length; i++) {
-                    current = (current + 1) % Tracks.Length;
-                    string track = Tracks[current];
-                    if (!Selected(track) || failed.Contains(track)) continue;
+                    string track = NextTrack();
+                    if (track == null) break;
+                    current = track;
+                    played.Add(track);
                     var player = background = new MediaPlayer();
                     player.MediaEnded += delegate {
                         if (player != background) return;

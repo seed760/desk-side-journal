@@ -337,16 +337,6 @@ namespace ZhihuPet
                 ReturnToPose();
             else SwitchFrom(RestPose(currentAction),target);
         }
-        private bool PhoneActive
-        {
-            get { return destination == PetAction.Phone || (currentAction == PetAction.Phone && !leavingState); }
-        }
-        private void TogglePhone()
-        {
-            if (!IsVisible || cleaned || prefs.Sleeping || panel.WaitingForReply) return;
-            RequestAction(PhoneActive ? PetAction.Idle2 : PetAction.Phone);
-        }
-
         private bool MotionUnlocked(PetAction action)
         {
             return action != PetAction.Cat || prefs.CatMotionUnlocked;

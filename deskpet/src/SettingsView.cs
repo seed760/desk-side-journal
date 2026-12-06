@@ -187,7 +187,7 @@ namespace ZhihuPet
             var thinkingRow=new StackPanel();
             var modes=new[]{"off","low","high","max"};
             var thinking=Paper.Choice();
-            foreach (var label in new[]{"关闭","低","高（默认）","最高"}) thinking.Items.Add(label);
+            foreach (var label in new[]{"关闭","低","高","最高"}) thinking.Items.Add(label);
             thinking.SelectedIndex=Array.IndexOf(modes,DeepSeekThinking.Mode(pick==null ? null : pick.ThinkingMode));
             Paper.Labelled(thinkingRow,"聊天、搜索总结与来信的思考强度",thinking);
             System.Windows.Automation.AutomationProperties.SetName(thinking,"DeepSeek 思考强度");

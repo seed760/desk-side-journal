@@ -31,6 +31,34 @@ namespace ZhihuPet
                 Check(ProjectStorage.DataPath(standalone) == Path.Combine(standalone, "data"), "Portable layout " + standalone);
         }
 
+        private static void CleanRelease(string root)
+        {
+            string project = Path.Combine(root, "project");
+            string release = Path.Combine(project, @"releases\v0.44.0");
+            string local = Path.Combine(release, "data");
+            Write(Path.Combine(project, "deskpet"), "app.manifest", "developer build");
+            Write(Path.Combine(project, "data"), "companion.json", "development journal");
+            Write(Path.Combine(root, "ZhihuDeskPet-Recovery"), "companion.json", "legacy journal");
+            Write(Path.Combine(root, "ZhihuDeskPet"), "agenda.json", "legacy tasks");
+            string other = Path.Combine(root,"other copy");
+            Write(release, "portable.ini", "[storage]\r\nmode=portable");
+            Write(other, "portable.ini", "[storage]\r\nmode=portable");
+
+            Check(ProjectStorage.Prepare(release,root)==local && !Directory.EnumerateFileSystemEntries(local).Any(),
+                "Release under project/release uses its own empty data, even with legacy saves on the PC");
+            var fresh = new CompanionService("release persona",local);
+            Check(fresh.NeedsFirstMeeting && fresh.ActivePersona.Prompt=="release persona" && fresh.History.Count==0 && !fresh.ActiveProfile.HasKey,
+                "Portable release opens first meeting with its bundled character, empty history and an unset key");
+            fresh.CompleteFirstMeeting();
+            Check(!new CompanionService("release persona", ProjectStorage.Prepare(release,root)).NeedsFirstMeeting &&
+                File.ReadAllText(Path.Combine(project,"data","companion.json"))=="development journal",
+                "Restart keeps the release's own first meeting and preserves the developer save");
+            string instance=ProjectStorage.MainInstanceSuffix(release);
+            Check(instance.Length>0 && ProjectStorage.MainInstanceSuffix(release+Path.DirectorySeparatorChar)==instance &&
+                ProjectStorage.MainInstanceSuffix(other)!=instance && ProjectStorage.MainInstanceSuffix(project)=="",
+                "A release recalls only the instance using the same portable folder");
+        }
+
         private static void Upgrade(string root)
         {
             string oldParent = Path.Combine(root, "simulated-AppData");
@@ -200,6 +228,7 @@ namespace ZhihuPet
             try
             {
                 CheckPaths(root);
+                CleanRelease(Path.Combine(root,"clean release"));
                 IndependentBranch(Path.Combine(root,"分支测试程序"));
                 Upgrade(Path.Combine(root, "upgrade"));
                 Retry(Path.Combine(root, "retry"));
