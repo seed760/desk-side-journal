@@ -119,7 +119,10 @@ namespace ZhihuPet
             foreach (string id in ids) { carry(archive.Pages[id].CorrectionAccess); carry(archive.Pages[id].ContextAccess); }
             foreach (string id in sources) {
                 var e=archive.Evidence[id];
-                carry(e.Entry); carry(e.Partner);
+                carry(e.Entry);
+                // A quote of the user's own standalone text did not use the contents of the reply.
+                // When the model also saw the reply, its own source still carries its permissions.
+                if (!e.StandaloneInput) carry(e.Partner);
                 if (e.OriginLetter==null) continue;
                 receipt.ReadingScope=e.OriginLetter.Binding ?? receipt.ReadingScope;
                 read(e.OriginLetter.ReadAccess);

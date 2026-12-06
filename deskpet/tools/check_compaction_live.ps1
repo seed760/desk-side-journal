@@ -1,7 +1,8 @@
 ﻿# Optional paid comparison. Run once normally and once with -Legacy in separate PowerShell processes.
-param([switch]$Legacy,[switch]$TopicsOnly,[switch]$ReviewExistingDiary,[switch]$ReviewPatrol)
+param([switch]$Legacy,[switch]$TopicsOnly,[switch]$ReviewExistingDiary,[switch]$ReviewPatrol,[switch]$ReviewSplitTurn)
 $ErrorActionPreference = 'Stop'
 if (($ReviewExistingDiary -or $ReviewPatrol) -and ($Legacy -or $TopicsOnly) -or ($ReviewExistingDiary -and $ReviewPatrol)) { throw 'Choose exactly one type of diary review or a compaction comparison.' }
+if ($ReviewSplitTurn -and ($Legacy -or $TopicsOnly -or $ReviewExistingDiary -or $ReviewPatrol)) { throw 'Run the split-turn check by itself.' }
 $project = Split-Path $PSScriptRoot -Parent
 $version = [regex]::Match([IO.File]::ReadAllText((Join-Path $project 'src/ReleaseInfo.cs')), 'Version = "(\d+\.\d+\.\d+)"').Groups[1].Value
 if ($Legacy) { $version = '0.33.1' }
@@ -113,7 +114,7 @@ try {
     if ($service.History.Count) { throw 'Expected an empty synthetic history.' }
     $null = $service.SaveProfile($service.ActiveProfile.Id,'Synthetic','https://api.deepseek.com','deepseek-flash','synthetic-placeholder',$true)
     $store = Join-Path $path 'companion.json'
-    if ($ReviewExistingDiary -or $ReviewPatrol) {
+    if ($ReviewExistingDiary -or $ReviewPatrol -or $ReviewSplitTurn) {
         # Old-style diary pages with real chat sources but no structured agreement on any page.
         # Mark the originals as already processed so this reaches the same old-page review as the UI.
         $events = @(
@@ -133,9 +134,19 @@ try {
             $pages += @{Id="fixture-page-$i"; Title=$sampleEvent.Title; Kind=$sampleEvent.Kind; Text=$sampleEvent.User;
                 Reason='那天的谈话'; Strength=62; UpdatedAtUtc=$at.ToString('o'); EvidenceIds=@("u$i","a$i")}
         }
-        $persona['Turns']=$turns
-        $persona['CompletedRounds']=$events.Count
         $persona['Continuity']=@{CoveredTurns=$turns.Count; Text='Earlier conversations were summarized by an older version.'}
+        if ($ReviewSplitTurn) {
+            # Like a saved compression with only one side deferred. The user's words establish both agreements.
+            $persona['Continuity']['LegacyAgreementEnd']=0
+            $persona['Continuity']['DeferredAgreementSources']=@('a0','a1','a2')
+            for ($i=0; $i -lt 75; $i++) {
+                $at=[DateTime]::UtcNow.Date.AddDays(-2).AddMinutes(2*$i)
+                $turns += @{Role='user'; Content="刚翻到第 $i 页。"; DiaryMessageId="kept-u$i"; SentAtUtc=$at; DiaryConsidered=$true}
+                $turns += @{Role='assistant'; Content='嗯。'; DiaryMessageId="kept-a$i"; SentAtUtc=$at.AddMinutes(1); DiaryShown=@(-1); DiaryConsidered=$true}
+            }
+        }
+        $persona['Turns']=$turns
+        $persona['CompletedRounds']=[int]($turns.Count/2)
         $persona['Diary']=@{Pages=$pages; Links=@(); Visits=@(); ReviewOffset=0}
         [IO.File]::WriteAllText($store,$json.Serialize($state))
         $service=New-FixtureService $path -Writing
@@ -168,6 +179,18 @@ try {
             throw 'Expected only the private name and snow promise to acquire agreements on their existing pages.'
         }
         foreach ($p in $active) { Write-Output ('[{0}] {1}' -f $p['Agreement']['Scope'],$p['Agreement']['Line']) }
+        if ($ReviewSplitTurn) {
+            foreach ($i in 0,1) {
+                $page=$active | Where-Object { $_['Id'] -eq "fixture-page-$i" }
+                if (!@($page['Agreement']['Quotes'] | Where-Object { $_['Id'] -eq "u$i" }).Count) { throw 'Expected the actual words of the user who made each agreement.' }
+            }
+            $calls=$meter.Calls
+            $second=$serviceType.GetMethod('BackfillLegacyAgreementsAsync',$flags).Invoke($service,@($ct)).GetAwaiter().GetResult()
+            if ($second -ne 0 -or $meter.Calls -ne $calls) { throw 'A completed repair was scheduled again.' }
+            $final=$json.DeserializeObject([IO.File]::ReadAllText($store))['Characters'][0]
+            if ($final['Turns'].Count -ne $turns.Count -or $final['Continuity']['CoveredTurns'] -ne 6) { throw 'The saved compression boundary or retained turns changed.' }
+            Write-Output 'All 75 recent rounds retained; a second click made zero requests.'
+        }
         return
     }
     $prior = ''

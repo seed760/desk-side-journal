@@ -238,7 +238,8 @@ namespace ZhihuPet
         {
             string who=model.PersonaId;
             var shown=batch.Pages.Take(review ? 3 : 6).ToDictionary(p=>p.Id);
-            var previous=batch.Previous.ToList();
+            var sources=batch.AgreementBackfill ? BackfillTurnEvidence(batch) : batch.Sources;
+            var previous=batch.Previous.Except(sources).ToList();
             var refs=new DiaryReferences();
             Func<DiaryEvidence,object> line=s=>new {id=refs.Source(s.Id),role=s.Role,beijing_time=DiaryBeijingTime(s.AtUtc),
                 forwarded_quote=s.Forwarded,had_image=s.HasImage,proactive_letter=s.Letter,
@@ -249,7 +250,7 @@ namespace ZhihuPet
                 s.Character(who).DiaryRetryAfterUtc=DateTime.UtcNow.AddMinutes(3);
                 return true;
             },true,ok=>ok)) return -1;
-            learningStatus=review ? "她在翻过去写下的日记。" : "她正在给自己的日记本写东西。";
+            if (!batch.AgreementBackfill) learningStatus=review ? "她在翻过去写下的日记。" : "她正在给自己的日记本写东西。";
             var sections=new List<object>();
             string repair=null,previousDraft=null;
             using (ModelUsageLedger.Begin(DataDirectory,batch.AgreementBackfill ? "补查旧约定" : review ? "巡检旧日记" : "写新日记"))
@@ -264,18 +265,21 @@ namespace ZhihuPet
                     review ? "复看旧页。回顾当时的感受，决定要不要改分、更新特征、为有关经历连线，可以保持原样。升分引用 later_clues 中的新线索。此处不整理相处约定，省略 agreement。" :
                     "写新页或补一笔。新建用 p1、p2 或 p3，填 title、text、strength、reason、evidence。修订用 old_pages 里的 d 号。可以记下谈过的承诺，省略独立的 agreement 字段。",
                     agreement_format=batch.AgreementBackfill ? AgreementInstructions : null,
-                    sources=batch.Sources.Select(line).ToArray(),previous=previous.Take(12).Select(line).ToArray(),
+                    sources=sources.Select(line).ToArray(),previous=previous.Take(12).Select(line).ToArray(),
                     later_clues=review ? batch.ReviewClues.Select(group=>new {page=refs.Page(group.Key),sources=group.Distinct().Select(refs.Source).ToArray()}).ToArray() : null,
                     old_pages=shown.Values.Select(p=>DiaryCard(p,refs,batch.AgreementBackfill)).ToArray(),existing_links=batch.Links.Where(l=>shown.ContainsKey(l.FromId) && shown.ContainsKey(l.ToId))
                         .Take(6).Select(l=>new {from=refs.Page(l.FromId),to=refs.Page(l.ToId),kind=l.Kind,reason=Clip(l.Reason??"",80)}).ToArray(),
                     source_sections=sections.ToArray(),lookup_available=canLookup,missing_feeling_sources=moodSources.Select(refs.Source).ToArray(),
                     correction=repair,prior_draft=previousDraft});
-                string prompt=(batch.AgreementBackfill ? "你在补查压缩后尚未核对的相处约定。sources 是这次的原话，previous 和 old_pages 帮你核对经过。按人设记录自己的理解。"+
-                    "真实引文可用 evidence 或 agreement.quotes；可用 search 或 read 查相关页和完整出处。只输出 pages 和空的 links。新页 p1 到 p24；"+
-                    "新页填 title、text、traits、strength、reason。审完可以返回两个空数组。" : DiaryPrompt)+(review ?
+                string prompt=batch.AgreementBackfill ? "你在补查已压缩的相处约定。sources 包含本批发言和同轮可见的另一方原话。"+
+                    "每项 agreement.quotes 至少逐字摘一段 sources 中与这项约定有关的发言，填实际的 id 和 quote。previous、old_pages 和后续查到的原话可帮助理解，不能单独立约。若一句约定只出现在背景，就略过该项，继续检查本批其余发言。"+
+                    "需要时可先返回 {\"search\":[\"线索\"]} 找相似旧页，或 {\"read\":[{\"id\":\"实际s号\",\"offset\":0}]} 查出处。已有日记可承接就选其 d 号，已妥当记录的约定请略过。"+
+                    "完成时返回 pages 和空的 links。旧页只需 id、agreement；新页用 p1 到 p24，填 title、text、traits、strength、reason、agreement，见 agreement_format。审完没有新约定或改口就返回 {\"pages\":[],\"links\":[]}。" :
+                    DiaryPrompt+(review ?
                     "复核写法示例：{\"pages\":[{\"id\":\"d1\",\"text\":\"我重新理解了那句话。\",\"reason\":\"重读原话后的感受。\",\"evidence\":[\"s1\"]}],\"links\":[]}。用实际 d、s 号。" :
                     "新建示例：{\"pages\":[{\"id\":\"p1\",\"title\":\"页名\",\"text\":\"我写的正文\",\"traits\":[\"experience\"],\"state\":\"待续\",\"strength\":62,\"reason\":\"我为什么这样记\",\"aliases\":[],\"evidence\":[\"s1\"]}],\"links\":[]}。")+
-                    "连线填 from、to、kind、reason、evidence。"+(!canLookup ? "本次请直接返回完整的 pages 和 links，资料不足可以留空。" : "")+
+                    "连线填 from、to、kind、reason、evidence。";
+                prompt+=(!canLookup ? "本次请直接返回完整的 pages 和 links，资料不足可以留空。" : "")+
                     (repair!=null ? "上一份草稿未保存。请按 correction 的原因更正，重新提交。" : "");
                 if (moodSources.Length>0) prompt+="\nmissing_feeling_sources 是当时漏记心情的真人原话。若其中某件具体经历仍令你有所触动，"+
                     "同一个 JSON 可额外给 feeling={source:其中一个id,quote:对方逐字原话,first:我的感受,second:可空,strength:轻或明显或强}。感受选自"+FeelingNames+"，可省略。";
@@ -297,9 +301,13 @@ namespace ZhihuPet
                     if (!canLookup) throw new InvalidDataException("这次请完成日记草稿。");
                     if (read) foreach (var pick in decision.read.Where(x=>x!=null)) pick.id=refs.Resolve(pick.id,'s');
                 } catch (InvalidDataException e) {
+                    if (repair!=null && batch.AgreementBackfill) throw new RejectedBackfillDraft("这批约定的草稿更正后仍未通过核对。"+e.Message);
                     if (repair!=null) throw new InvalidDataException((review ? "旧页复核草稿" : "新发言的草稿")+
                         "更正后仍未保存。这批素材和进度已保留。"+(review ? "" : "本次尚未复核旧页。")+e.Message);
-                    repair=e.Message; previousDraft=Clip(raw,6800); continue;
+                    repair=e.Message;
+                    if (batch.AgreementBackfill) repair+=" 每项 quotes 至少一条应来自这批可立约的原话（"+
+                        String.Join("、",sources.Select(source=>refs.Source(source.Id)))+"）。只在背景出现、无法从本批举证的那一项请略过，仍请核对其余原话。";
+                    previousDraft=Clip(raw,6800); continue;
                 }
                 foreach (string clue in (decision.search??new List<string>()).Where(q=>!String.IsNullOrWhiteSpace(q)).Take(3)) {
                     foreach (var p in SearchDiaryForWork(who,batch,Clip(clue,120),3)) {
@@ -308,7 +316,7 @@ namespace ZhihuPet
                     }
                 }
                 if (decision.read!=null && decision.read.Count>0) {
-                    var known=batch.Sources.Concat(previous).ToDictionary(e=>e.Id);
+                    var known=sources.Concat(previous).ToDictionary(e=>e.Id);
                     foreach (var pick in decision.read.Take(3)) {
                         if (pick==null || String.IsNullOrEmpty(pick.id) || pick.offset<0) continue;
                         DiaryEvidence e;

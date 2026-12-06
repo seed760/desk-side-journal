@@ -11,6 +11,7 @@ namespace ZhihuPet
     {
         public int CoveredTurns { get; set; }
         public int? LegacyAgreementEnd { get; set; }
+        public int? LegacyStandaloneAgreementEnd { get; set; }
         public List<string> DeferredAgreementSources { get; set; }
         public string Text { get; set; }
         public List<ConversationTopic> Topics { get; set; }

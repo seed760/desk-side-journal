@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -106,9 +107,10 @@ namespace ZhihuPet
             backfill.HorizontalAlignment = HorizontalAlignment.Left;
             backfill.Click += async delegate {
                 review.IsEnabled = backfill.IsEnabled = false;
-                status.Text = "她在补查旧版已压缩的原话……";
+                status.Text = "她在核对已经压缩的原话……";
+                var progress = new Progress<string>(text => { if (!backfill.IsEnabled) status.Text = text; });
                 try {
-                    await service.BackfillLegacyAgreementsAsync(CancellationToken.None);
+                    await Task.Run(() => service.BackfillLegacyAgreementsWithProgressAsync(CancellationToken.None, progress));
                     status.Text = service.MemoryLearningStatus;
                 } catch (OperationCanceledException) {
                     status.Text = "补查已暂停，下次从已保存的进度继续。";

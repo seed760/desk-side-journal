@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -21,6 +22,7 @@ namespace ZhihuPet
         internal bool Success, Estimated;
         internal string Message;
         internal int InputTokens, OutputTokens, Requests, EstimatedSavedTokens;
+        internal int UpdatedAgreements, ActiveUpdatedAgreements, PendingAgreementSources;
     }
 
     public sealed partial class CompanionService
@@ -96,7 +98,12 @@ namespace ZhihuPet
                         result.Success = Access(s => {
                             linked.Token.ThrowIfCancellationRequested();
                             if (!CompactionCurrent(s, preview)) return false;
-                            InstallCompaction(s,s.Character(s.PersonaId),completed);
+                            var owner = s.Character(s.PersonaId);
+                            InstallCompaction(s,owner,completed);
+                            result.UpdatedAgreements = completed.AgreementEdits.Count;
+                            var now = DateTime.UtcNow;
+                            result.ActiveUpdatedAgreements = completed.AgreementEdits.Count(p => p.Agreement.InForce(now));
+                            result.PendingAgreementSources = LegacyAgreementEvidence(owner,new DiaryArchive(this,owner)).Count;
                             s.ConversationRevision++;
                             return true;
                         }, true, saved => saved);

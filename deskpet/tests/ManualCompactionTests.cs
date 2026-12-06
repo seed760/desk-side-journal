@@ -101,7 +101,7 @@ internal static class ManualCompactionTests
             var labels = Find<TextBlock>(window).Select(t => t.Text).ToList();
             Check(labels.Any(s => s.Contains("已整理 4 轮，保留最近 4 轮原话")) &&
                 labels.Any(s => s.Contains("估计少送约") && s.Contains("约定目录和工具的实际变化另计")) &&
-                labels.Any(s => s.Contains("接口实测") && s.Contains("输入 420，输出 33 token")),
+                labels.Any(s => s.Contains("本次写入 0 处约定") && s.Contains("接口实测") && s.Contains("输入 420，输出 33 token")),
                 "The WPF receipt distinguishes model cost from projected future savings");
             for (int visit = 0; visit < 2; visit++) {
                 if (visit == 1) {
@@ -188,7 +188,8 @@ internal static class ManualCompactionTests
         };
         var saved=pet.CompactConversationAsync(plan,CancellationToken.None).GetAwaiter().GetResult();
         var actual=ReadState(dir).Character("default"); var page=actual.Diary.Pages.Single();
-        Check(saved.Success && saved.Requests==1 && page.Id=="notebook-page" && page.Title=="窗边的新称呼" && page.Strength==38 &&
+        Check(saved.Success && saved.Requests==1 && saved.UpdatedAgreements==1 && saved.ActiveUpdatedAgreements==1 &&
+            saved.PendingAgreementSources==0 && page.Id=="notebook-page" && page.Title=="窗边的新称呼" && page.Strength==38 &&
             page.Agreement.Speaker=="user" && page.Agreement.Quotes.Single().Id=="first" && page.Revisions.Count==1 &&
             actual.Continuity.LegacyAgreementEnd==0 && actual.Continuity.CoveredTurns==10,"Existing star and cursor commit in the same compression transaction");
         // Repeat from the pre-compaction fixture. A correction should only have to replace the troublesome agreement.
@@ -268,6 +269,63 @@ internal static class ManualCompactionTests
             };
             result=pet.CompactConversationAsync(pet.PreviewCompaction(1),CancellationToken.None).GetAwaiter().GetResult();
             Check(checkedWire && result.Success,"Other portable sources can still compact. "+scenario+" "+result.Message);
+        }
+        provider.AgreementReply=null;
+    }
+
+    private static void StandaloneAgreementBeforeSeventyFiveRounds(string dir,Provider provider)
+    {
+        var pet=Seed(dir);
+        string path=Path.Combine(dir,"companion.json");
+        var state=ReadState(dir);
+        var owner=state.Character("default");
+        const string promise="以后写信时就这样称呼我";
+        const string privateReply="已撤销的收藏内容";
+        owner.Turns[0].Content=promise; owner.Turns[0].DiaryMessageId="local-user";
+        owner.Turns[1].Content=privateReply; owner.Turns[1].ReadingScope="withdrawn"; owner.Turns[1].DiaryMessageId="private-answer";
+        owner.Turns[1].ContextReceipt=new ChatContextReceipt {ProfileKey="test",Tokens=1200,Revision=3};
+        while (owner.CompletedRounds<78) {
+            owner.Turns.Add(new ChatEntry {Role="user",Content="刚刚回来"});
+            owner.Turns.Add(new ChatEntry {Role="assistant",Content="欢迎回来"});
+            owner.CompletedRounds++;
+        }
+        File.WriteAllText(path,Json.Serialize(state));
+        provider.AgreementReply=payload=>{
+            Check(payload.Contains(promise) && !payload.Contains(privateReply),"Only the independently authored user message was sent");
+            return Json.Serialize(new {topics=new object[0],agreements=new[]{new {page="new",title="写信的称呼",text="他告诉我以后写信时可以用这个称呼。",
+                strength=60,agreement=new {status="active",scope="scene",duration="ongoing",kind="permission",speaker="user",
+                    line="写信时可以用这个称呼。",scene="以后我们写信时",reason="是对方亲口说的。",quotes=new[]{new {id="r1",quote=promise}}}}}});
+        };
+        var preview=pet.PreviewCompaction(75);
+        var result=pet.CompactConversationAsync(preview,CancellationToken.None).GetAwaiter().GetResult();
+        Check(preview.CompactRounds==3 && result.Success,"Verified user quote can create a star even when the reply is unavailable. "+result.Message);
+        var reopened=new CompanionService("蓝纸",dir);
+        var star=reopened.GetDiaryLibrary("default").Pages.Single(p=>p.Agreement!=null && p.Agreement.InForce(DateTime.UtcNow));
+        var receipt=reopened.DiaryReceipt("default",new[]{star.Id});
+        Check(reopened.GetDiaryEvidence("default",star.Id).Single().Text==promise && !receipt.ExcludeFromContext &&
+            receipt.ReadingScope==null && receipt.ProfilePermissions==null && reopened.GetLegacyAgreementBatch("default").Sources.Count==0,
+            "The star reopens with its own quote and can be recalled independently of the answer");
+        state=ReadState(dir); owner=state.Character("default"); owner.Diary.Pages.Clear();
+        owner.Continuity.LegacyStandaloneAgreementEnd=null;
+        File.WriteAllText(path,Json.Serialize(state));
+        var retry=reopened.GetLegacyAgreementBatch("default");
+        Check(retry.Sources.Single().Id=="local-user" && retry.Previous.All(x=>x.Text!=privateReply),
+            "An already-compressed old checkpoint can recover the independently verified side of the exchange");
+        Check(reopened.ApplyDiaryWork("default",retry,new DiaryPage[0],new DiaryLink[0]) && reopened.GetLegacyAgreementBatch("default").Sources.Count==0,
+            "Even a model decision that nothing qualifies completes this targeted check once");
+        foreach (string blocked in new[]{"older-format","quoted","attachment","missing-image","shared-post","content-source","withdrawn"}) {
+            var before=Json.Deserialize<CompanionState>(Json.Serialize(state));
+            var q=before.Character("default").Turns[0];
+            var a=before.Character("default").Turns[1];
+            if (blocked=="older-format") a.ContextReceipt=null;
+            if (blocked=="quoted") q.ForwardedQuote=true;
+            if (blocked=="attachment") q.PictureId="attachment";
+            if (blocked=="missing-image") q.Content=ChatImageAttachment.TranscriptText("看这里");
+            if (blocked=="shared-post") q.DiscussionExcerpt="摘录";
+            if (blocked=="content-source") q.MemoryIds=new List<string>{"unknown"};
+            if (blocked=="withdrawn") q.DiarySuperseded=true;
+            File.WriteAllText(path,Json.Serialize(before));
+            Check(reopened.GetLegacyAgreementBatch("default").Sources.Count==0,"A legacy receipt cannot free material with a missing or restricted origin: "+blocked);
         }
         provider.AgreementReply=null;
     }
@@ -358,6 +416,7 @@ internal static class ManualCompactionTests
                 CheckReceiptWindow(Seed(Path.Combine(root,"window")));
                 AgreementAtCompaction(Path.Combine(root,"agreement"),provider);
                 PromiseWithLocalBackdrop(Path.Combine(root,"ordinary-inner-star"),provider);
+                StandaloneAgreementBeforeSeventyFiveRounds(Path.Combine(root,"standalone-agreement"),provider);
             }
         }
         finally {

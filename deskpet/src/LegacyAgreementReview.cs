@@ -34,6 +34,20 @@ namespace ZhihuPet
             if (covered==0) return pending;
             int end=Math.Min(covered,owner.Continuity.LegacyAgreementEnd??covered);
             if (owner.Continuity.DeferredAgreementSources!=null) pending.UnionWith(owner.Continuity.DeferredAgreementSources);
+            // Earlier versions showed independent user messages to the summarizer, but could not
+            // verify their quotes when the same exchange's reply was inaccessible to the diary.
+            int legacyEnd=Math.Min(covered,owner.Continuity.LegacyStandaloneAgreementEnd??covered);
+            if (legacyEnd>0 && pending.Count>0) {
+                var cited=new HashSet<string>(archive.Pages.Values.Where(p=>p.Agreement!=null && p.Agreement.Quotes!=null)
+                    .SelectMany(p=>p.Agreement.Quotes).Where(q=>q!=null).Select(q=>q.Id),StringComparer.Ordinal);
+                for (int i=0;i+1<legacyEnd;i+=2) {
+                    var question=owner.Turns[i]; var reply=owner.Turns[i+1];
+                    DiaryEvidence source;
+                    if (pending.Contains(reply.DiaryMessageId) && !archive.Evidence.ContainsKey(reply.DiaryMessageId) &&
+                        question.DiaryMessageId!=null && archive.Evidence.TryGetValue(question.DiaryMessageId,out source) &&
+                        source.StandaloneInput && !cited.Contains(source.Id)) pending.Add(source.Id);
+                }
+            }
             foreach (var row in owner.Turns.Take(end)) if (row.DiaryMessageId!=null) pending.Add(row.DiaryMessageId);
             long endRound=Math.Max(owner.CompletedRounds,owner.Turns.Count/2)-(owner.Turns.Count-end)/2;
             foreach (var letter in owner.Letters??new List<ChatLetter>())
@@ -43,7 +57,18 @@ namespace ZhihuPet
             return pending;
         }
 
+        // A reply and the user's question can have different permissions. Compression may
+        // have reviewed just one half. Both visible halves can prove what happened in the turn.
+        private static List<DiaryEvidence> BackfillTurnEvidence(DiaryWorkBatch batch)
+        {
+            var partners=new HashSet<string>(batch.Sources.Where(e=>e.Partner!=null).Select(e=>e.Partner.DiaryMessageId));
+            return batch.Sources.Concat(batch.Previous.Where(e=>partners.Contains(e.Id))).OrderBy(e=>e.Order).ToList();
+        }
+
         internal DiaryWorkBatch GetLegacyAgreementBatch(string personaId)
+        { return NextLegacyAgreementBatch(personaId,null); }
+
+        private DiaryWorkBatch NextLegacyAgreementBatch(string personaId,HashSet<string> retryLater)
         {
             bool migrated=false;
             return Access(s=>{
@@ -53,49 +78,79 @@ namespace ZhihuPet
                 var batch=NewDiaryBatch(s,owner,archive);
                 batch.AgreementBackfill=true;
                 var ids=LegacyAgreementEvidence(owner,archive);
-                batch.Sources=archive.Ordered.Where(e=>ids.Contains(e.Id)).Take(8).ToList();
+                if (retryLater!=null) ids.ExceptWith(retryLater);
+                var selected=new HashSet<string>();
+                foreach (var e in archive.Ordered.Where(e=>ids.Contains(e.Id))) {
+                    if (selected.Contains(e.Id)) continue;
+                    string partner=e.Partner==null ? null : e.Partner.DiaryMessageId;
+                    bool addPartner=partner!=null && ids.Contains(partner) && !selected.Contains(partner);
+                    if (selected.Count+(addPartner ? 2 : 1)>8) break;
+                    selected.Add(e.Id);
+                    if (addPartner) selected.Add(partner);
+                }
+                batch.Sources=archive.Ordered.Where(e=>selected.Contains(e.Id)).ToList();
                 if (batch.Sources.Count==0) return batch;
-                var selected=new HashSet<string>(batch.Sources.Select(e=>e.Id));
-                var related=RankDiaryPages(archive.World,String.Join(" ",batch.Sources.Select(e=>Clip(e.Text,180))),6);
-                batch.Pages=archive.World.Pages.Where(p=>p.EvidenceIds.Any(selected.Contains))
-                    .OrderByDescending(p=>p.EvidenceIds.Count(selected.Contains)).Concat(related).Distinct().Take(6).ToList();
-                batch.Previous=batch.Sources.Where(e=>e.Partner!=null && e.Partner.DiaryMessageId!=null && archive.Evidence.ContainsKey(e.Partner.DiaryMessageId))
-                    .Select(e=>archive.Evidence[e.Partner.DiaryMessageId])
+                var partners=batch.Sources.Where(e=>e.Partner!=null && e.Partner.DiaryMessageId!=null && archive.Evidence.ContainsKey(e.Partner.DiaryMessageId))
+                    .Select(e=>archive.Evidence[e.Partner.DiaryMessageId]).ToList();
+                var turnIds=new HashSet<string>(selected);
+                turnIds.UnionWith(partners.Select(e=>e.Id));
+                batch.Pages=archive.World.Pages.Where(p=>p.EvidenceIds.Any(turnIds.Contains))
+                    .OrderByDescending(p=>p.EvidenceIds.Count(turnIds.Contains)).Take(6).ToList();
+                batch.Previous=partners
                     .Concat(archive.Ordered.Where(e=>e.Order<batch.Sources[0].Order).Reverse().Take(2))
                     .Concat(batch.Pages.Where(p=>p.Agreement!=null && p.Agreement.Quotes!=null)
                         .SelectMany(p=>p.Agreement.Quotes).Select(q=>archive.Evidence[q.Id]))
-                    .Concat(batch.Pages.SelectMany(p=>p.EvidenceIds).Select(id=>archive.Evidence[id]))
                     .Where(e=>!selected.Contains(e.Id)).Distinct().Take(12).OrderBy(e=>e.Order).ToList();
                 return batch;
             },true,b=>migrated);
         }
 
-        internal async Task<int> BackfillLegacyAgreementsAsync(CancellationToken token)
+        private sealed class RejectedBackfillDraft : Exception
+        { internal RejectedBackfillDraft(string reason) : base(reason) {} }
+
+        internal Task<int> BackfillLegacyAgreementsAsync(CancellationToken token)
+        { return BackfillLegacyAgreementsWithProgressAsync(token,null); }
+
+        internal async Task<int> BackfillLegacyAgreementsWithProgressAsync(CancellationToken token,IProgress<string> progress)
         {
             using (var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token,learningLifetime.Token)) {
                 var ct=lifetime.Token;
                 await learningGate.WaitAsync(ct).ConfigureAwait(false);
+                int changes=0,checkedSources=0;
+                string lastFailure=null;
+                var retryLater=new HashSet<string>(StringComparer.Ordinal);
+                Func<string> counts=()=>"本次已核对 "+checkedSources+" 条原话，写入或更新 "+changes+" 页约定。";
                 try {
                     var state=Access(s=>s);
                     var model=ConfiguredModel(state);
-                    int changes=0,checkedSources=0;
                     while (true) {
                         ct.ThrowIfCancellationRequested();
-                        var batch=GetLegacyAgreementBatch(state.PersonaId);
+                        var batch=NextLegacyAgreementBatch(state.PersonaId,retryLater);
                         if (batch.Sources.Count==0) break;
                         if (model==null) { learningStatus="请先连接模型，再补查旧约定。"; return -1; }
-                        int count=await WriteDiaryBatchAsync(model,batch,false,ct).ConfigureAwait(false);
-                        if (count<0) return -1;
+                        learningStatus=counts()+"正在看接下来的 "+batch.Sources.Count+" 条。";
+                        if (progress!=null) progress.Report(learningStatus);
+                        int count;
+                        try { count=await WriteDiaryBatchAsync(model,batch,false,ct).ConfigureAwait(false); }
+                        catch (RejectedBackfillDraft ex) {
+                            retryLater.UnionWith(batch.Sources.Select(e=>e.Id));
+                            lastFailure=ex.Message;
+                            continue;
+                        }
+                        if (count<0) { learningStatus=counts()+learningStatus; return -1; }
                         checkedSources+=batch.Sources.Count;
                         changes+=count;
                     }
-                    learningStatus=checkedSources==0 ? "目前没有需要补查的已压缩原话。" :
-                        "已补查 "+checkedSources+" 条已压缩的原话，写入 "+changes+" 处相处约定。";
+                    if (retryLater.Count>0) {
+                        learningStatus=counts()+"另有 "+retryLater.Count+" 条未完成，再点补查会从这些原话继续。"+lastFailure;
+                        return -1;
+                    }
+                    learningStatus=checkedSources==0 ? "目前没有需要补查的已压缩原话。" : counts();
                     return changes;
                 } catch (Exception ex) {
                     if (!(ex is System.IO.IOException || ex is System.IO.InvalidDataException || ex is System.Net.Http.HttpRequestException ||
                         ex is InvalidOperationException || ex is TimeoutException || ex is ArgumentException)) throw;
-                    learningStatus="旧约定补查暂停，已完成的批次已保存。"+ex.Message;
+                    learningStatus="旧约定补查暂停。"+counts()+"未完成的原话可继续补查。"+ex.Message;
                     return -1;
                 } finally { learningGate.Release(); }
             }

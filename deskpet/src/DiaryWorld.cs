@@ -120,6 +120,7 @@ namespace ZhihuPet
         public bool Forwarded { get; set; }
         public bool HasImage { get; set; }
         internal ChatEntry Entry, Partner;
+        internal bool StandaloneInput;
         internal ChatLetter OriginLetter;
         internal int Order;
         internal bool Considered {
@@ -199,11 +200,12 @@ namespace ZhihuPet
                     while (k<incoming.Count && (question==null || !(incoming[k].SentAtUtc>question.SentAtUtc))) AddLetter(incoming[k++]);
                     bool allowed=question!=null && !question.DiarySuperseded && !answer.DiarySuperseded && service.CanReplayOriginalEntry(owner,question,scope) &&
                         service.CanReplayOriginalEntry(owner,answer,scope) && !ZhihuChatRequest.IsUnverifiedProfileAnswer(question,answer);
-                    bool independent=question!=null && service.IndependentDiaryQuestion(owner,question,answer,scope) &&
+                    bool standalone=question!=null && service.StandaloneDiaryInput(owner,question,answer,scope);
+                    bool independent=question!=null && (standalone || service.IndependentDiaryQuestion(owner,question,answer,scope)) &&
                         !ZhihuChatRequest.IsUnverifiedProfileAnswer(question,answer);
                     if ((allowed || independent) && question.DiaryMessageId!=null) Add(new DiaryEvidence { Id=question.DiaryMessageId,Role="user",
                         Text=question.Content,AtUtc=DiaryTime(question.SentAtUtc),HasImage=question.PictureId!=null,
-                        Entry=question,Partner=answer,Forwarded=question.ForwardedQuote });
+                        Entry=question,Partner=answer,StandaloneInput=standalone,Forwarded=question.ForwardedQuote });
                     while (k<incoming.Count) AddLetter(incoming[k++]);
                     // The next real input records exactly how much of the reply was visible.
                     // Until then a reply may still be animating on the desktop.

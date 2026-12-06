@@ -40,6 +40,7 @@ namespace ZhihuPet
                 var authorizedPages=new HashSet<string>(batch.Pages.Select(p=>p.Id));
                 var allowedEvidence=new HashSet<string>(batch.Sources.Concat(batch.Previous).Select(e=>e.Id));
                 var fresh=new HashSet<string>(batch.Sources.Select(e=>e.Id));
+                var turnSources=batch.AgreementBackfill ? new HashSet<string>(BackfillTurnEvidence(batch).Select(e=>e.Id)) : null;
                 var contextSources=new HashSet<string>(allowedEvidence);
                 foreach (var p in batch.Pages) allowedEvidence.UnionWith(p.EvidenceIds);
                 var inputAccess=MakeDiaryReceipt(owner,archive,authorizedPages,contextSources);
@@ -87,15 +88,15 @@ namespace ZhihuPet
                         return batch.Decline("要修订的页号不在这次实际读到的日记中。",true);
                     var references=new HashSet<string>(draft.EvidenceIds,StringComparer.Ordinal);
                     if (draft.Agreement!=null) {
-                        if (batch.AgreementBackfill && !(draft.Agreement.Quotes??new List<AgreementQuote>()).Any(q=>q!=null && fresh.Contains(q.Id)))
-                            return batch.Decline("补查约定要引用至少一条本批 sources 的原话。",true);
+                        if (batch.AgreementBackfill && !(draft.Agreement.Quotes??new List<AgreementQuote>()).Any(q=>q!=null && turnSources.Contains(q.Id)))
+                            return batch.Decline("第 "+(accepted.Count+1)+" 页仅引用了背景。请在 quotes 中引用本批对话里真正表明约定的原话；这件事只在背景出现时请略过这一页。",true);
                         string error=CheckAgreement(draft.Agreement,old,references,archive);
                         if (error!=null) return batch.Decline("第 "+(accepted.Count+1)+" 页的 agreement："+error,true);
                     }
                     bool newClue=references.Any(id=>fresh.Contains(id) && (old==null || !old.EvidenceIds.Contains(id)) &&
                         IndependentDiaryClue(archive.Evidence[id],old));
                     if (!newClue && batch.AgreementBackfill && draft.Agreement!=null)
-                        newClue=draft.Agreement.Quotes.Any(q=>fresh.Contains(q.Id) && (old==null || !old.EvidenceIds.Contains(q.Id)) &&
+                        newClue=draft.Agreement.Quotes.Any(q=>(exists ? fresh : turnSources).Contains(q.Id) && (old==null || !old.EvidenceIds.Contains(q.Id)) &&
                             IndependentAgreementQuote(q,old,archive));
                     if (!newClue && !exists) return batch.Decline("新页须引用本批新原话；如果只是翻到旧材料，可以不写。",true);
                     if (!newClue && draft.Strength>old.Strength) {

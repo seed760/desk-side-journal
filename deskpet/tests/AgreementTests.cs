@@ -202,6 +202,66 @@ namespace ZhihuPet
                 "A failed fresh batch tells the user which field failed and that the requested review of old pages was not reached.");
         }
 
+        private static void DeferredReplyRecovery(string dir,Api api)
+        {
+            var pet=new CompanionService("同桌",dir);
+            pet.SaveProfile(null,"回环","http://127.0.0.1:8140","diary-test","",true);
+            string path=Path.Combine(dir,"companion.json"),who=pet.ActivePersona.Id;
+            var state=CompanionService.ReadState(path); var owner=state.Character(who);
+            DateTime then=DateTime.UtcNow.AddDays(-1);
+            const string background="排练时请叫我小松。",habit="平时叫我小苗吧。";
+            for (int i=0;i<85;i++) {
+                owner.Turns.Add(new ChatEntry {Role="user",Content=i==9 ? habit : "随口聊聊天。",DiaryMessageId="q"+i,SentAtUtc=then.AddMinutes(i)});
+                owner.Turns.Add(new ChatEntry {Role="assistant",Content=i==0 ? background : "我听着。",DiaryMessageId="a"+i,SentAtUtc=then.AddMinutes(i).AddSeconds(1),DiaryShown=new[]{-1}});
+            }
+            owner.CompletedRounds=85;
+            owner.Continuity=new ConversationContinuity {CoveredTurns=20,LegacyAgreementEnd=0,Text="最早的十轮已压缩",
+                DeferredAgreementSources=Enumerable.Range(1,9).Select(i=>"a"+i).ToList()};
+            File.WriteAllText(path,Json.Serialize(state));
+            Func<Dictionary<string,object>,string> propose=row=>{
+                string words=(string)row["text"];
+                var quote=new {id=(string)row["id"],quote=words};
+                return Json.Serialize(new {pages=new[]{new {id="p1",title="相处时的称呼",text="我记得怎样称呼对方。",strength=58,
+                    agreement=new {status="active",scope="scene",scene="两人聊天时",duration="ongoing",kind="permission",speaker=(string)row["role"],
+                        line=words,reason="对方亲口说过",quotes=new[]{quote}}}},links=new object[0]});
+            };
+            Func<Dictionary<string,object>[],string> wrongBatch=m=>{
+                var input=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                Check(Rows(input,"sources").Length==16 && Rows(input,"sources").All(s=>!Equals(s["text"],background)),
+                    "Eight deferred replies carry their real, visible partners and no adjacent background as writable evidence");
+                var earlier=Rows(input,"previous").Single(s=>Equals(s["text"],background));
+                if (input["correction"]!=null) Check(((string)input["correction"]).Contains("略过") && ((string)input["correction"]).Contains("s16"),
+                    "Correction identifies the actual acceptable IDs and lets the model omit an unsupported item.");
+                return propose(earlier);
+            };
+            api.Steps.Enqueue(wrongBatch); api.Steps.Enqueue(wrongBatch);
+            api.Steps.Enqueue(m=>{
+                var input=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                var rows=Rows(input,"sources");
+                Check(rows.Length==2 && Equals(rows[1]["role"],"assistant"),"A later batch after the failure is actually examined.");
+                return propose(rows.Single(s=>Equals(s["text"],habit)));
+            });
+            Check(pet.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()<0 &&
+                pet.MemoryLearningStatus.Contains("8 条未完成") && pet.MemoryLearningStatus.Contains("更新 1 页"),"Partial progress is reported: "+pet.MemoryLearningStatus);
+            var world=pet.GetDiaryWorld(who); var star=world.Pages.Single();
+            Check(star.Agreement.Quotes.Single().Id=="q9" && star.Agreement.InForce(DateTime.UtcNow) &&
+                pet.GetDiaryEvidence(who,star.Id).Any(s=>s.Id=="q9" && s.Text==habit) && pet.IsAchievementUnlocked("agreement"),
+                "A visible user quote from the same deferred reply can create the first star on its own.");
+            owner=CompanionService.ReadState(path).Character(who);
+            Check(owner.Diary.LegacyAgreementSources.SequenceEqual(new[]{"a9"}) && owner.Turns.Count==170,
+                "Only successfully examined pending IDs advance; original turns and all 75 retained rounds survive.");
+            var resumed=new CompanionService("同桌",dir);
+            api.Steps.Enqueue(m=>{
+                var input=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                Check(Rows(input,"sources").Length==16 && Rows(input,"sources").All(s=>!Equals(s["text"],habit)),
+                    "Reopening starts at the unresolved sources without repeating the accepted batch.");
+                return "{\"pages\":[],\"links\":[]}";
+            });
+            Check(resumed.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==0 &&
+                resumed.GetDiaryWorld(who).Pages.Count==1 && resumed.GetLegacyAgreementBatch(who).Sources.Count==0 && api.Steps.Count==0,
+                "Background-only refusals never become extra stars; an explicit empty decision completes those sources.");
+        }
+
         private static void ResumableSweep(string dir,Api api)
         {
             var pet=new CompanionService("日记测试。",dir);
@@ -504,6 +564,7 @@ namespace ZhihuPet
                 try {
                     Selection(); StoredModelDecision(Path.Combine(dir,"diary"),api); BrightHistory(Path.Combine(dir,"bright"),api);
                     PartialReview(Path.Combine(dir,"partial-review"),api);
+                    DeferredReplyRecovery(Path.Combine(dir,"deferred-replies"),api);
                     ResumableSweep(Path.Combine(dir,"resume-review"),api);
                     CappedSweep(Path.Combine(dir,"capped-review"),api);
                     PermissionChange(Path.Combine(dir,"scoped"));

@@ -8,14 +8,24 @@ namespace ZhihuPet
 {
     public sealed partial class CompanionService
     {
-        private bool IndependentTopicQuestion(StoredPersona owner,ChatEntry question,ChatEntry answer,string scope)
+        private bool StandaloneDiaryInput(StoredPersona owner,ChatEntry question,ChatEntry answer,string scope)
         {
-            if (question.StandaloneInput && !question.ForwardedQuote && !question.DiarySuperseded && question.PictureId==null &&
+            // ContextReceipt first shipped after attachments, shared posts and forwarded quotes were
+            // saved in the same chat transaction. Older rows without that proof stay paired.
+            if (!question.StandaloneInput && (answer.ContextReceipt==null || answer.ContextReceipt.Tokens<=0 ||
+                answer.ContextReceipt.Revision<=0 || String.IsNullOrEmpty(answer.ContextReceipt.ProfileKey) ||
+                question.MemoryIds!=null || (question.Content??"").StartsWith("［图片］",StringComparison.Ordinal))) return false;
+            return question.Role=="user" && !question.ForwardedQuote && !question.DiarySuperseded && question.PictureId==null && question.Artwork==null &&
                 question.DiscussionExcerpt==null && question.ProfilePermissions==null && question.ReadingScope==null &&
                 question.ProfileWebOwner==null && question.ProfileRequestKey==null && question.ZhihuRead==null &&
                 question.DiaryPageIds==null && question.ConversationSourceIds==null && question.Sources==null && question.BrowserVisits==null &&
                 (question.MemoryIds==null || !NotebookNotes(owner).Any(n=>question.MemoryIds.Contains(n.Id) && (n.Binding!=null || n.ReadAccess!=null))) &&
-                CanReplayOriginalEntry(owner,question,scope)) return true;
+                CanReplayOriginalEntry(owner,question,scope);
+        }
+
+        private bool IndependentTopicQuestion(StoredPersona owner,ChatEntry question,ChatEntry answer,string scope)
+        {
+            if (StandaloneDiaryInput(owner,question,answer,scope)) return true;
             if (IndependentDiaryQuestion(owner,question,answer,scope)) return true;
             // A standalone question remains its author's words if the reply used public media or earlier topics.
             if (answer.ConversationSourceIds==null && answer.Artwork==null && answer.PictureId==null &&
@@ -266,6 +276,7 @@ namespace ZhihuPet
             var old=ContinuityStart(owner)==0 ? null : owner.Continuity;
             var checkpoint=new ConversationContinuity {CoveredTurns=end,Text=old==null ? null : old.Text,Topics=VisibleTopics(owner,old),
                 LegacyAgreementEnd=old==null ? 0 : old.LegacyAgreementEnd??ContinuityStart(owner),
+                LegacyStandaloneAgreementEnd=old==null ? 0 : old.LegacyStandaloneAgreementEnd??ContinuityStart(owner),
                 OriginalDiaryRevision=owner.Diary==null ? 0 : owner.Diary.Revision};
             var archive=new DiaryArchive(this,owner);
             string prompt=SummarizeInstructions+CompactAgreementPrompt;
