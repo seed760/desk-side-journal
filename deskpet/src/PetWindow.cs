@@ -698,6 +698,7 @@ namespace ZhihuPet
         {
             if (cleaned) return;
             cleaned = true;
+            CloseArcades();
             StopReminders();
             panel.CompanionNotice -= OnNotice;
             panel.ReplyBubbleReceived -= OnReplyBubble;

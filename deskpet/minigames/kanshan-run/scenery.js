@@ -6,6 +6,7 @@
     const period = 1440;
     let layers = null;
     let pixelRatio = 0;
+    let nightFrame = null;
 
     function randomSequence(seed) {
         return () => {
@@ -67,6 +68,38 @@
         for (let i = 0; i < 2200; i++) ctx.fillRect(rand() * width, rand() * 238, rand() + 0.4, 0.6);
     }
 
+    function moonlitSky(ctx) {
+        ctx.fillStyle = gradient(ctx, 0, 270, [[0, "#172447"], [.42, "#354872"],
+            [.76, "#62688a"], [1, "#9792a3"]]);
+        ctx.fillRect(0, 0, width, height);
+        const rand = randomSequence(831);
+        for (let i = 0; i < 96; i++) {
+            const x = rand() * width, y = 5 + rand() * 174;
+            const r = .45 + rand() * .85;
+            ellipse(ctx, x, y, r, r, i % 4 ? "#b8cee2" : "#ffebc7");
+            if (i % 13 === 0) {
+                shape(ctx, [[x,y-3.6],[x+.7,y-.7],[x+2.9,y],[x+.7,y+.7],
+                    [x,y+3.6],[x-.7,y+.7],[x-2.9,y],[x-.7,y-.7]], "#d8e7ed");
+            }
+        }
+        const x = 563, y = 57;
+        const glow = ctx.createRadialGradient(x, y, 16, x, y, 67);
+        glow.addColorStop(0, "rgba(239,229,197,.23)");
+        glow.addColorStop(1, "rgba(198,219,236,0)");
+        ctx.fillStyle = glow;
+        ctx.fillRect(x - 67, y - 67, 134, 134);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.beginPath();
+        ctx.moveTo(7, -22);
+        ctx.bezierCurveTo(-21, -26, -35, 10, -10, 23);
+        ctx.bezierCurveTo(1, 29, 14, 25, 21, 16);
+        ctx.bezierCurveTo(-4, 21, -17, -7, 7, -22);
+        ctx.fillStyle = "#fbefd0";
+        ctx.fill();
+        ctx.restore();
+    }
+
     function cloud(ctx, x, y, size, style) {
         ctx.save();
         ctx.translate(x, y);
@@ -89,11 +122,30 @@
         ctx.restore();
     }
 
-    function clouds(ctx) {
+    function clouds(ctx, night = false) {
         for (const wrap of [-period, 0, period]) {
             for (const [x, y, scale] of [[35, 53, 0.77], [171, 72, 1.03], [380, 42, 0.72], [540, 114, 0.67],
                 [716, 82, 0.65], [871, 38, 0.93], [1046, 91, 1.17], [1260, 53, 0.72], [1368, 123, 0.81]]) {
-                cloud(ctx, wrap + x, y, scale, "rgba(255,249,229,.69)");
+                cloud(ctx, wrap + x, y, scale, night ? "rgba(143,153,184,.33)" : "rgba(255,249,229,.69)");
+            }
+        }
+    }
+
+    function snowSky(ctx, night) {
+        ctx.fillStyle = gradient(ctx, 0, 245, night
+            ? [[0, "#293750"], [.57, "#4c5b78"], [1, "#78869b"]]
+            : [[0, "#93aabd"], [.52, "#bdcbd5"], [1, "#e3e6e5"]]);
+        ctx.fillRect(0, 0, width, height);
+    }
+
+    function snowClouds(ctx, night) {
+        // Long, scalloped cloud banks at two elevations leave an open horizon.
+        const far = night ? "#47546e" : "#b8c8d3", near = night ? "#34445f" : "#9eafc2";
+        for (const wrap of [-period, 0, period]) {
+            for (const [x, y, size] of [[64,49,2.9],[363,18,3.1],[573,81,2.3],
+                [836,38,3.2],[1063,69,2.5],[1305,22,2.9]]) {
+                cloud(ctx, wrap + x + 26, y + 12, size, far);
+                cloud(ctx, wrap + x, y, size * 1.08, near);
             }
         }
     }
@@ -289,6 +341,8 @@
         ctx.restore();
     }
 
+    const chalets = [[813, 279, .84], [1255, 268, .48]];
+
     function meadow(ctx) {
         const crest = [];
         for (let x = 0; x <= period; x += 12) crest.push([x, ridgeY(x, 270, 9)]);
@@ -304,8 +358,7 @@
             ellipse(ctx, x + 3, y, size * 9, size * 1.6, "#c0d2d7");
             fir(ctx, x, y, size, palette, x, true);
         }
-        chalet(ctx, 813, 279, 0.84);
-        chalet(ctx, 1255, 268, 0.48);
+        for (const [x, y, scale] of chalets) chalet(ctx, x, y, scale);
         for (const [x, y, count] of [[74, 292, 4], [708, 283, 4], [851, 285, 3], [1120, 287, 3]]) {
             line(ctx, [[x, y - 4], [x + (count - 1) * 12, y - 6]], "#b5a9a1", 2);
             line(ctx, [[x, y - 6], [x + (count - 1) * 12, y - 8]], "#e8e4d9", 1.2);
@@ -319,6 +372,29 @@
         for (let i = 0; i < 88; i++) {
             const x = 12 + rand() * (period - 32), y = 278 + rand() * 30;
             line(ctx, [[x, y], [x + 4, y - 0.5], [x + 9 + rand() * 9, y]], "rgba(149,178,188,.34)", 0.85);
+        }
+    }
+
+    function chaletLights(ctx) {
+        for (const [x, y, scale] of chalets) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.scale(scale, scale);
+            for (const wx of [-29, 22]) {
+                const glow = ctx.createRadialGradient(wx + 4, -18, 2, wx + 4, -18, 14);
+                glow.addColorStop(0, "rgba(255,190,109,.4)");
+                glow.addColorStop(1, "rgba(255,190,109,0)");
+                ctx.fillStyle = glow;
+                ctx.fillRect(wx - 10, -32, 28, 28);
+                ctx.fillStyle = "#ffda97";
+                ctx.fillRect(wx, -22, 8, 8);
+                line(ctx, [[wx + 4, -22], [wx + 4, -14]], "#a78570");
+                line(ctx, [[wx, -18], [wx + 8, -18]], "#a78570");
+            }
+            ctx.fillStyle = "#efbe7e";
+            ctx.fillRect(8, -16, 5, 6);
+            ellipse(ctx, 12, -31, 1.9, 1.9, "#ffe4a5");
+            ctx.restore();
         }
     }
 
@@ -366,26 +442,122 @@
         return { canvas, w, top, h: bottom - top, speed };
     }
 
-    function draw(ctx, travel = 0) {
+    function moonlitLayer(day, dark, light, addLights) {
+        // Two colour passes keep the original brushwork and transparent edges.
+        // They run once on the cached tile, not on the moving game canvas.
+        return cacheLayer(ctx => {
+            ctx.drawImage(day.canvas, 0, day.top, day.w, day.h);
+            for (const [mode, color] of [["multiply", dark], ["screen", light]]) {
+                ctx.globalCompositeOperation = mode;
+                ctx.fillStyle = color;
+                ctx.fillRect(0, day.top, day.w, day.h);
+            }
+            ctx.globalCompositeOperation = "destination-in";
+            ctx.drawImage(day.canvas, 0, day.top, day.w, day.h);
+            ctx.globalCompositeOperation = "source-over";
+            if (addLights) chaletLights(ctx);
+        }, day.w, day.top, day.top + day.h, day.speed);
+    }
+
+    function makeTerrain(paint, top, bottom, speed, dark, light) {
+        const day = cacheLayer(paint, period, top, bottom, speed);
+        return { day, night: moonlitLayer(day, dark, light, paint === meadow) };
+    }
+
+    function makeLayers() {
+        return {
+            daySky: cacheLayer(sky, width, 0, height, 0),
+            nightSky: cacheLayer(moonlitSky, width, 0, height, 0),
+            dayClouds: cacheLayer(clouds, period, 20, 145, .025),
+            nightClouds: cacheLayer(c => clouds(c, true), period, 20, 145, .025),
+            daySnowSky: cacheLayer(c => snowSky(c, false), width, 0, height, 0),
+            nightSnowSky: cacheLayer(c => snowSky(c, true), width, 0, height, 0),
+            daySnowClouds: cacheLayer(c => snowClouds(c, false), period, 0, 140, .038),
+            nightSnowClouds: cacheLayer(c => snowClouds(c, true), period, 0, 140, .038),
+            terrain: [
+                makeTerrain(distantRange, 95, 261, .055, "#565d80", "#171a32"),
+                makeTerrain(mountains, 78, 282, .12, "#7584aa", "#0c152c"),
+                makeTerrain(c => woodedRidge(c, 237, 10, "#bbcbd2", 92, false), 195, 308, .20, "#5c7395", "#0a1730"),
+                makeTerrain(c => woodedRidge(c, 255, 10, "#a6bec7", 27, true), 199, 308, .31, "#405b78", "#091427"),
+                makeTerrain(meadow, 208, 324, .49, "#748cb4", "#091327"),
+                makeTerrain(track, 318, height, 1, "#96a8c0", "#0e1930")
+            ]
+        };
+    }
+
+    function tile(ctx, layer, travel) {
+        const offset = (travel * layer.speed) % layer.w;
+        ctx.drawImage(layer.canvas, -offset, layer.top, layer.w, layer.h);
+        if (offset + width > layer.w) ctx.drawImage(layer.canvas, layer.w - offset, layer.top, layer.w, layer.h);
+    }
+
+    function panorama(ctx, travel, isNight, snow) {
+        if (snow < 1) {
+            ctx.globalAlpha = 1;
+            tile(ctx, isNight ? layers.nightSky : layers.daySky, travel);
+            tile(ctx, isNight ? layers.nightClouds : layers.dayClouds, travel);
+        }
+        if (snow > 0) {
+            ctx.globalAlpha = snow;
+            tile(ctx, isNight ? layers.nightSnowSky : layers.daySnowSky, travel);
+            tile(ctx, isNight ? layers.nightSnowClouds : layers.daySnowClouds, travel);
+        }
+        ctx.globalAlpha = 1;
+        for (const layer of layers.terrain) tile(ctx, isNight ? layer.night : layer.day, travel);
+    }
+
+    const snowRandom = randomSequence(1208);
+    const flakes = Array.from({length: 112}, (_, i) => {
+        const depth = i < 72 ? .5 : 1;
+        return {x: snowRandom() * 1000, y: snowRandom() * 420,
+            radius: (1 + snowRandom() * 1.25) * depth, fall: (24 + snowRandom() * 28) * depth,
+            wind: (10 + snowRandom() * 16) * depth, depth, phase: snowRandom() * Math.PI * 2};
+    });
+
+    function snowfall(ctx, travel, time) {
+        ctx.fillStyle = "#fbfdff";
+        ctx.beginPath();
+        for (const f of flakes) {
+            const drift = Math.sin(time * .9 + f.phase) * (4 * f.depth) - time * f.wind - travel * f.depth * .21;
+            const x = ((f.x + drift) % 1000 + 1000) % 1000 - 20;
+            const y = (f.y + time * f.fall) % 420 - 10;
+            ctx.moveTo(x + f.radius, y);
+            ctx.arc(x, y, f.radius, 0, Math.PI * 2);
+        }
+        ctx.fill();
+    }
+
+    function draw(ctx, travel = 0, night = 0, snow = 0, time = 0) {
         const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
         if (!layers || ratio !== pixelRatio) {
             pixelRatio = ratio;
-            layers = [
-                cacheLayer(sky, width, 0, height, 0),
-                cacheLayer(clouds, period, 20, 145, 0.025),
-                cacheLayer(distantRange, period, 95, 261, 0.055),
-                cacheLayer(mountains, period, 78, 282, 0.12),
-                cacheLayer(c => woodedRidge(c, 237, 10, "#bbcbd2", 92, false), period, 195, 308, 0.20),
-                cacheLayer(c => woodedRidge(c, 255, 10, "#a6bec7", 27, true), period, 199, 308, 0.31),
-                cacheLayer(meadow, period, 208, 324, 0.49),
-                cacheLayer(track, period, 318, height, 1)
-            ];
+            layers = makeLayers();
         }
-        for (const layer of layers) {
-            const offset = (travel * layer.speed) % layer.w;
-            ctx.drawImage(layer.canvas, -offset, layer.top, layer.w, layer.h);
-            if (offset + width > layer.w) ctx.drawImage(layer.canvas, layer.w - offset, layer.top, layer.w, layer.h);
+        ctx.save();
+        panorama(ctx, travel, night === 1, snow);
+        if (night > 0 && night < 1) {
+            // Blend finished landscapes so antialiased pine needles and ridges
+            // keep their coverage from the first transition frame to the last.
+            if (!nightFrame) nightFrame = document.createElement("canvas").getContext("2d");
+            const frame = nightFrame.canvas;
+            if (frame.width !== ctx.canvas.width) frame.width = ctx.canvas.width;
+            if (frame.height !== ctx.canvas.height) frame.height = ctx.canvas.height;
+            nightFrame.setTransform(ctx.getTransform());
+            panorama(nightFrame, travel, true, snow);
+            ctx.save();
+            ctx.resetTransform();
+            ctx.globalAlpha = night;
+            ctx.drawImage(frame, 0, 0);
+            ctx.restore();
         }
+        if (snow > 0) {
+            ctx.globalAlpha = snow * .19;
+            ctx.fillStyle = `rgb(${203 - 62 * night}, ${218 - 61 * night}, ${226 - 44 * night})`;
+            ctx.fillRect(0, 0, width, height);
+            ctx.globalAlpha = snow * .90;
+            snowfall(ctx, travel, time);
+        }
+        ctx.restore();
     }
 
     window.KanshanScenery = { draw };

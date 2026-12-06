@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -13,56 +15,83 @@ namespace ZhihuPet
 {
     internal sealed partial class PetWindow
     {
-        private KanshanRunWindow kanshanRunWindow;
+        private readonly Dictionary<CoinGame, ArcadeWindow> arcadeWindows = new Dictionary<CoinGame, ArcadeWindow>();
 
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
-            AddKanshanRun(AppDomain.CurrentDomain.BaseDirectory);
+            panel.ArcadeRequested += OpenArcade;
+            if (ArcadeWindow.FindPage(AppDomain.CurrentDomain.BaseDirectory, CoinGame.Runner) != null)
+                AddRunnerTrayEntry();
         }
 
-        internal void AddKanshanRun(string executableDirectory)
+        private void AddRunnerTrayEntry()
         {
-            var page = KanshanRunWindow.FindPage(executableDirectory);
-            if (page == null) return;
-
             var items = tray.ContextMenuStrip.Items;
             var item = new Forms.ToolStripMenuItem("看山快跑");
             var separator = items.OfType<Forms.ToolStripSeparator>().FirstOrDefault();
             items.Insert(separator == null ? items.Count : items.IndexOf(separator), item);
             item.Click += delegate {
                 JournalFeedback.Play("mouse-click");
-                if (kanshanRunWindow == null)
-                {
-                    kanshanRunWindow = new KanshanRunWindow(page, dataDir, panel.StartRunnerRound, panel.FinishRunnerRound) { Owner = this };
-                    kanshanRunWindow.Closed += delegate { kanshanRunWindow = null; };
-                    kanshanRunWindow.Show();
-                }
-                if (kanshanRunWindow.WindowState == WindowState.Minimized)
-                    kanshanRunWindow.WindowState = WindowState.Normal;
-                kanshanRunWindow.Activate();
+                OpenArcade(CoinGame.Runner);
             };
+        }
+
+        private void OpenArcade(CoinGame game)
+        {
+            ArcadeWindow window;
+            if (!arcadeWindows.TryGetValue(game, out window))
+            {
+                var page = ArcadeWindow.FindPage(AppDomain.CurrentDomain.BaseDirectory, game);
+                if (page == null)
+                {
+                    MessageBox.Show("找不到游戏文件，请将 minigames 文件夹与桌宠程序放在一起。", "小游戏");
+                    return;
+                }
+                window = new ArcadeWindow(game, page, dataDir, panel.StartArcadeRound, panel.FinishArcadeRound) { Owner = this };
+                arcadeWindows.Add(game, window);
+                window.Closed += delegate { arcadeWindows.Remove(game); };
+                window.Show();
+            }
+            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+            window.Activate();
+        }
+
+        private void CloseArcades()
+        {
+            panel.ArcadeRequested -= OpenArcade;
+            foreach (var open in arcadeWindows.Values.ToArray()) open.Close();
         }
     }
 
-    internal sealed class KanshanRunWindow : Window
+    internal sealed class ArcadeWindow : Window
     {
-        private const string Host = "kanshan-run.invalid";
-        private const string Address = "https://" + Host + "/index.html";
         private readonly WebView2 view = new WebView2();
         private readonly StackPanel notice = new StackPanel {
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         };
-        private readonly TextBlock status = Paper.Text("正在打开看山快跑…", 16);
-        private readonly string page, profile;
-        private readonly Func<Guid> startRound;
-        private readonly Action<Guid, int> finishRound;
+        private readonly TextBlock status;
+        private readonly string page, profile, host, address;
+        private readonly Func<CoinGame, Guid> startRound;
+        private readonly Func<CoinGame, Guid, int, bool> finishRound;
         private Guid round;
-        private bool closed;
+        private int? paidCoins;
+        private bool closed, playing;
 
-        internal static string FindPage(string executableDirectory)
+        internal CoinGame Game { get; private set; }
+
+        private static string GameFolder(CoinGame game)
         {
-            string game = Path.Combine("minigames", "kanshan-run", "index.html");
+            switch (game) {
+                case CoinGame.Runner: return "kanshan-run";
+                case CoinGame.Fight: return "kanshan-fight";
+                default: throw new ArgumentOutOfRangeException("game");
+            }
+        }
+
+        internal static string FindPage(string executableDirectory, CoinGame kind)
+        {
+            string game = Path.Combine("minigames", GameFolder(kind), "index.html");
             var location = new DirectoryInfo(executableDirectory);
             string bundled = Path.Combine(location.FullName, game);
             if (File.Exists(bundled)) return bundled;
@@ -78,13 +107,19 @@ namespace ZhihuPet
             return File.Exists(source) ? source : null;
         }
 
-        internal KanshanRunWindow(string page, string dataDirectory, Func<Guid> startRound, Action<Guid, int> finishRound)
+        internal ArcadeWindow(CoinGame game, string page, string dataDirectory, Func<CoinGame, Guid> startRound,
+            Func<CoinGame, Guid, int, bool> finishRound)
         {
+            Game = game;
             this.page = page;
             this.startRound = startRound;
             this.finishRound = finishRound;
-            profile = Path.Combine(dataDirectory, "kanshan-run-web");
-            Title = "看山快跑";
+            string folder = GameFolder(game);
+            profile = Path.Combine(dataDirectory, folder + "-web");
+            host = folder + ".invalid";
+            address = "https://" + host + "/index.html";
+            Title = game == CoinGame.Runner ? "看山快跑" : "看山快打";
+            status = Paper.Text("正在打开" + Title + "…", 16);
             var work = SystemParameters.WorkArea;
             Width = Math.Min(1080, work.Width);
             Height = Math.Min(760, work.Height);
@@ -110,7 +145,7 @@ namespace ZhihuPet
                 await view.EnsureCoreWebView2Async(environment);
                 if (closed) return;
                 var core = view.CoreWebView2;
-                core.SetVirtualHostNameToFolderMapping(Host, Path.GetDirectoryName(page),
+                core.SetVirtualHostNameToFolderMapping(host, Path.GetDirectoryName(page),
                     CoreWebView2HostResourceAccessKind.Deny);
                 core.Settings.AreHostObjectsAllowed = false;
                 core.Settings.IsWebMessageEnabled = true;
@@ -123,8 +158,8 @@ namespace ZhihuPet
                     e.Handled = true;
                 };
                 core.NavigationStarting += delegate(object source, CoreWebView2NavigationStartingEventArgs e) {
-                    e.Cancel = e.Uri != Address;
-                    if (!e.Cancel) round = Guid.Empty;
+                    e.Cancel = e.Uri != address;
+                    if (!e.Cancel) { playing = false; round = Guid.Empty; paidCoins = null; }
                 };
                 core.NavigationCompleted += delegate(object source, CoreWebView2NavigationCompletedEventArgs e) {
                     if (closed) return;
@@ -132,7 +167,7 @@ namespace ZhihuPet
                     notice.Visibility = Visibility.Collapsed;
                     if (IsActive) view.Focus();
                 };
-                core.Navigate(Address);
+                core.Navigate(address);
             }
             catch (Exception)
             {
@@ -142,17 +177,30 @@ namespace ZhihuPet
 
         private void OnGameMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
-            if (closed || e.Source != Address) return;
+            if (closed || e.Source != address) return;
             string message;
             try { message = e.TryGetWebMessageAsString(); }
             catch (ArgumentException) { return; }
-            if (message == "start") { round = startRound(); return; }
+            if (message == "start") {
+                if (!playing) { playing = true; paidCoins = null; }
+                return;
+            }
             int coins;
-            if (round == Guid.Empty || !message.StartsWith("finish:", StringComparison.Ordinal) ||
-                !int.TryParse(message.Substring(7), System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out coins)) return;
-            finishRound(round, coins);
-            round = Guid.Empty;
+            if (!message.StartsWith("finish:", StringComparison.Ordinal) ||
+                !int.TryParse(message.Substring(7), NumberStyles.None, CultureInfo.InvariantCulture, out coins)) return;
+            if (playing)
+            {
+                try {
+                    // An abandoned game has no payout. Reserve its receipt when the result actually arrives,
+                    // and keep that receipt for another attempt if the save is temporarily unavailable.
+                    if (round == Guid.Empty) round = startRound(Game);
+                    if (finishRound(Game, round, coins)) { paidCoins = coins; playing = false; round = Guid.Empty; }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            if (playing) view.CoreWebView2.PostWebMessageAsString("payment-pending");
+            else if (paidCoins == coins) view.CoreWebView2.PostWebMessageAsString("paid:" + coins.ToString(CultureInfo.InvariantCulture));
         }
 
         private void ShowBrowserOption()

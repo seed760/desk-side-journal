@@ -4,11 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f5ee">
-  <title>看山快跑</title>
-  <link rel="stylesheet" href="style.css">
-  <script src="engine.js" defer></script>
-  <script src="scenery.js" defer></script>
-  <script src="runner.js" defer></script>
+  <title>看山快跑 v0.5.0</title>
+  <link rel="stylesheet" href="style.css?v=0.4.2">
+  <script src="engine.js?v=0.5.0" defer></script>
+  <script src="scenery.js?v=0.4.0" defer></script>
+  <script src="hazards.js?v=0.2.0" defer></script>
+  <script src="runner.js?v=0.5.0-wallet" defer></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -50,7 +51,7 @@
           <button class="tool" id="pause" aria-label="暂停游戏" title="暂停游戏 (P)" disabled><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg></button>
         </div>
       </div>
-      <div class="screen" id="screen" tabindex="0" aria-label="雪山跑道，空格或上方向键跳跃，下方向键蹲下，P 暂停。">
+      <div class="screen" id="screen" tabindex="0" aria-label="雪山跑道。空格或上方向键跳跃，长按跳得更高。连续岩石之间的低币提示急落位置，高速时长跳能越过多块密集的小石。遇到双大岩石可以自然落地再跳。按住下方向键可蹲过飞鸟。P 暂停，撞停后按 R 再跑一次。">
         <canvas id="world" width="960" height="400" aria-hidden="true"></canvas>
         <div class="hud" aria-label="本局成绩">
           <div class="counter"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg><span class="metric">距离</span><b id="distance">0</b><small>m</small></div>
@@ -58,18 +59,21 @@
         </div>
         <div class="overlay" id="overlay"><div class="prompt" id="prompt">
           <p id="message" role="status"></p><div id="result" hidden></div>
-          <button id="action" class="action" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>准备中</span></button>
+          <button id="action" class="action" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>准备中</span><kbd id="retry-key" aria-hidden="true" hidden>R</kbd></button>
         </div></div>
       </div>
       <div class="controls">
-        <span class="hint key-hint"><kbd>空格</kbd><span class="or">/</span><kbd>↑</kbd> 跳跃</span>
-        <span class="hint key-hint"><kbd>↓</kbd> 按住下蹲</span>
+        <span class="hint key-hint"><kbd>空格</kbd><span class="or">/</span><kbd>↑</kbd> 跳跃，长按高跳</span>
+        <span class="hint key-hint"><kbd>↓</kbd> 对准低币急落，按住蹲过鸟</span>
         <span class="hint key-hint"><kbd>P</kbd> 暂停</span>
-        <button class="touch-key" id="jump" aria-label="按住跳跃"><svg class="icon"><use href="#i-jump"/></svg>跳跃</button>
-        <button class="touch-key" id="duck" aria-label="按住下蹲"><svg class="icon"><use href="#i-duck"/></svg>按住下蹲</button>
+        <button class="touch-key" id="jump" aria-label="跳跃，按住可跳得更高"><svg class="icon"><use href="#i-jump"/></svg>跳跃</button>
+        <button class="touch-key" id="duck" aria-label="空中急落后可再跳，按住可蹲过双鸟"><svg class="icon"><use href="#i-duck"/></svg>急落 / 下蹲</button>
         <span class="objective">沿途收集 <svg class="icon"><use href="#i-coin"/></svg> 蓝色 Token</span>
       </div>
     </section>
+    <footer class="version" aria-label="版本信息">
+      <span>看山快跑 <b>v0.5.0</b></span>
+    </footer>
   </main>
 </body>
 </html>

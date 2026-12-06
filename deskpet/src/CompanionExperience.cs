@@ -511,7 +511,7 @@ namespace ZhihuPet
                 !won && cells.Contains(0)) return;
             bool recorded=Access(s => {
                 if (s.PersonaId != persona) return false;
-                if (round != Guid.Empty && !FinishCoinRound(s, CoinGame.Chess, round, won ? (cells[last] == 1 ? 4 : 1) : 2))
+                if (round != Guid.Empty && !FinishCoinRound(s, CoinGame.Chess, round, GameWallet.ChessReward(won && cells[last] == 1)))
                     return false;
                 var game = new ChessExperience { GameId = Guid.NewGuid().ToString("N"), AtUtc = at.ToUniversalTime(),
                     Result = won ? (cells[last] == 1 ? "用户胜" : "知乎娘胜") : "平局",

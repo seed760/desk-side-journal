@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -37,13 +38,13 @@ namespace ZhihuPet
             string current = Path.Combine(project, "dist", "v" + ReleaseInfo.Version);
             string neighbor = Path.Combine(project, "dist", "v0.0.0");
             var source = MakeGame(project);
-            Check(KanshanRunWindow.FindPage(current) == null, "A similar folder name cannot supply an unrelated game.");
+            Check(ArcadeWindow.FindPage(current, CoinGame.Runner) == null, "A similar folder name cannot supply an unrelated game.");
             File.WriteAllText(Path.Combine(project, "app.manifest"), "");
-            Check(KanshanRunWindow.FindPage(current) == source, "Find the game for the current source build.");
-            Check(KanshanRunWindow.FindPage(neighbor) == null, "Do not load another source version's game.");
+            Check(ArcadeWindow.FindPage(current, CoinGame.Runner) == source, "Find the game for the current source build.");
+            Check(ArcadeWindow.FindPage(neighbor, CoinGame.Runner) == null, "Do not load another source version's game.");
             var bundled = MakeGame(current);
-            Check(KanshanRunWindow.FindPage(current) == bundled, "The executable's own bundle takes precedence.");
-            Check(KanshanRunWindow.FindPage(Path.Combine(root, "releases", "v" + ReleaseInfo.Version)) == null,
+            Check(ArcadeWindow.FindPage(current, CoinGame.Runner) == bundled, "The executable's own bundle takes precedence.");
+            Check(ArcadeWindow.FindPage(Path.Combine(root, "releases", "v" + ReleaseInfo.Version), CoinGame.Runner) == null,
                 "An archived release does not inherit a game from the checkout.");
         }
 
@@ -56,6 +57,88 @@ namespace ZhihuPet
                 Thread.Sleep(15);
             }
             Check(ready(), reason);
+        }
+
+        private static string Script(WebView2 view, string script)
+        {
+            var result = view.ExecuteScriptAsync(script);
+            Wait(() => result.IsCompleted, "The embedded page responded.");
+            return result.GetAwaiter().GetResult();
+        }
+
+        private static void CheckDotMotion(WebView2 view)
+        {
+            foreach (var preference in new[] { "no-preference", "reduce" })
+            {
+                var media = view.CoreWebView2.CallDevToolsProtocolMethodAsync("Emulation.setEmulatedMedia",
+                    "{\"features\":[{\"name\":\"prefers-reduced-motion\",\"value\":\"" + preference + "\"}]}");
+                Wait(() => media.IsCompleted, "Apply the motion preference.");
+                media.GetAwaiter().GetResult();
+                Check(Script(view, @"(() => {
+                    if (!matchMedia('(prefers-reduced-motion: " + preference + @")').matches) return false;
+                    const background = () => getComputedStyle(document.body, '::before');
+                    if (!background().backgroundImage.includes('radial-gradient')) return false;
+                    const drift = document.body.getAnimations({ subtree: true }).find(a => a.animationName === 'dot-drift');
+                    if (matchMedia('(prefers-reduced-motion: reduce)').matches)
+                        return !drift && background().transform === 'none';
+                    if (!drift) return false;
+
+                    drift.pause();
+                    const duration = drift.effect.getTiming().duration;
+                    const [tileX, tileY] = background().backgroundSize.split(' ').map(parseFloat);
+                    const panel = document.querySelector('.machine');
+                    const bounds = JSON.stringify(panel.getBoundingClientRect());
+                    function offset(fraction) {
+                        drift.currentTime = duration * fraction;
+                        return new DOMMatrixReadOnly(background().transform);
+                    }
+                    const start = offset(0), half = offset(.5), end = offset(1);
+                    return duration >= 4000 && Math.abs(half.m41 - start.m41) === tileX / 2 &&
+                        Math.abs(half.m42 - start.m42) === tileY / 2 &&
+                        start.m41 === end.m41 && start.m42 === end.m42 &&
+                        bounds === JSON.stringify(panel.getBoundingClientRect()) &&
+                        document.documentElement.scrollWidth === document.documentElement.clientWidth;
+                })()") == "true", "The dotted backdrop follows the system motion setting and loops behind a stationary game.");
+            }
+        }
+
+        private static void CheckScenery(WebView2 view)
+        {
+            // Use the shipped renderer at the same position and clock so any differences
+            // come from the environment, then advance only the clock to check snowfall.
+            Check(Script(view, @"(() => {
+                const canvas = document.createElement('canvas');
+                canvas.width = KanshanRun.WIDTH;
+                canvas.height = KanshanRun.HEIGHT;
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                function pixels(night, snow, time) {
+                    KanshanScenery.draw(ctx, 6000, night, snow, time);
+                    return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+                }
+                function skyLight(data) {
+                    let sum = 0;
+                    for (let i = 0; i < canvas.width * 60 * 4; i += 4)
+                        sum += data[i] * .213 + data[i + 1] * .715 + data[i + 2] * .072;
+                    return sum;
+                }
+                function different(a, b) {
+                    return a.some((value, i) => Math.abs(value - b[i]) > 8);
+                }
+                function finishesSmoothly(finalSnow) {
+                    const step = 1 / 72;
+                    const before = pixels(1 - step, finalSnow ? 1 - step : step, 5);
+                    const after = pixels(1, finalSnow, 5);
+                    // Check mountain edges and translucent pine needles on the final fade frame.
+                    return after.every((value, i) => Math.abs(value - before[i]) < 20);
+                }
+                const day = pixels(0, 0, 5), night = pixels(1, 0, 5);
+                const daySnow = pixels(0, 1, 5), nightSnow = pixels(1, 1, 5);
+                return skyLight(night) < skyLight(day) * .75 &&
+                    skyLight(nightSnow) < skyLight(daySnow) * .75 &&
+                    different(day, daySnow) && different(night, nightSnow) &&
+                    different(daySnow, pixels(0, 1, 5.25)) && different(nightSnow, pixels(1, 1, 5.25)) &&
+                    finishesSmoothly(0) && finishesSmoothly(1);
+            })()") == "true", "The packaged day and night scenes animate snowfall and finish their transitions smoothly.");
         }
 
         private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
@@ -73,10 +156,35 @@ namespace ZhihuPet
             var shop = Find<Button>(panel).Single(b => Equals(b.Content, "商店"));
             shop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             panel.UpdateLayout();
-            Check(Find<TextBlock>(panel).Any(t => t.Text == "Token 币  3"),
+            Check(Find<Border>(panel).Any(b => AutomationProperties.GetName(b) == "Token 币余额 3"),
                 "The notebook shop shows the three coins earned in the real runner.");
             Check(!Find<Button>(panel).Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "购买猫尾草").IsEnabled,
                 "Three runner coins are below the price of a foxtail.");
+        }
+
+        private static void CheckPaymentRetry(string root)
+        {
+            var page = ArcadeWindow.FindPage(AppDomain.CurrentDomain.BaseDirectory, CoinGame.Runner);
+            var receipt = Guid.NewGuid();
+            int reservations = 0, attempts = 0;
+            var window = new ArcadeWindow(CoinGame.Runner, page, root,
+                game => { reservations++; return receipt; }, (game, round, coins) => {
+                    Check(game == CoinGame.Runner && round == receipt && coins == 2, "Retry uses the same runner receipt.");
+                    if (++attempts == 1) throw new IOException("simulated busy wallet");
+                    return true;
+                });
+            try {
+                window.Show();
+                var view = ((Grid)window.Content).Children.OfType<WebView2>().Single();
+                Wait(() => view.CoreWebView2 != null && view.CoreWebView2.DocumentTitle == "看山快跑 v0.5.0", "Open retry fixture.");
+                Script(view, @"window.receipts=[];window.chrome.webview.addEventListener('message',e=>window.receipts.push(e.data));
+                    window.chrome.webview.postMessage('start');window.chrome.webview.postMessage('finish:2')");
+                Wait(() => Script(view, "window.receipts.includes('payment-pending')") == "true", "Failure is visible to the game.");
+                Script(view, "window.chrome.webview.postMessage('finish:2');window.chrome.webview.postMessage('finish:2')");
+                Wait(() => Script(view, "window.receipts.filter(x=>x==='paid:2').length===2") == "true",
+                    "A retried or repeated result receives confirmation.");
+                Check(reservations == 1 && attempts == 2, "One failed save and one successful save reserve one round and pay once.");
+            } finally { window.Close(); }
         }
 
         private static void CheckTray(Application app, string root)
@@ -85,23 +193,26 @@ namespace ZhihuPet
             var service = new CompanionService("test", data);
             var panel = new DeskPanel(service);
             var pet = new PetWindow(panel, data) { Opacity = 0, ShowActivated = false };
-            var install = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"runner-fixture");
             try
             {
                 pet.Show();
                 var tray = (DesktopTray)typeof(PetWindow).GetField("tray",
                     BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pet);
                 var items = tray.ContextMenuStrip.Items;
-                int before = items.Count;
-                pet.AddKanshanRun(Path.Combine(root,"empty-install"));
-                Check(items.Count == before, "No entry for an absent game.");
-                pet.AddKanshanRun(install);
-                var launch = items.OfType<Forms.ToolStripMenuItem>().Last(i => i.Text == "看山快跑");
-                launch.PerformClick();
-                var game = app.Windows.OfType<KanshanRunWindow>().Single();
+                var launch = items.OfType<Forms.ToolStripMenuItem>().Single(i => i.Text == "看山快跑");
+                panel.Navigate("game"); panel.Show(); panel.UpdateLayout();
+                Find<Button>(panel).Single(b => AutomationProperties.GetName(b) == "打开看山快跑")
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var game = app.Windows.OfType<ArcadeWindow>().Single();
                 var view = ((Grid)game.Content).Children.OfType<WebView2>().Single();
-                Wait(() => view.CoreWebView2 != null && view.CoreWebView2.DocumentTitle == "看山快跑",
-                    "The runner opens its production offline page and relative assets.");
+                Wait(() => view.CoreWebView2 != null && view.CoreWebView2.DocumentTitle == "看山快跑 v0.5.0",
+                    "The notebook opens the latest branch runner with its production assets.");
+                Wait(() => Script(view, "!!document.querySelector('#action') && !document.querySelector('#action').disabled") == "true",
+                    "The finished sprite has loaded.");
+                Check(game.Game == CoinGame.Runner && view.CoreWebView2.Source == "https://kanshan-run.invalid/index.html",
+                    "The game has a private local origin and the correct wallet route.");
+                CheckDotMotion(view);
+                CheckScenery(view);
                 // The first three coins are on the ground before the first rock. Drive the real
                 // start button, then let engine.js and runner.js produce the result without input.
                 var start = view.ExecuteScriptAsync(@"let startProbe=setInterval(()=>{
@@ -125,26 +236,27 @@ namespace ZhihuPet
                     Console.Error.WriteLine("Runner {0}; window={1}, purse={2}",probe.Result,game.WindowState,service.CoinPurse.Balance);
                     throw;
                 }
-                var result = view.ExecuteScriptAsync("document.getElementById('result').textContent.includes('捡到 3 枚 Token') && document.getElementById('message').textContent==='撞到啦！'");
-                Wait(() => result.IsCompleted, "The visible result is available");
-                Check(result.GetAwaiter().GetResult()=="true","The game and the purse report the same three coins");
+                Wait(() => Script(view, "document.getElementById('result').textContent.includes('捡到 3 枚 Token（已结算到商店）')") == "true",
+                    "The page confirms the real pickup count only after the payment receipt.");
+                Script(view, "window.chrome.webview.postMessage('finish:3')");
                 game.WindowState = WindowState.Minimized;
                 launch.PerformClick();
                 var current = view.ExecuteScriptAsync("document.getElementById('action').textContent.includes('再跑一次')");
                 Wait(() => current.IsCompleted, "Read the resumed round.");
-                Check(app.Windows.OfType<KanshanRunWindow>().Single() == game &&
+                Check(app.Windows.OfType<ArcadeWindow>().Single() == game &&
                     game.WindowState == WindowState.Normal && current.GetAwaiter().GetResult() == "true",
                     "Repeated tray clicks restore the same round.");
                 Check(service.CoinPurse.Balance == 3, "Reopening an active window never pays again.");
                 game.Close();
                 launch.PerformClick();
-                var fresh = app.Windows.OfType<KanshanRunWindow>().Single();
+                var fresh = app.Windows.OfType<ArcadeWindow>().Single();
                 Check(fresh != game && fresh.Owner == pet, "Closing and reopening creates a fresh owned window.");
                 var freshView = ((Grid)fresh.Content).Children.OfType<WebView2>().Single();
-                Wait(() => freshView.CoreWebView2 != null && freshView.CoreWebView2.DocumentTitle == "看山快跑",
+                Wait(() => freshView.CoreWebView2 != null && freshView.CoreWebView2.DocumentTitle == "看山快跑 v0.5.0",
                     "The renderer starts again after closing an earlier instance.");
                 fresh.Close();
                 CheckShopBalance(panel);
+                CheckPaymentRetry(root);
             }
             finally { pet.Cleanup(); panel.ShutdownPanel(); app.Shutdown(); }
         }
@@ -157,7 +269,7 @@ namespace ZhihuPet
             {
                 CheckPaths(root);
                 CheckTray(new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }, root);
-                Console.WriteLine("Kanshan runner discovery, tray launch, three real pickups, collision payout, window lifetime and notebook shop balance passed.");
+                Console.WriteLine("Runner v0.5.0: notebook launch, tray restore, animated scenery, three pickups, confirmed wallet settlement and shop balance passed.");
                 return 0;
             }
             catch (Exception ex)

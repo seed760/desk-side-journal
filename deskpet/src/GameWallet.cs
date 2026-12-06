@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace ZhihuPet
 {
-    internal enum CoinGame { Chess, Runner }
+    internal enum CoinGame { Chess, Runner, Fight }
 
     internal sealed class GameWallet
     {
@@ -11,7 +11,10 @@ namespace ZhihuPet
         public long Revision { get; set; }
         public List<string> ChessRounds { get; set; }
         public List<string> RunnerRounds { get; set; }
+        public List<string> FightRounds { get; set; }
         public Dictionary<string, int> Gifts { get; set; }
+
+        internal static int ChessReward(bool userWon) { return userWon ? 30 : 20; }
 
         internal int CountOf(DeskGift gift)
         {
@@ -21,8 +24,12 @@ namespace ZhihuPet
 
         internal List<string> Rounds(CoinGame game)
         {
-            if (game == CoinGame.Chess) return ChessRounds ?? (ChessRounds = new List<string>());
-            return RunnerRounds ?? (RunnerRounds = new List<string>());
+            switch (game) {
+                case CoinGame.Chess: return ChessRounds ?? (ChessRounds = new List<string>());
+                case CoinGame.Runner: return RunnerRounds ?? (RunnerRounds = new List<string>());
+                case CoinGame.Fight: return FightRounds ?? (FightRounds = new List<string>());
+                default: throw new ArgumentOutOfRangeException("game");
+            }
         }
     }
 
@@ -38,9 +45,9 @@ namespace ZhihuPet
         { Name = name; Price = price; Effect = effect; Action = action; }
 
         internal static readonly DeskGift[] Shelf = {
-            new DeskGift("猫尾草", 20, GiftAffect.Foxtail, PetAction.Foxtail),
-            new DeskGift("花花", 30, GiftAffect.Flowers, PetAction.Flowers),
-            new DeskGift("咖啡", 25, GiftAffect.Coffee, PetAction.Thanks)
+            new DeskGift("猫尾草", 60, GiftAffect.Foxtail, PetAction.Foxtail),
+            new DeskGift("花花", 90, GiftAffect.Flowers, PetAction.Flowers),
+            new DeskGift("咖啡", 75, GiftAffect.Coffee, PetAction.Thanks)
         };
     }
 
@@ -70,10 +77,11 @@ namespace ZhihuPet
             return true;
         }
 
-        internal bool FinishRunner(Guid id, int coins)
+        internal bool FinishArcadeRound(CoinGame game, Guid id, int coins)
         {
-            if (id == Guid.Empty || coins < 0) return false;
-            return Access(s => FinishCoinRound(s, CoinGame.Runner, id, coins), true, paid => paid);
+            if (id == Guid.Empty || coins < 0 || (game != CoinGame.Runner && game != CoinGame.Fight)) return false;
+            if (game == CoinGame.Fight && coins != 0 && coins != 50) return false;
+            return Access(s => FinishCoinRound(s, game, id, coins), true, paid => paid);
         }
 
         private static string CheckGiftWallet(CompanionState state, string persona, long quotedRevision)

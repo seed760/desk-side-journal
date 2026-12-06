@@ -13,6 +13,7 @@ namespace ZhihuPet
         private string giftFeedback;
         private ScrollViewer giftList;
         internal event Action<PetAction> GiftReaction;
+        internal event Action<CoinGame> ArcadeRequested;
 
         private void ShowGameSection(GameSection section)
         {
@@ -30,9 +31,7 @@ namespace ZhihuPet
             page.RowDefinitions.Add(Paper.Row()); page.RowDefinitions.Add(Paper.Row());
             page.RowDefinitions.Add(Paper.Row()); page.RowDefinitions.Add(Paper.Row(true));
             var heading = new DockPanel();
-            var purse = Paper.Card(Paper.Text("Token 币  " + wallet.Balance, 14, Paper.Ink, true),
-                new Thickness(12, 4, 12, 4), Paper.ColorOf("#FFF1CC"), Paper.ColorOf("#DFCA91"), 14);
-            purse.VerticalAlignment = VerticalAlignment.Center;
+            var purse = GameToken.Amount(wallet.Balance, GameToken.Display.Balance);
             DockPanel.SetDock(purse, Dock.Right); heading.Children.Add(purse);
             heading.Children.Add(Paper.Text("小游戏", 26, Paper.Ink, true));
             Paper.Put(page, heading);
@@ -60,9 +59,12 @@ namespace ZhihuPet
                     body.Children.Add(Paper.Card(empty, new Thickness(8), NotebookInserts.Ruled, Paper.Line, 8));
                     break;
                 default:
-                    AddGameCard(body, "chess", "三子棋", "和" + service.ActivePersona.Name + "对弈", true);
-                    AddGameCard(body, "fight", "看山快打", null, false);
-                    AddGameCard(body, "run", "看山快跑", null, false);
+                    AddGameCard(body, "chess", "三子棋", "胜局 30 币，平局或负局 20 币", "开始对弈",
+                        delegate { ShowGameSection(GameSection.Chess); });
+                    AddGameCard(body, "fight", "看山快打", "三局挑战，每胜一局得 50 币", "上擂台",
+                        delegate { OpenArcade(CoinGame.Fight); });
+                    AddGameCard(body, "run", "看山快跑", "在雪山小径收集 Token 币", "开始奔跑",
+                        delegate { OpenArcade(CoinGame.Runner); });
                     break;
             }
             var scroll = Paper.Scroll(body);
@@ -84,7 +86,7 @@ namespace ZhihuPet
             tabs.Children.Add(tab);
         }
 
-        private static Border GameCard(StackPanel list, string icon, string name, string detail, UIElement actions)
+        private static Border GameCard(StackPanel list, string icon, string name, string detail, UIElement actions, UIElement price = null)
         {
             var row = new Grid();
             row.ColumnDefinitions.Add(Paper.Col()); row.ColumnDefinitions.Add(Paper.Col(true)); row.ColumnDefinitions.Add(Paper.Col());
@@ -94,27 +96,34 @@ namespace ZhihuPet
             info.Children.Add(Paper.Text(name, 17, Paper.Ink, true));
             if (!String.IsNullOrEmpty(detail)) {
                 var note = Paper.Text(detail, 12, Paper.Soft);
-                note.Margin = new Thickness(0, 2, 0, 0); info.Children.Add(note);
+                if (price == null) {
+                    note.Margin = new Thickness(0, 2, 0, 0); info.Children.Add(note);
+                } else {
+                    var line = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
+                    line.Children.Add(price);
+                    note.Margin = new Thickness(7, 0, 0, 0);
+                    line.Children.Add(note); info.Children.Add(line);
+                }
             }
             Paper.Put(row, info, 0, 1); Paper.Put(row, actions, 0, 2);
             var card = Paper.Card(row, new Thickness(11, 8, 11, 8), Paper.White, Paper.Line, 8);
+            AutomationProperties.SetName(card, name);
             card.Margin = new Thickness(0, 1, 3, 6); list.Children.Add(card);
             return card;
         }
 
-        private void AddGameCard(StackPanel list, string icon, string name, string detail, bool playable)
+        private void OpenArcade(CoinGame game)
         {
-            if (playable)
-            {
-                var open = Paper.Button("开始对弈", delegate { ShowGameSection(GameSection.Chess); }, true);
-                AutomationProperties.SetName(open, "打开三子棋");
-                open.VerticalAlignment = VerticalAlignment.Center;
-                var card = GameCard(list, icon, name, detail, open);
-                card.Background = Paper.ColorOf("#F1F7FD");
-                card.BorderBrush = Paper.ColorOf("#AEC6DB");
-                return;
-            }
-            GameCard(list, icon, name, detail, Paper.Text("待开放", 12, Paper.Soft));
+            var open = ArcadeRequested;
+            if (open != null) open(game);
+        }
+
+        private static void AddGameCard(StackPanel list, string icon, string name, string detail, string label, Action launch)
+        {
+            var open = Paper.Button(label, launch, true);
+            AutomationProperties.SetName(open, "打开" + name);
+            open.VerticalAlignment = VerticalAlignment.Center;
+            GameCard(list, icon, name, detail, open);
         }
 
         private void BuildGiftShop(StackPanel list, GameWallet wallet)
@@ -141,7 +150,7 @@ namespace ZhihuPet
                 buy.IsEnabled = wallet.Balance >= gift.Price; give.IsEnabled = owned > 0;
                 AutomationProperties.SetName(buy, "购买" + gift.Name); AutomationProperties.SetName(give, "赠送" + gift.Name);
                 actions.Children.Add(buy); actions.Children.Add(give);
-                GameCard(list, gift.Id, gift.Name, gift.Price + " 币 · " + effect + " · 持有 " + owned, actions);
+                GameCard(list, gift.Id, gift.Name, effect + " · 持有 " + owned, actions, GameToken.Amount(gift.Price, GameToken.Display.Price));
             }
             var note = Paper.Text("礼物的基础效果是 5 点。心情越接近上限或下限，变化越小。", 12, Paper.Soft);
             note.Margin = new Thickness(2, 2, 3, 3);

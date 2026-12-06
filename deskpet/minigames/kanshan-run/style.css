@@ -15,12 +15,23 @@
 * { box-sizing: border-box; }
 body {
   margin: 0; min-height: 100vh;
+  display: grid; align-content: center;
+  isolation: isolate;
+}
+body::before {
+  content: "";
+  position: fixed; inset: -15px; z-index: -1; pointer-events: none;
   background-image: radial-gradient(#b8c9c38c .8px, transparent .9px);
   background-size: 15px 15px;
-  display: grid; align-content: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  body::before { animation: dot-drift 8s linear infinite; }
+}
+@keyframes dot-drift {
+  to { transform: translate(-15px, 15px); }
 }
 .symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
-main { width: min(1040px, calc(100% - 9vw)); margin: 38px auto 50px; }
+main { width: min(1040px, calc(100% - 9vw)); margin: 38px auto 42px; }
 .mast { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 0 4px 19px; }
 .wordmark { display: flex; gap: 14px; align-items: center; }
 .crest { width: 61px; height: 61px; transform: rotate(-5deg); }
@@ -148,3 +159,10 @@ kbd {
   .screen { aspect-ratio: 3.2; }
   .controls { padding: 4px 10px; min-height: 30px; }
 }
+
+.version {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 13px;
+  margin: 14px 4px 0; color: #50636a; font-size: 12px; line-height: 1.5;
+}
+.version span { white-space: nowrap; }
+.version code { font: 1em Consolas, monospace; }

@@ -19,7 +19,7 @@ internal static class GameWalletTests
             var grass = DeskGift.Shelf.Single(gift => gift.Name == "猫尾草");
             var flowers = DeskGift.Shelf.Single(gift => gift.Name == "花花");
             var coffee = DeskGift.Shelf.Single(gift => gift.Name == "咖啡");
-            Check(DeskGift.Shelf.Length == 3 && grass.Price == 20 && flowers.Price == 30 && coffee.Price == 25,
+            Check(DeskGift.Shelf.Length == 3 && grass.Price == 60 && flowers.Price == 90 && coffee.Price == 75,
                 "The shop shows the three agreed prices");
             Check(grass.Action == PetAction.Foxtail && flowers.Action == PetAction.Flowers && coffee.Action == PetAction.Thanks,
                 "Each gift has the matching finished animation");
@@ -27,26 +27,37 @@ internal static class GameWalletTests
                 pet.SendOwnedGameGift(who, grass, empty.Revision) != null, "An empty purse has neither coins nor owned gifts");
             var chess = pet.StartCoinRound(CoinGame.Chess);
             var runner = pet.StartCoinRound(CoinGame.Runner);
-            Check(!pet.FinishRunner(chess, 5) && !pet.FinishRunner(runner, -5), "Reject wrong game and invalid counts");
+            var fight = pet.StartCoinRound(CoinGame.Fight);
+            Check(!pet.FinishArcadeRound(CoinGame.Runner, chess, 5) && !pet.FinishArcadeRound(CoinGame.Runner, runner, -5) &&
+                !pet.FinishArcadeRound(CoinGame.Runner, fight, 50) && !pet.FinishArcadeRound(CoinGame.Fight, runner, 50) &&
+                !pet.FinishArcadeRound(CoinGame.Fight, fight, 49), "Reject wrong game and invalid counts");
             var win = new[] {1,1,1,-1,0,0,0,-1,0};
             var line = new[] {0,1,2};
             pet.RecordChessResult(who, win, 2, line, DateTime.UtcNow, chess);
             pet.RecordChessResult(who, win, 2, line, DateTime.UtcNow, chess);
-            Check(pet.CoinPurse.Balance == 4, "A win pays once");
-            var payments = new[] {pet, reopened}.AsParallel().Select(p => p.FinishRunner(runner, 91)).ToArray();
-            Check(payments.Count(ok => ok) == 1 && reopened.CoinPurse.Balance == 95, "One run pays once across concurrent stores");
+            Check(pet.CoinPurse.Balance == 30, "A chess win pays 30 once");
+            var loss = new[] {1,1,0,-1,-1,-1,0,0,1};
+            pet.RecordChessResult(who, loss, 5, new[] {3,4,5}, DateTime.UtcNow, pet.StartCoinRound(CoinGame.Chess));
+            Check(pet.CoinPurse.Balance == 50, "A chess loss pays 20");
+            var draw = new[] {1,-1,1,1,-1,-1,-1,1,1};
+            pet.RecordChessResult(who, draw, 8, null, DateTime.UtcNow, pet.StartCoinRound(CoinGame.Chess));
+            Check(pet.CoinPurse.Balance == 70, "A chess draw pays 20");
+            Check(pet.FinishArcadeRound(CoinGame.Fight, fight, 50) && !reopened.FinishArcadeRound(CoinGame.Fight, fight, 50) &&
+                reopened.CoinPurse.Balance == 120, "A fight win credits the shared purse exactly once");
+            var payments = new[] {pet, reopened}.AsParallel().Select(p => p.FinishArcadeRound(CoinGame.Runner, runner, 125)).ToArray();
+            Check(payments.Count(ok => ok) == 1 && reopened.CoinPurse.Balance == 245, "One run pays once across concurrent stores");
             Check(pet.CoinPurse.Gifts == null && pet.CoinPurse.CountOf(grass) == 0, "A funded wallet without an inventory is supported");
             var quoted = pet.CoinPurse.Revision;
             var before = pet.AffectFor(who, DateTime.UtcNow);
             var buys = new[] {pet, reopened}.AsParallel().Select(p => p.BuyGameGift(who, grass, quoted)).ToArray();
-            Check(buys.Count(message => message == null) == 1 && reopened.CoinPurse.Balance == 75 &&
+            Check(buys.Count(message => message == null) == 1 && reopened.CoinPurse.Balance == 185 &&
                 reopened.CoinPurse.CountOf(grass) == 1, "Concurrent purchase debits and stocks exactly once");
             Check(pet.AffectFor(who, DateTime.UtcNow).Boredom == before.Boredom, "Buying stores a gift without applying it");
             quoted = reopened.CoinPurse.Revision;
             var sends = new[] {pet, reopened}.AsParallel().Select(p => p.SendOwnedGameGift(who, grass, quoted)).ToArray();
             var after = pet.AffectFor(who, DateTime.UtcNow);
             Check(sends.Count(message => message == null) == 1 && reopened.CoinPurse.CountOf(grass) == 0 &&
-                reopened.CoinPurse.Balance == 75, "The same owned item cannot be sent twice or charged again");
+                reopened.CoinPurse.Balance == 185, "The same owned item cannot be sent twice or charged again");
             Check(after.Boredom == before.Boredom - 5 && after.Joy == before.Joy && after.Energy == before.Energy &&
                 after.Concern == before.Concern && after.Curiosity == before.Curiosity, "Grass changes only boredom");
             Check(pet.RelationshipFor(who).Score == score, "Payouts and presents never create intimacy points");

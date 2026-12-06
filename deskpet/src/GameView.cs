@@ -113,8 +113,10 @@ namespace ZhihuPet
             var key = Paper.Text(result, 19, win != null ? Paper.Blue : Paper.Ink, true);
             key.FontFamily = GameLettering; key.FontWeight = FontWeights.Normal;
             key.TextAlignment = TextAlignment.Center; top.Children.Add(key);
-            var legend = Paper.Text("你执 ×     ·     " + service.ActivePersona.Name + "执 ○", 13, Paper.Soft);
-            legend.Margin = new Thickness(0, 5, 0, 0); legend.TextAlignment = TextAlignment.Center; top.Children.Add(legend);
+            FrameworkElement legend = win != null || !board.Contains(0)
+                ? GameToken.Amount(GameWallet.ChessReward(win != null && board[win[0]] == 1), GameToken.Display.Reward)
+                : Paper.Text("你执 ×     ·     " + service.ActivePersona.Name + "执 ○", 13, Paper.Soft);
+            legend.Margin = new Thickness(0, 5, 0, 0); legend.HorizontalAlignment = HorizontalAlignment.Center; top.Children.Add(legend);
             Paper.Put(area, top);
             var scale = new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both,
                 Margin = new Thickness(0, 13, 0, 13), MaxWidth = 310, MaxHeight = 310 };
@@ -150,10 +152,19 @@ namespace ZhihuPet
             return layout;
         }
 
-        internal Guid StartRunnerRound() { return service.StartCoinRound(CoinGame.Runner); }
-        internal void FinishRunnerRound(Guid round, int coins)
+        internal Guid StartArcadeRound(CoinGame game) { return service.StartCoinRound(game); }
+        internal bool FinishArcadeRound(CoinGame game, Guid round, int coins)
         {
-            if (service.FinishRunner(round, coins) && currentPage == "game") RefreshStage();
+            if (!service.FinishArcadeRound(game, round, coins)) return false;
+            if (currentPage == "game" && gameSection != GameSection.Chess && !miniMode) {
+                // The wallet is already paid. Keep the current page if re-reading inventory fails.
+                try {
+                    var updated = GameView();
+                    stage.Children.Clear(); stage.Children.Add(updated);
+                } catch (System.IO.IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return true;
         }
     }
 }

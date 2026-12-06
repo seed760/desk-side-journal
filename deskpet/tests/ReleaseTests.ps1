@@ -78,6 +78,7 @@ try {
     $reader = New-Object IO.StreamReader($assembly.GetManifestResourceStream('pet.persona'))
     try { if ($reader.ReadToEnd() -cne 'Persona from the editing folder.') { throw 'Wrong bundled persona.' } } finally { $reader.Dispose() }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $checksums = Get-Content -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry($personaName) -or
@@ -91,13 +92,26 @@ try {
             !$zip.GetEntry('deskpet/art/naikai/NaikaiLight.ttf') -or !$zip.GetEntry('deskpet/art/naikai/LICENSE.txt') -or
             !$zip.GetEntry('deskpet/art/notebook/sounds/mouse-click.wav') -or !$zip.GetEntry('deskpet/art/notebook/sounds/button-tap.wav') -or
             $zip.GetEntry('local.key') -or $zip.GetEntry('deskpet/src/LocalOnly.cs')) { throw 'Incorrect Git archive contents.' }
+        foreach ($slug in @('kanshan-run','kanshan-fight')) {
+            if (!$zip.GetEntry("deskpet/minigames/$slug/index.html")) { throw "Missing game in tagged source: $slug" }
+        }
+        # Compare with the tagged bytes used by the build. Git can convert line endings when archiving.
+        foreach ($entry in $zip.Entries) {
+            if (!$entry.Name -or !$entry.FullName.StartsWith('deskpet/minigames/')) { continue }
+            $gameAsset = $entry.FullName.Substring('deskpet/'.Length)
+            $packagedAsset = Join-Path $released $gameAsset
+            if ($entry.Name -like '*.test.cjs') {
+                if (Test-Path -LiteralPath $packagedAsset) { throw "Packaged game test: $gameAsset" }
+                continue
+            }
+            $stream = $entry.Open()
+            try { $sourceHash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+            if ((Get-FileHash -LiteralPath $packagedAsset).Hash -ne $sourceHash -or
+                $checksums -notcontains ($sourceHash + '  ' + $gameAsset)) {
+                throw "Missing or changed game asset: $gameAsset"
+            }
+        }
     } finally { $zip.Dispose() }
-    $checksums = Get-Content -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
-    foreach ($asset in @('index.html','engine.js','runner.js','scenery.js','style.css','assets/kanshan.png','assets/lettering.woff','assets/lettering-LICENSE.txt')) {
-        $gameAsset = 'minigames/kanshan-run/' + $asset
-        if (!(Test-Path -LiteralPath (Join-Path $released $gameAsset)) -or
-            !($checksums -match ([regex]::Escape($gameAsset) + '$'))) { throw "Missing packaged game asset: $asset" }
-    }
     foreach ($name in @('Microsoft.Web.WebView2.Wpf.dll','Microsoft.Web.WebView2.Core.dll','runtimes/win-x64/native/WebView2Loader.dll','runtimes/win-arm64/native/WebView2Loader.dll','runtimes/win-x86/native/WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $name)).Hash + '  ' + $name)) { throw "Missing WebView2 package asset $name" }
     }

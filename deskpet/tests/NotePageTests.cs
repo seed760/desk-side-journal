@@ -1,13 +1,17 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace ZhihuPet
 {
@@ -32,18 +36,34 @@ namespace ZhihuPet
         }
         private static void CheckGameHub(FrameworkElement root, DeskPanel panel, CompanionService service, string export)
         {
-            Check(Find<TextBlock>(root).Count(t => t.Text == "待开放") == 2 &&
-                Find<TextBlock>(root).Any(t => t.Text == "看山快跑") && Find<TextBlock>(root).Any(t => t.Text == "看山快打") &&
-                Find<Image>(root).Count(i => i.Source is DrawingImage) >= 3, "All three games have icons; both branch games are placeholders.");
+            var opened = new List<CoinGame>();
+            panel.ArcadeRequested += opened.Add;
+            Click(root, "打开看山快打"); Click(root, "打开看山快跑");
+            Check(opened.SequenceEqual(new[] { CoinGame.Fight, CoinGame.Runner }), "The two game cards launch their respective games.");
+            panel.ArcadeRequested -= opened.Add;
             Snapshot(export, "games", root);
             Click(root, "商店");
             Check(!ButtonNamed(root, "购买花花").IsEnabled && !ButtonNamed(root, "赠送花花").IsEnabled,
                 "A new wallet has no coins or gifts.");
             var coinRound = service.StartCoinRound(CoinGame.Runner);
-            panel.FinishRunnerRound(coinRound, 75); root.UpdateLayout();
+            panel.FinishArcadeRound(CoinGame.Runner, coinRound, 225); root.UpdateLayout();
             var actions = new List<PetAction>(); panel.GiftReaction += actions.Add;
-            var expected = new[] { "20 币 · 无聊 −5 · 持有 0", "30 币 · 愉悦 +5 · 持有 0", "25 币 · 精力 +5 · 持有 0" };
-            Check(expected.All(s => Find<TextBlock>(root).Any(t => t.Text == s)), "Each price, effect and inventory are shown.");
+            var counter = Find<Border>(root).Single(b => AutomationProperties.GetName(b) == "Token 币余额 225");
+            var coin = Find<Image>(counter).Single().Source as DrawingImage;
+            Check(coin != null && coin.IsFrozen && Find<TextBlock>(counter).Any(t => t.Text == "225"),
+                "The counter displays the shared game coin and the current wallet balance.");
+            var offers = new[] {
+                new { Gift = "猫尾草", Price = "60", Effect = "无聊 −5" },
+                new { Gift = "花花", Price = "90", Effect = "愉悦 +5" },
+                new { Gift = "咖啡", Price = "75", Effect = "精力 +5" }
+            };
+            foreach (var offer in offers) {
+                var card = Find<Border>(root).Single(b => AutomationProperties.GetName(b) == offer.Gift);
+                var price = Find<StackPanel>(card).Single(p => AutomationProperties.GetName(p) == offer.Price + " 枚 Token 币");
+                Check(Find<Image>(price).Single().Source == coin && Find<TextBlock>(price).Single().Text == offer.Price &&
+                    Find<TextBlock>(card).Any(t => t.Text == offer.Effect + " · 持有 0"),
+                    offer.Gift + " has the right blue-coin price, effect and inventory.");
+            }
             Snapshot(export, "shop", root);
             foreach (var gift in DeskGift.Shelf)
             {
@@ -55,7 +75,8 @@ namespace ZhihuPet
                 Check(actions.Count == before + 1 && actions.Last() == gift.Action && !ButtonNamed(root, "赠送" + gift.Name).IsEnabled,
                     "Only sending the owned gift plays its matching action.");
             }
-            Check(Find<TextBlock>(root).Any(t => t.Text == "Token 币  0"), "The visible balance tracks purchases.");
+            Check(Find<Border>(root).Any(b => AutomationProperties.GetName(b) == "Token 币余额 0" &&
+                Find<TextBlock>(b).Any(t => t.Text == "0")), "The visible balance tracks purchases.");
             Click(root, "成就");
             Check(Find<TextBlock>(root).Any(t => t.Text == "还没有解锁的成就"), "Achievements stay empty until defined.");
             Click(root, "游戏"); Click(root, "打开三子棋");
@@ -68,6 +89,32 @@ namespace ZhihuPet
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bmp));
             using (var target = File.Create(Path.Combine(dir, page + ".png"))) encoder.Save(target);
+        }
+        private static void CheckChessRewards(FrameworkElement root, DeskPanel panel, CompanionService service, string export)
+        {
+            var cases = new[] {
+                new { Board = new[] {1,1,0,-1,-1,0,0,0,0}, Last = "第1行第3列，空位", Reward = 30 },
+                new { Board = new[] {1,-1,1,1,-1,-1,-1,1,0}, Last = "第3行第3列，空位", Reward = 20 },
+                new { Board = new[] {-1,-1,0,1,0,0,1,0,0}, Last = "第2行第2列，空位", Reward = 20 }
+            };
+            var cells = (int[])typeof(DeskPanel).GetField("board", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(panel);
+            foreach (var item in cases) {
+                Click(root, "重新开局");
+                Array.Copy(item.Board, cells, cells.Length);
+                var balance = service.CoinPurse.Balance;
+                Click(root, item.Last);
+                // A losing game finishes on the pet's delayed move.
+                var clock = Stopwatch.StartNew();
+                while (service.CoinPurse.Balance == balance && clock.ElapsedMilliseconds < 4000) {
+                    root.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate {}));
+                    Thread.Sleep(15);
+                }
+                root.UpdateLayout();
+                var receipt = Find<StackPanel>(root).Single(p => AutomationProperties.GetName(p) == "本局奖励 " + item.Reward + " 枚 Token 币");
+                Check(service.CoinPurse.Balance == balance + item.Reward && Find<Image>(receipt).Single().Source is DrawingImage &&
+                    Find<TextBlock>(receipt).Any(t => t.Text == "+" + item.Reward), "Displayed chess reward matches the shop credit.");
+                if (item.Reward == 30) Snapshot(export, "chess-reward", root);
+            }
         }
         [STAThread]
         public static void Main()
@@ -121,6 +168,7 @@ namespace ZhihuPet
                         Click(root, "‹ 游戏目录"); Click(root, "打开三子棋");
                         Check(Find<Button>(root).Any(b => AutomationProperties.GetName(b) == "第2行第2列，叉"),
                             "Returning to the catalogue and reopening the game keeps its board.");
+                        CheckChessRewards(root, panel, service, export);
                     }
                     Snapshot(export, page, root);
                 }
