@@ -229,7 +229,7 @@
             ? "已设为默认，下次打开游戏会沿用。" : "本机存储不可用，这组音量本次仍然有效。";
     });
     $("volume-copy").addEventListener("click", async () => {
-        const values = Object.entries(volumeNames).map(([name, label]) => label + " " + audio.volumePercent(name) + "%").join("，");
+        const values = Object.entries(volumeNames).map(([name, label]) => label + " " + audio.levelPercent(name) + "%").join("，");
         try {
             await navigator.clipboard.writeText(values);
             $("volume-status").textContent = "已复制这组音量。";

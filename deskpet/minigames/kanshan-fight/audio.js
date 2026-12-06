@@ -1,26 +1,35 @@
 (function () {
     "use strict";
 
-    // Highest combat priority first. Percentages drive both previews and combat.
-    const DEFAULT_VOLUMES = { break: 30, hit: 50, block: 24, wave: 19, swing: 34 };
-    const VOLUME_KEY = "kanshan-fight.volumes.v1";
-    const PRIORITY = Object.keys(DEFAULT_VOLUMES);
+    // Actual playback levels at the slider midpoint, highest combat priority first.
+    const MIDPOINT_LEVELS = { break: 30, hit: 80, block: 24, wave: 9, swing: 95 };
+    const VOLUME_KEY = "kanshan-fight.volumes.v2";
+    const LEGACY_VOLUME_KEY = "kanshan-fight.volumes.v1";
+    const PRIORITY = Object.keys(MIDPOINT_LEVELS);
     const VOICE_LIMIT = 3;
     const REPEAT_MS = 55;
+
+    function readMix(storage, key) {
+        try {
+            const mix = JSON.parse(storage?.getItem(key) ?? "null");
+            if (mix && typeof mix === "object" && !Array.isArray(mix)) return mix;
+        } catch (_) { }
+        return null;
+    }
 
     class FightAudio {
         constructor(storage = null) {
             this.enabled = true;
             this.unlocked = false;
             this.storage = storage;
-            this.volumes = { ...DEFAULT_VOLUMES };
-            try {
-                const saved = JSON.parse(storage?.getItem(VOLUME_KEY) ?? "null");
-                for (const name of PRIORITY) {
-                    const value = saved?.[name];
-                    if (Number.isInteger(value) && value >= 0 && value <= 100) this.volumes[name] = value;
-                }
-            } catch (_) { }
+            // Store actual levels so an old mix can keep its exact sound even
+            // when a percentage falls between two steps on the new slider.
+            this.volumes = { ...MIDPOINT_LEVELS };
+            const saved = readMix(storage, VOLUME_KEY) ?? readMix(storage, LEGACY_VOLUME_KEY);
+            for (const name of PRIORITY) {
+                const level = saved?.[name];
+                if (Number.isFinite(level) && level >= 0 && level <= 100) this.volumes[name] = level;
+            }
             this.samples = new Map();
             this.active = new Map();
             this.lastPlayed = new Map();
@@ -40,17 +49,26 @@
         }
 
         volumePercent(name) {
+            const level = this.levelPercent(name);
+            if (level === undefined) return undefined;
+            const middle = MIDPOINT_LEVELS[name];
+            return Math.round(level <= middle ? 50 * level / middle : 50 + 50 * (level - middle) / (100 - middle));
+        }
+
+        levelPercent(name) {
             return PRIORITY.includes(name) ? this.volumes[name] : undefined;
         }
 
         setVolumePercent(name, percent) {
             if (!PRIORITY.includes(name) || !Number.isFinite(percent)) return;
-            const value = Math.max(0, Math.min(100, Math.round(percent)));
-            this.volumes[name] = value;
+            const position = Math.max(0, Math.min(100, Math.round(percent)));
+            const middle = MIDPOINT_LEVELS[name];
+            const level = position <= 50 ? middle * position / 50 : (50 * middle + (100 - middle) * (position - 50)) / 50;
+            this.volumes[name] = level;
             const sample = this.samples.get(name);
             if (!sample) return;
-            sample.volume = value / 100;
-            if (value === 0 && this.active.has(name)) {
+            sample.volume = level / 100;
+            if (level === 0 && this.active.has(name)) {
                 sample.pause();
                 this.active.delete(name);
             }

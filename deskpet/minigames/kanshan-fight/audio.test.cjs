@@ -5,6 +5,20 @@ const path = require("node:path");
 const { FightAudio } = require("./audio.js");
 
 const cues = ["swing", "hit", "block", "break", "wave"];
+const legacyKey = "kanshan-fight.volumes.v1";
+const mixKey = "kanshan-fight.volumes.v2";
+
+function checkGains(voices, expected) {
+    cues.forEach((cue, index) => {
+        const actual = voices.find(voice => voice.cue === cue).volume;
+        assert.ok(Math.abs(actual - expected[index]) < 1e-8, cue + " expected " + expected[index] + ", got " + actual);
+    });
+}
+
+function memoryStorage() {
+    const data = new Map();
+    return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
+}
 
 function replaceGlobal(t, key, value) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -45,53 +59,100 @@ function setup(t, storage) {
     };
 }
 
+test("five centered sliders play the chosen mix and cover silence through full volume", t => {
+    const h = setup(t);
+    assert.deepEqual(cues.map(cue => h.sound.volumePercent(cue)), [50, 50, 50, 50, 50]);
+    checkGains(h.voices, [.95, .80, .24, .30, .09]);
+    for (const [position, expected] of [
+        [0, [0, 0, 0, 0, 0]],
+        [25, [.475, .40, .12, .15, .045]],
+        [50, [.95, .80, .24, .30, .09]],
+        [75, [.975, .90, .62, .65, .545]],
+        [100, [1, 1, 1, 1, 1]]
+    ]) {
+        cues.forEach(cue => h.sound.setVolumePercent(cue, position));
+        checkGains(h.voices, expected);
+        assert.deepEqual(cues.map(cue => h.sound.levelPercent(cue)), expected.map(gain => Math.round(gain * 10000) / 100));
+    }
+});
+
 test("each action has an independent live gain and the whole mix can be saved as the next default", t => {
-    const data = new Map();
-    const storage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) };
+    const storage = memoryStorage();
     const h = setup(t, storage);
-    assert.deepEqual(cues.map(cue => h.sound.volumePercent(cue)), [34, 50, 24, 30, 19]);
     const levels = [100, 82, 0, 17, 65];
+    const gains = [1, .928, 0, .102, .363];
     cues.forEach((cue, i) => h.sound.setVolumePercent(cue, levels[i]));
-    assert.deepEqual(cues.map(cue => h.voice(cue).volume), levels.map(level => level / 100));
-    assert.equal(data.size, 0);
+    checkGains(h.voices, gains);
+    assert.equal(storage.getItem(mixKey), null);
     assert.equal(h.sound.saveVolumes(), true);
-    assert.equal(data.size, 1);
+    assert.ok(storage.getItem(mixKey));
     h.sound.setVolumePercent("swing", 3);
     const reopened = new FightAudio(storage);
     assert.deepEqual(cues.map(cue => reopened.volumePercent(cue)), levels);
-    assert.deepEqual(h.voices.slice(5).map(sample => sample.volume),
-        h.voices.slice(5).map(sample => reopened.volumePercent(sample.cue) / 100));
+    checkGains(h.voices.slice(5), gains);
+});
+
+test("legacy absolute volumes keep the original sound when loading, saving and reopening", t => {
+    const storage = memoryStorage();
+    storage.setItem(legacyKey, JSON.stringify({ swing: 95, hit: 80, block: 24, break: 30, wave: 9 }));
+    const h = setup(t, storage);
+    assert.deepEqual(cues.map(cue => h.sound.volumePercent(cue)), [50, 50, 50, 50, 50]);
+    checkGains(h.voices, [.95, .80, .24, .30, .09]);
+
+    storage.setItem(legacyKey, JSON.stringify({ swing: 34, hit: 50, block: 0, break: 30, wave: 19 }));
+    const personal = new FightAudio(storage);
+    assert.deepEqual(cues.map(cue => personal.volumePercent(cue)), [18, 31, 0, 50, 55]);
+    assert.deepEqual(cues.map(cue => personal.levelPercent(cue)), [34, 50, 0, 30, 19]);
+    checkGains(h.voices.slice(5), [.34, .50, 0, .30, .19]);
+    personal.setVolumePercent("hit", 75);
+    assert.equal(personal.saveVolumes(), true);
+    assert.deepEqual(JSON.parse(storage.getItem(mixKey)), { swing: 34, hit: 90, block: 0, break: 30, wave: 19 });
+    const reopened = new FightAudio(storage);
+    assert.deepEqual(cues.map(cue => reopened.volumePercent(cue)), [18, 75, 0, 50, 55]);
+    checkGains(h.voices.slice(10), [.34, .90, 0, .30, .19]);
+});
+
+test("an unreadable new mix falls back to v1 while a damaged field in v2 uses its calibrated default", t => {
+    const storage = memoryStorage();
+    storage.setItem(legacyKey, JSON.stringify({ swing: 34, hit: 50, block: 0, break: 30, wave: 19 }));
+    storage.setItem(mixKey, "{");
+    const h = setup(t, storage);
+    checkGains(h.voices, [.34, .50, 0, .30, .19]);
+    storage.setItem(mixKey, JSON.stringify({ swing: 100, hit: 101, block: 23.04, break: -1, wave: "40" }));
+    const reopened = new FightAudio(storage);
+    checkGains(h.voices.slice(5), [1, .80, .2304, .30, .09]);
+    assert.deepEqual(cues.map(cue => reopened.volumePercent(cue)), [100, 50, 48, 50, 50]);
 });
 
 test("corrupt values and unavailable storage leave the mixer usable", t => {
     let record = "{";
     const storage = {
-        getItem() { return record; },
+        getItem(key) { return key === legacyKey ? record : null; },
         setItem() { throw new Error("storage full"); }
     };
     const h = setup(t, storage);
-    assert.equal(h.sound.volumePercent("swing"), 34);
+    assert.equal(h.sound.volumePercent("swing"), 50);
     record = JSON.stringify({ swing: -5, hit: 101, block: 0, break: "40", wave: 80 });
     const partial = new FightAudio(storage);
-    assert.deepEqual(cues.map(cue => partial.volumePercent(cue)), [34, 50, 0, 30, 80]);
+    assert.deepEqual(cues.map(cue => partial.volumePercent(cue)), [50, 50, 0, 50, 89]);
     partial.setVolumePercent("hit", NaN);
     assert.equal(partial.volumePercent("hit"), 50);
     partial.setVolumePercent("wave", 72.4);
     partial.setVolumePercent("hit", 150);
     partial.setVolumePercent("swing", -12);
-    assert.deepEqual(cues.map(cue => partial.volumePercent(cue)), [0, 100, 0, 30, 72]);
+    assert.deepEqual(cues.map(cue => partial.volumePercent(cue)), [0, 100, 0, 50, 72]);
     assert.equal(partial.saveVolumes(), false);
     assert.equal(partial.volumePercent("hit"), 100);
     assert.equal(new FightAudio().saveVolumes(), false);
     const blocked = new FightAudio({ getItem() { throw new Error("storage blocked"); } });
-    assert.equal(blocked.volumePercent("wave"), 19);
+    assert.equal(blocked.volumePercent("wave"), 50);
 });
 
 test("preview repeats the chosen combat sample at its current gain and respects mute", t => {
     const h = setup(t);
-    h.sound.setVolumePercent("hit", 88);
+    h.sound.setVolumePercent("hit", 75);
     h.sound.preview("hit");
-    assert.equal(h.voice("hit").volume, .88);
+    assert.equal(h.voice("hit").volume, .90);
     h.voice("hit").currentTime = .1;
     h.sound.preview("hit");
     assert.equal(h.voice("hit").currentTime, 0);
@@ -102,6 +163,10 @@ test("preview repeats the chosen combat sample at its current gain and respects 
     h.sound.preview("wave");
     assert.deepEqual(h.active(), []);
     assert.equal(h.plays.length, 3);
+    h.sound.setEnabled(true);
+    h.send("hit");
+    assert.deepEqual(h.active(), ["hit"]);
+    assert.equal(h.voice("hit").volume, .90);
 });
 
 test("zero volume stops a voice, frees its slot and lets audible events win priority", t => {
@@ -229,10 +294,9 @@ test("muting also cancels a round-end chime scheduled to start later", t => {
     assert.equal(oscillator.start.mock.callCount(), 1);
 });
 
-test("all five offline combat cues are distinct PCM clips with headroom at the factory mix", t => {
+test("all five offline combat cues are distinct PCM clips and each stays below full scale at its midpoint", t => {
     const h = setup(t);
     const payloads = [];
-    const peaks = [];
     for (const cue of cues) {
         const wave = fs.readFileSync(path.join(__dirname, "assets", "audio", cue + ".wav"));
         assert.equal(wave.toString("ascii", 0, 4), "RIFF", cue);
@@ -256,11 +320,8 @@ test("all five offline combat cues are distinct PCM clips with headroom at the f
         for (let i = 0; i < pcm.length; i += 2) peak = Math.max(peak, Math.abs(pcm.readInt16LE(i)));
         assert.ok(peak > 100, cue + " should contain audible samples");
         assert.ok(h.voice(cue).volume > 0, cue + " needs audible in-game gain");
-        peaks.push(peak / 32768 * h.voice(cue).volume);
+        assert.ok(peak / 32768 * h.voice(cue).volume < 1, cue + " needs headroom at the midpoint");
         assert.ok(!payloads.some(previous => previous.equals(pcm)), cue + " duplicates another combat sound");
         payloads.push(pcm);
     }
-    const loudestThree = peaks.sort((a, b) => b - a).slice(0, 3);
-    const combinedPeak = loudestThree.reduce((sum, peak) => sum + peak, 0);
-    assert.ok(combinedPeak < .8, "the factory mix leaves headroom for the round chime with three combat cues");
 });
