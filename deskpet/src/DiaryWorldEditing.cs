@@ -24,6 +24,9 @@ namespace ZhihuPet
                 var owner=s.Character(personaId);
                 var archive=new DiaryArchive(this,owner);
                 if (archive.World.Revision!=batch.Revision) return batch.Decline("日记已由另一笔整理或手动编辑更新。");
+                if (batch.Review && (owner.Diary==null || owner.Diary.ReviewRemaining==null ||
+                    !owner.Diary.ReviewRemaining.Take(batch.ScheduledReviewIds.Count).SequenceEqual(batch.ScheduledReviewIds)))
+                    return batch.Decline("本轮巡检队列已改变，下次从保存的位置继续。");
                 if (batch.Review ? batch.Pages.Count==0 : batch.Sources.Count==0) return batch.Decline("这一批没有可写的新原话或可复核的旧页。");
                 foreach (var row in batch.Sources.Concat(batch.Previous)) {
                     DiaryEvidence current;
@@ -110,6 +113,7 @@ namespace ZhihuPet
                         Agreement=draft.Agreement ?? (exists ? old.Agreement : null),
                         Kind=traits[0],Traits=traits,CatalogLine=draft.CatalogLine==null ? null : draft.CatalogLine.Trim(),
                         State=draft.State,Reason=draft.Reason.Trim(),Strength=draft.Strength,UpdatedAtUtc=now,
+                        LastScheduledReviewUtc=exists ? old.LastScheduledReviewUtc : null,
                         Aliases=(draft.Aliases ?? new List<string>()).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                         EvidenceIds=references.OrderBy(id=>archive.Evidence[id].Order).ToList(),
                         Revisions=exists && old.Revisions!=null ? new List<DiaryRevision>(old.Revisions) : new List<DiaryRevision>(),
@@ -150,15 +154,27 @@ namespace ZhihuPet
                 }
                 if (batch.Review) {
                     world.ReviewOffset=0;
-                    world.ReviewRemaining=batch.RemainingAfterReview.Count==0 ? null : batch.RemainingAfterReview;
-                    if (world.ReviewRemaining==null) owner.DiaryLastReviewUtc=DateTime.UtcNow;
+                    foreach (var id in batch.ScheduledReviewIds) byId[id].LastScheduledReviewUtc=now;
+                    var remaining=world.ReviewRemaining.Skip(batch.ScheduledReviewIds.Count).ToList();
+                    world.ReviewRemaining=remaining.Count==0 ? null : remaining;
+                    if (world.ReviewRemaining==null) {
+                        owner.DiaryLastReviewUtc=DateTime.UtcNow;
+                        world.ReviewedThisRound=null;
+                    } else {
+                        if (world.ReviewedThisRound==null) world.ReviewedThisRound=new List<string>();
+                        world.ReviewedThisRound.AddRange(batch.ScheduledReviewIds);
+                    }
                     foreach (var id in batch.ScheduledReviewIds.Where(id=>!accepted.Any(a=>a.Id==id))) RecordVisit(world,id,"复核",now);
                 } else if (batch.AgreementBackfill) {
                     if (world.LegacyAgreementSources==null) world.LegacyAgreementSources=new List<string>();
                     world.LegacyAgreementSources.AddRange(batch.Sources.Select(e=>e.Id));
                 } else foreach (var e in batch.Sources) archive.Evidence[e.Id].Considered=true;
                 world.Revision++;
-                if (afterApply!=null) afterApply(owner,inputAccess);
+                if (accepted.Any(p=>p.Agreement!=null && p.Agreement.InForce(DateTime.UtcNow))) AwardAchievement(s,"agreement");
+                if (afterApply!=null) {
+                    afterApply(owner,inputAccess);
+                    AwardFeelingMilestones(s,owner,DateTime.UtcNow);
+                }
                 return true;
             },true,ok=>ok);
             if (saved) NotifyDiaryWorld(personaId);
@@ -261,6 +277,7 @@ namespace ZhihuPet
                     page.Aliases=new List<string>(); page.UpdatedAtUtc=DiaryTime(DateTime.UtcNow);
                 }
                 RetireInvalidTopics(owner);
+                AwardFeelingMilestones(s,owner,DateTime.UtcNow);
                 owner.Diary.Revision++;
                 s.ConversationRevision++;
                 return true;

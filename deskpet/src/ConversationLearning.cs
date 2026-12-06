@@ -175,6 +175,7 @@ namespace ZhihuPet
                         foreach (var proposal in parsed.notes.Take(3))
                             if (StoreSuggestion(owner, batch, live, proposal)) count++;
                         StoreFeeling(owner,batch,live,parsed.feeling,DateTime.UtcNow);
+                        if (parsed.feeling!=null) AwardFeelingMilestones(s,owner,DateTime.UtcNow);
                         foreach (var row in batch.Turns.Where(t => t.Pending)) live[row.Id].LearningReviewed = true;
                         return count;
                     }, true, result => result >= 0);

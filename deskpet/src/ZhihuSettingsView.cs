@@ -59,7 +59,8 @@ namespace ZhihuPet
                     zhihuFoldersRevision = account.Revision;
                     secret.Clear();
                     settingsError = false;
-                    settingsMessage = folders.Count > 0 ? "已从知乎读取 " + folders.Count + " 个公开收藏夹。" :
+                    settingsMessage = !account.ProfileAccess("favorites") ? "沿用已保存的知乎连接。收藏夹读取已关闭。" :
+                        folders.Count > 0 ? "已从知乎读取 " + folders.Count + " 个公开收藏夹。" :
                         "知乎连接成功。本次没有返回公开收藏夹，仍可搜索知乎帖子。";
                     RefreshStage();
                 }

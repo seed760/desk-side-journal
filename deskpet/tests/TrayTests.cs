@@ -7,7 +7,6 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Media;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -21,25 +20,13 @@ namespace ZhihuPet
             if (!condition) throw new Exception(message);
         }
 
-        private static T Find<T>(DependencyObject root) where T : DependencyObject
-        {
-            if (root == null || root is T) return root as T;
-            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            {
-                var match = Find<T>(VisualTreeHelper.GetChild(root, i));
-                if (match != null) return match;
-            }
-            return null;
-        }
-
         private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
 
         private static void StowUsingMenu(PetWindow pet)
         {
-            typeof(PetWindow).GetMethod("OpenMenu", PrivateInstance).Invoke(pet, null);
-            pet.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate { }));
-            var menu = PresentationSource.CurrentSources.Cast<PresentationSource>()
-                .Select(source => Find<ContextMenu>(source.RootVisual)).First(m => m != null && m.IsOpen);
+            // Explorer can dismiss a popup while dispatching an unrelated focus change.
+            // Exercise the exact menu opened by this pet even when it loses focus.
+            var menu = pet.OpenMenu();
             var item = menu.Items.OfType<MenuItem>().Single(m =>
                 Convert.ToString(m.Header).StartsWith("暂时收起到托盘", StringComparison.Ordinal));
             Check(String.IsNullOrEmpty(item.InputGestureText), "Stow has no extra menu caption");

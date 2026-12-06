@@ -160,6 +160,98 @@ internal static class RelationshipTests
             "A model can explicitly withdraw the prior decision after an unanticipated clarification");
     }
 
+    private static void FeelingMilestones(string dir,TcpListener server)
+    {
+        var pet=new CompanionService("喜欢手作的同桌。",dir);
+        pet.SaveProfile(null,"测试对话","http://127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port,"fixture","",true);
+        pet.StopMemoryLearning();
+        var path=Path.Combine(dir,"companion.json");
+        var state=CompanionService.ReadState(path);
+        string who=state.PersonaId;
+        state.Character(who).PriorBond=999;
+        var json=new JavaScriptSerializer();
+        File.WriteAllText(path,json.Serialize(state));
+        pet.ImportExistingMilestones();
+        Check(pet.UnlockedAchievements().Count==0,"99.9 trust and baseline feelings earn no milestone");
+        string[] messages={"我把你挑的那张蓝纸留下了。","桌角那朵小花今天开了。","做了一只纸船送给你。","给你看我的第一幅木刻。",
+            "窗台上摆了一个画着你的杯子。","我把那枚小纽扣缝上了。","一打开抽屉就看到你做的风筝。","你喜欢的那束花我带回家了。","我们一起做的小风车转起来了。"};
+        int firstZero=0,firstHundred=0;
+        for (int i=0;i<messages.Length;i++) {
+            string word=messages[i];
+            bool final=i==messages.Length-1;
+            var capture=Task.Run(()=>Answer(server,"收到啦。\n[[feeling:雀跃|惊喜|"+word+"|强]]"+(final?"\n[[bond:靠近|@本句]]":"")));
+            using (var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+                pet.SendTurnAsync(word,timeout.Token,DateTime.UtcNow,null).GetAwaiter().GetResult();
+            Check(capture.Wait(3000) && !server.Pending(),"One local model reply for each ordinary chat");
+            var mood=pet.AffectFor(who,DateTime.UtcNow);
+            Check(pet.IsAchievementUnlocked("zero_boredom")==(mood.Boredom==0) &&
+                pet.IsAchievementUnlocked("joy_max")==(mood.Joy==100),"Mood milestones match the actual rounded meters at turn "+(i+1));
+            if (firstZero==0 && mood.Boredom==0) firstZero=i+1;
+            if (firstHundred==0 && mood.Joy==100) firstHundred=i+1;
+            Check(pet.RelationshipFor(who).Score==(final?1000:999) && pet.IsAchievementUnlocked("bond_max")==final,
+                "Mood alone cannot unlock the bond milestone");
+        }
+        string[] expected={"zero_boredom","joy_max","bond_max"};
+        Check(firstZero>0 && firstHundred>firstZero && pet.UnlockedAchievements().SetEquals(expected),
+            "Ordinary chat crosses both mood limits and a separate relationship receipt reaches maximum trust");
+        Console.WriteLine("Ordinary chat reached zero boredom on turn "+firstZero+" and maximum joy on turn "+firstHundred+".");
+
+        var old=CompanionService.ReadState(path);
+        old.MilestonesChecked=false; old.Achievements=null;
+        File.WriteAllText(path,json.Serialize(old));
+        pet=new CompanionService("升级前的存档",dir);
+        pet.ImportExistingMilestones();
+        Check(pet.UnlockedAchievements().SetEquals(expected),"An old save earns exactly the milestones its stored state proves");
+        var announced=new List<string>();
+        Achievement next;
+        while ((next=pet.TakeAchievementNotice())!=null) announced.Add(next.Id);
+        Check(announced.Count==expected.Length && expected.All(announced.Contains),"Every migrated milestone is announced once");
+        pet=new CompanionService("重开",dir);
+        pet.ImportExistingMilestones();
+        Check(pet.TakeAchievementNotice()==null && pet.UnlockedAchievements().SetEquals(expected),"A restart cannot repeat migration or notices");
+    }
+
+    private static void RemovingNegativeEvidence(string root)
+    {
+        foreach (var operation in new[]{"withdraw","delete-star","edit-star","chat-forget","delete-diary"}) {
+            string dir=Path.Combine(root,operation);
+            var pet=new CompanionService("同桌。",dir);
+            pet.StopMemoryLearning();
+            string who=pet.ActivePersona.Id,path=Path.Combine(dir,"companion.json");
+            var state=CompanionService.ReadState(path);
+            var p=state.Character(who);
+            const string quote="那天你没有来。";
+            string id=operation=="delete-diary" ? "wait/assistant-waiting" : "hurt";
+            var now=DateTime.UtcNow;
+            p.PriorBond=990;
+            p.BondChanges=new List<BondChange> {
+                new BondChange {TurnId=id,Quote=quote,AtUtc=now.AddDays(-2),Change=-20,Joy=55},
+                new BondChange {TurnId="new-closeness",Quote="我找到了蓝纸。",AtUtc=now.AddDays(-1),Change=20,Joy=50}
+            };
+            if (operation=="delete-diary") {
+                p.Turns.Add(new ChatEntry {Role="user",Content="我晚点过来。",DiaryMessageId="user-note",SentAtUtc=now.AddDays(-3)});
+                p.Turns.Add(new ChatEntry {Role="assistant",Content=quote,DiaryMessageId="assistant-waiting",DiaryShown=new[]{-1},SentAtUtc=now.AddDays(-2)});
+                p.Diary=new StoredDiary();
+                p.Diary.Pages.Add(new DiaryPage {Id="diary",Kind="experience",Title="那天的事",Text=quote,Strength=60,
+                    EvidenceIds=new List<string>{"assistant-waiting"}});
+            } else {
+                p.Memories.Add(new MemoryNode {Id="note",Kind=MemoryKind.Shared,Text=quote,Source="主人在聊天中要求记住",UpdatedUtc=now});
+            }
+            File.WriteAllText(path,new JavaScriptSerializer().Serialize(state));
+            pet.ImportExistingMilestones();
+            Check(!pet.IsAchievementUnlocked("bond_max") && pet.RelationshipFor(who).Score==990,"Starts below the bond threshold");
+            switch (operation) {
+                case "withdraw": pet.ForgetBondChange(who,id); break;
+                case "delete-star": pet.DeleteMemory(who,"note"); break;
+                case "edit-star": pet.EditMemory(who,"note","后来才知道那是误会。"); break;
+                case "chat-forget": pet.SendAsync("忘掉："+quote,CancellationToken.None).GetAwaiter().GetResult(); break;
+                case "delete-diary": Check(pet.ForgetDiaryPage(who,"diary"),"Diary removal succeeded"); break;
+            }
+            Check(pet.IsAchievementUnlocked("bond_max") && pet.RelationshipFor(who).Score==1000,
+                "First crossing after removal of negative evidence earns the bond achievement: "+operation);
+        }
+    }
+
     // Hold the clock, current message and prior visible dialogue fixed. Vary the
     // old notebook so a model's request shows exactly which information changed.
     private static void WordingAtSend(string root,TcpListener server)
@@ -379,6 +471,8 @@ internal static class RelationshipTests
                 "Older pages stay available without converting chess boards or private reading into dialogue points");
             BondJudgements();
             ContextualBond(Path.Combine(root,"contextual-bond"),server);
+            FeelingMilestones(Path.Combine(root,"feeling-milestones"),server);
+            RemovingNegativeEvidence(Path.Combine(root,"retired-evidence"));
             WordingAtSend(Path.Combine(root,"wording"),server);
             Console.WriteLine("Relationship journal passed: stages, evidence, mood and dialogue on the same request, boundaries, real Send, restart and erasure.");
             return 0;

@@ -178,6 +178,7 @@ namespace ZhihuPet
             diaryWindow=window;
             window.Closed += delegate { if (diaryWindow==window) diaryWindow=null; };
             window.Show();
+            service.UnlockAchievement("world");
         }
         private bool LocateDiaryMessage(string owner,string id)
         {

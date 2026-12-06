@@ -84,7 +84,9 @@ namespace ZhihuPet
                 new[] { "仅手动", "每两周", "每周", "每天", "每六小时" },
                 new[] { "点「现在整理」可分批看完这轮旧页。", "一轮看完后等十四天，在线时每批最多回看三页。", "每隔七天开始一轮，在线时分批接着看。",
                     "每隔一天开始一轮，在线时分批接着看。", "每隔六小时开始一轮，在线时分批接着看。" });
-            var note = Paper.Text("还没有分数的旧手记会分批重读。上面的频率控制日记的回顾、调分和连线。压缩时她核对将移出的约定，早期压过的记录或需要来源授权的原话可点「补查旧约定」。", 12, Paper.Soft);
+            BuildDiaryReviewLimit(diary);
+            diary.Children.Add(Paper.Text("日记超出上限时，至少四分之三的名额留给等得最久的页，其余优先看最近有新出处或由你改过的页。",12,Paper.Soft));
+            var note = Paper.Text("巡检频率和每轮覆盖页数会影响后期的记忆召回和聊天选题。回看得越及时，旧事的分数和连线就越早有机会更新，她也可能更早想起相关的话题。还没有分数的旧手记会分批重读。压缩时她核对将移出的约定，早期压过或需要来源授权的原话可点「补查旧约定」。", 12, Paper.Soft);
             diary.Children.Add(note);
             var status = Paper.Text(service.MemoryLearningStatus, 12, Paper.Soft);
             var review = Paper.Button("现在整理", null);
@@ -114,6 +116,46 @@ namespace ZhihuPet
             };
             diary.Children.Add(backfill);
             diary.Children.Add(status);
+        }
+
+        private void BuildDiaryReviewLimit(Panel diary)
+        {
+            var limits=DesktopPreferences.DiaryReviewLimits;
+            var editor=new WrapPanel {Margin=new Thickness(0,2,0,4)};
+            var field=Paper.Input();
+            field.Width=88;
+            field.Text=DesktopPrefs.CustomDiaryReviewPages.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            AutomationProperties.SetName(field,"自定义巡检页数");
+            var save=Paper.Button("保存页数",null);
+            var feedback=Paper.Text("",12,Paper.Soft);
+            Action showEditor=delegate {
+                editor.Visibility=DesktopPrefs.DiaryReviewLimit==-1 ? Visibility.Visible : Visibility.Collapsed;
+                feedback.Visibility=editor.Visibility;
+                field.Text=DesktopPrefs.CustomDiaryReviewPages.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                feedback.Text="";
+            };
+            UsageRow(diary,"每轮巡检上限",p=>Array.IndexOf(limits,p.DiaryReviewLimit),(p,i)=>p.DiaryReviewLimit=limits[i],
+                new[]{"100 页","300 页","500 页","无上限","手动输入"},
+                new[]{"每轮最多安排 100 页。","每轮最多安排 300 页。","每轮最多安排 500 页。","这一轮会排入当时可读的全部日记页。","填入正整数，按回车或点保存生效。"},showEditor);
+            editor.Children.Add(field); editor.Children.Add(save);
+            diary.Children.Add(editor); diary.Children.Add(feedback);
+            Action apply=delegate {
+                int count;
+                if (!int.TryParse(field.Text.Trim(),System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out count) || count<1) {
+                    feedback.Text="请输入大于零的整数。当前上限为 "+DesktopPrefs.CustomDiaryReviewPages+" 页。";
+                    return;
+                }
+                try {
+                    DesktopPrefs.SaveChoice(service.DataDirectory,p=>p.CustomDiaryReviewPages=count);
+                    feedback.Text="已保存，每轮最多 "+count+" 页。";
+                } catch (Exception e) {
+                    if (!(e is IOException || e is UnauthorizedAccessException)) throw;
+                    feedback.Text="页数未保存。"+e.Message;
+                }
+            };
+            save.Click+=delegate { apply(); };
+            field.KeyDown+=(sender,e)=>{ if(e.Key==Key.Enter) { apply(); e.Handled=true; } };
+            showEditor();
         }
 
         private static StackPanel UsageGroup(Panel form, string title)

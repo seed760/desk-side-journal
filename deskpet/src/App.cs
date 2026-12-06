@@ -104,6 +104,19 @@ namespace ZhihuPet
                                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
                         if (data == null) return;
                         service = new CompanionService(Art.ReadPersona(), data);
+                        Action reveal=null, revealChat=null;
+                        listener = Listen(wake, app, delegate { if (reveal!=null) reveal(); });
+                        legacyListener = Listen(legacy, app, delegate { if (reveal!=null) reveal(); });
+                        chatListener = Listen(chat, app, delegate { if (revealChat!=null) revealChat(); });
+                        if (service.NeedsFirstMeeting) {
+                            var meeting=new FirstMeetingWindow(service);
+                            reveal=delegate {
+                                if (meeting.WindowState==WindowState.Minimized) meeting.WindowState=WindowState.Normal;
+                                meeting.Activate();
+                            };
+                            revealChat=delegate { openChat=true; reveal(); };
+                            if (meeting.ShowDialog()!=true) { app.Shutdown(); return; }
+                        }
                         service.StartMoodClock();
                         zhihu = service.Zhihu;
                         var panel = new DeskPanel(service);
@@ -114,9 +127,8 @@ namespace ZhihuPet
                             if (!pet.IsVisible) pet.Recall();
                             pet.OpenPage("history");
                         };
-                        listener = Listen(wake, app, pet.Recall);
-                        legacyListener = Listen(legacy, app, pet.Recall);
-                        chatListener = Listen(chat, app, showChat);
+                        reveal=pet.Recall;
+                        revealChat=showChat;
                         app.SessionEnding += delegate { pet.ExitApp(); };
                         app.Exit += delegate { pet.Cleanup(); };
                         pet.Show();

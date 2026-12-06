@@ -44,6 +44,7 @@ namespace ZhihuPet
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             string dir = Path.Combine(Path.GetTempPath(), "ZhihuPet-reminder-display-" + Guid.NewGuid().ToString("N"));
             DeskPanel panel = null; PetWindow pet = null;
+            CompanionService service=null;
             long online = 0;
             var title = "交读书报告，附上本周整理的摘录和明天小组讨论要用的三份材料";
             var store = new AgendaStore(dir);
@@ -53,7 +54,8 @@ namespace ZhihuPet
                 store.AddRange(new[] { title, "核对插画", "送交终稿" }.Select((t,i) =>
                     new AgendaDraft { Title = t, Due = past.AddMinutes(i) }), past.AddDays(-1));
                 Action open = delegate {
-                    panel = new DeskPanel(new CompanionService("test",dir));
+                    service = new CompanionService("test",dir);
+                    panel = new DeskPanel(service);
                     pet = new PetWindow(panel, dir, delegate { return true; }, delegate { return true; }, () => online)
                         { Opacity = 0, ShowActivated = false };
                     pet.Show(); Pump(pet);
@@ -66,6 +68,22 @@ namespace ZhihuPet
                 Check(copy.Text.EndsWith(title) && copy.ActualHeight >= 32 && copy.TextWrapping == TextWrapping.Wrap,
                     "The long original title wraps beside its own readable receipt.");
                 Snapshot(pet);
+                // An upgraded save can meet her through Settings while a reminder is already on screen.
+                panel.Navigate("settings"); panel.Show(); panel.UpdateLayout();
+                Exception meetingError=null;
+                panel.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate {
+                    var meeting=app.Windows.OfType<FirstMeetingWindow>().Single();
+                    try {
+                        foreach (var label in new[]{"稍后设置","稍后设置","先和她见面"}) {
+                            meeting.UpdateLayout();
+                            Find<Button>(meeting).Single(b=>Equals(b.Content,label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        }
+                    } catch (Exception error) { meetingError=error; meeting.Close(); }
+                }));
+                Find<Button>(panel).Single(b=>Equals(b.Content,"回顾与她的初识")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (meetingError!=null) throw meetingError;
+                Check(service.PendingFirstGreeting(false) && Receipt(pet)==first,"A first meeting from Settings waits behind the due reminder.");
+                panel.Hide();
                 copy.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
                     Environment.TickCount, System.Windows.Input.MouseButton.Left) { RoutedEvent = System.Windows.Input.Mouse.MouseUpEvent });
                 Check(AutomationProperties.GetName(Receipt(pet)) == "阅：核对插画" && store.Read().Count(i => i.NoticeViewed) == 1,
@@ -98,6 +116,14 @@ namespace ZhihuPet
                     Environment.TickCount, System.Windows.Input.MouseButton.Left) { RoutedEvent = System.Windows.Input.Mouse.MouseUpEvent });
                 Check(!popup.IsVisible && store.Read().Single(i => i.Title == "送交终稿").NoticeViewed, "The tray popup body acknowledges its task as well.");
                 Check(Receipt(pet) == null, "After the last receipt, the reminder surface closes.");
+                Check(service.PendingFirstGreeting(false), "A greeting still waits while the character is in the tray.");
+                pet.Recall(); Pump(pet);
+                Check(!service.PendingFirstGreeting(false) && Find<TextBlock>(pet).Any(t=>t.IsVisible && t.Text==CompanionService.FirstGreeting),
+                    "After a restart and tray recall, the deferred greeting gets the next visible bubble.");
+                pet.Cleanup(); panel.ShutdownPanel(); pet.Close(); open();
+                Check(!Find<TextBlock>(pet).Any(t=>t.IsVisible && t.Text==CompanionService.FirstGreeting)
+                    && service.Transcript.Count(t=>t.Content==CompanionService.FirstGreeting)==1,
+                    "A subsequent restart never displays or records the consumed greeting again.");
                 Console.WriteLine("Reminder display passed: catch-up past retention, individual receipt, 120 online seconds, tray, restart, and queue order.");
                 return 0;
             }

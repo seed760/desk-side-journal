@@ -72,13 +72,33 @@ namespace ZhihuPet
                 Check(before == actions.Count && Find<TextBlock>(root).Any(t => t.Text == "已买下" + gift.Name + "。"),
                     "Buying a gift stores it without playing a reaction.");
                 Click(root, "赠送" + gift.Name);
-                Check(actions.Count == before + 1 && actions.Last() == gift.Action && !ButtonNamed(root, "赠送" + gift.Name).IsEnabled,
+                Check(actions.Count == before + 1 && (actions.Last() == gift.Action ||
+                    gift.Effect == GiftAffect.Foxtail && actions.Last() == PetAction.Cat) && !ButtonNamed(root, "赠送" + gift.Name).IsEnabled,
                     "Only sending the owned gift plays its matching action.");
             }
             Check(Find<Border>(root).Any(b => AutomationProperties.GetName(b) == "Token 币余额 0" &&
                 Find<TextBlock>(b).Any(t => t.Text == "0")), "The visible balance tracks purchases.");
+            var cheat = Find<CheckBox>(root).Single(box => Equals(box.Content, "无限 Token 币"));
+            cheat.IsChecked = true; cheat.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent)); root.UpdateLayout();
+            Check(Find<Border>(root).Any(b => AutomationProperties.GetName(b) == "Token 币余额 ∞") &&
+                ButtonNamed(root,"购买花花").IsEnabled && service.IsAchievementUnlocked("cheats"), "The shop toggle enables free purchases.");
+            cheat = Find<CheckBox>(root).Single(box => Equals(box.Content, "无限 Token 币"));
+            cheat.IsChecked = false; cheat.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent)); root.UpdateLayout();
+            Check(!ButtonNamed(root,"购买花花").IsEnabled && !service.IsAchievementUnlocked("rich"), "Switching back shows the true balance.");
             Click(root, "成就");
-            Check(Find<TextBlock>(root).Any(t => t.Text == "还没有解锁的成就"), "Achievements stay empty until defined.");
+            var world=Find<Border>(root).Single(b=>AutomationProperties.GetName(b)=="她的世界");
+            Check(Find<TextBlock>(world).Single().Text=="她的世界" &&
+                Achievement.All.All(a=>Find<TextBlock>(root).Any(t=>t.Text==a.Name)),
+                "Every hidden badge shows its name, but the locked world card keeps its condition secret.");
+            var grey=Find<Image>(world).Single().Source;
+            service.UnlockAchievement("world");
+            root.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle,new Action(delegate{}));
+            root.UpdateLayout();
+            world=Find<Border>(root).Single(b=>AutomationProperties.GetName(b)=="她的世界");
+            Check(Find<Image>(world).Single().Source!=grey &&
+                Find<TextBlock>(world).Any(t=>t.Text==Achievement.Find("world").Condition),
+                "An open gallery updates the badge and reveals its condition after the award is saved.");
+            Snapshot(export,"achievements",root);
             Click(root, "游戏"); Click(root, "打开三子棋");
         }
         private static void Snapshot(string dir, string page, FrameworkElement root)

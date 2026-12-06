@@ -12,7 +12,14 @@ namespace ZhihuPet
     {
         // SoundPlayer.Play() replaces the previous sound for the entire process.
         // Give each short gesture its own stream so a page turn can finish under a click.
-        private static readonly Dictionary<string, byte[]> samples = new Dictionary<string, byte[]>();
+        internal sealed class Clip
+        {
+            internal readonly byte[] Samples;
+            internal readonly ushort Channels;
+            internal readonly uint Rate;
+            internal Clip(byte[] samples,ushort channels,uint rate) { Samples=samples; Channels=channels; Rate=rate; }
+        }
+        private static readonly Dictionary<string, Clip> samples = new Dictionary<string, Clip>();
         private static readonly Semaphore slots = new Semaphore(8, 8);
 
         internal static void Play(string cue, int volume)
@@ -36,37 +43,50 @@ namespace ZhihuPet
                 listener.WriteLine("DeskPet audio (" + cue + "): " + message);
         }
 
-        private static byte[] Load(string cue)
+        private static Clip Load(string cue)
         {
             lock (samples)
             {
-                byte[] data;
-                if (samples.TryGetValue(cue, out data)) return data;
-                using (var reader = new BinaryReader(Art.Open("notebook." + cue + ".wav")))
-                {
-                    if (FourCC(reader) != "RIFF" || reader.ReadUInt32() + 8L != reader.BaseStream.Length ||
-                        FourCC(reader) != "WAVE") throw new InvalidDataException("Invalid waveform header.");
-                    bool format = false;
-                    while (reader.BaseStream.Position + 8 <= reader.BaseStream.Length)
-                    {
-                        string type = FourCC(reader);
-                        int size = reader.ReadInt32();
-                        long end = reader.BaseStream.Position + size;
-                        if (size < 0 || end > reader.BaseStream.Length) throw new InvalidDataException("Invalid waveform chunk.");
-                        if (type == "fmt " && size >= 16)
-                            format = reader.ReadUInt16() == 1 && reader.ReadUInt16() == 1 &&
-                                reader.ReadUInt32() == 22050 && reader.ReadUInt32() == 44100 &&
-                                reader.ReadUInt16() == 2 && reader.ReadUInt16() == 16;
-                        if (type == "data" && format && size > 0 && size % 2 == 0)
-                        {
-                            data = reader.ReadBytes(size);
-                            samples.Add(cue, data);
-                            return data;
-                        }
-                        reader.BaseStream.Position = end + (size & 1);
-                    }
-                    throw new InvalidDataException("Expected mono 22,050 Hz 16-bit PCM.");
+                Clip clip;
+                if (samples.TryGetValue(cue,out clip)) return clip;
+                if (cue=="achievement") clip=AchievementSound.Load(AchievementSound.SteamDirectories());
+                else {
+                    using (var source=Art.Open("notebook."+cue+".wav")) clip=ReadPcm(source);
                 }
+                samples.Add(cue,clip);
+                return clip;
+            }
+        }
+
+        internal static Clip ReadPcm(Stream stream)
+        {
+            using (var reader=new BinaryReader(stream,Encoding.ASCII,true)) {
+                if (stream.Length>4*1024*1024 || FourCC(reader)!="RIFF" || reader.ReadUInt32()+8L!=stream.Length ||
+                    FourCC(reader)!="WAVE") throw new InvalidDataException("Invalid waveform header.");
+                ushort channels=0;
+                uint rate=0;
+                while (stream.Position+8<=stream.Length) {
+                    string type=FourCC(reader);
+                    int size=reader.ReadInt32();
+                    long end=stream.Position+size;
+                    if (size<0 || end>stream.Length) throw new InvalidDataException("Invalid waveform chunk.");
+                    if (type=="fmt " && size>=16) {
+                        ushort encoding=reader.ReadUInt16();
+                        channels=reader.ReadUInt16(); rate=reader.ReadUInt32();
+                        uint byteRate=reader.ReadUInt32();
+                        ushort alignment=reader.ReadUInt16(), bits=reader.ReadUInt16();
+                        if (encoding!=1 || channels<1 || channels>2 || rate<8000 || rate>96000 ||
+                            alignment!=channels*2 || bits!=16 || byteRate!=rate*alignment)
+                            throw new InvalidDataException("Expected mono or stereo 16-bit PCM.");
+                    }
+                    if (type=="data" && channels>0 && size>0 && size%(channels*2)==0) {
+                        var bytes=reader.ReadBytes(size);
+                        if (bytes.Length!=size) throw new EndOfStreamException();
+                        return new Clip(bytes,channels,rate);
+                    }
+                    stream.Position=end+(size&1);
+                }
+                throw new InvalidDataException("Missing PCM sound samples.");
             }
         }
 
@@ -121,8 +141,11 @@ namespace ZhihuPet
         internal static uint PlayToCompletion(string cue, int volume = 100)
         {
             if (volume <= 0) return 0;
-            byte[] pcm = AtVolume(Load(cue), volume);
-            var format = new WaveFormat { Tag = 1, Channels = 1, Rate = 22050, BytesPerSecond = 44100, Alignment = 2, Bits = 16 };
+            var clip=Load(cue);
+            byte[] pcm = AtVolume(clip.Samples, volume);
+            ushort alignment=(ushort)(clip.Channels*2);
+            var format = new WaveFormat { Tag=1, Channels=clip.Channels, Rate=clip.Rate,
+                BytesPerSecond=clip.Rate*alignment, Alignment=alignment, Bits=16 };
             using (var signal = new AutoResetEvent(false))
             {
                 IntPtr output;
@@ -143,7 +166,7 @@ namespace ZhihuPet
                     if (result != 0) return result;
                     // WOM_OPEN can wake this event as well. Only WHDR_DONE returns the buffer.
                     while ((Marshal.ReadInt32(header, FlagsOffset) & Done) == 0)
-                        if (!signal.WaitOne(3000)) throw new IOException("Audio output timed out.");
+                        if (!signal.WaitOne(3000+(int)(1000L*pcm.Length/format.BytesPerSecond))) throw new IOException("Audio output timed out.");
                     return 0;
                 }
                 finally

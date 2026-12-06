@@ -58,7 +58,16 @@ namespace ZhihuPet
             if (settingsMessage.Length == 0) settingsFeedback.Visibility = Visibility.Collapsed;
             Paper.Put(page, settingsFeedback, 1);
             var form = new StackPanel();
-            if (settingsPart == "api") BuildApiSettings(form);
+            if (settingsPart == "api") {
+                var meeting=Paper.Button("回顾与她的初识",delegate {
+                    var window=new FirstMeetingWindow(service,this);
+                    if (window.ShowDialog()==true && window.Greeted && FirstMeetingFinished!=null) FirstMeetingFinished();
+                    RefreshStage();
+                });
+                meeting.HorizontalAlignment=HorizontalAlignment.Left;
+                form.Children.Add(meeting);
+                BuildApiSettings(form);
+            }
             else if (settingsPart == "usage") BuildUsageSettings(form);
             else if (settingsPart == "zhihu") BuildZhihuSettings(form);
             else if (settingsPart == "reading") BuildReadingDesk(form);

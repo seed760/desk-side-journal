@@ -35,10 +35,12 @@ namespace ZhihuPet
         readonly Random random = new Random();
         DesktopTray tray;
         Window trayRecovery, reminderPopup;
+        AchievementNotices achievementNotices;
         WeatherWindow weather;
         Point downScreen, downWindow;
         DateTime lastAttempt;
         bool pressing, dragged, cleaned, exiting;
+        bool firstGreetingPending;
         static readonly string[] ShortNames = { "聊天", "待办", "专注", "小游戏", "天气", "休息", "收起" };
 
         internal PetWindow(DeskPanel toolPanel, string dataDirectory, DesktopTray.ShellOperation shell = null,
@@ -46,6 +48,8 @@ namespace ZhihuPet
         {
             reminderClock = onlineClock ?? OnlineTicks;
             panel = toolPanel;
+            firstGreetingPending=panel.PendingFirstGreeting(false);
+            panel.FirstMeetingFinished+=QueueFirstGreeting;
             dataDir = dataDirectory;
             prefs = panel.DesktopPrefs;
             Title = "知乎娘 · 桌面伙伴";
@@ -92,6 +96,9 @@ namespace ZhihuPet
             SizeChanged += delegate { ReanchorTools(); };
             panel.CompanionNotice += OnNotice;
             InitializeReminders();
+            Loaded += delegate {
+                if (achievementNotices==null && !cleaned) achievementNotices=panel.StartAchievementNotices(CurrentWorkArea);
+            };
             panel.NoticeViewChanged += ClearViewedNotifications;
             panel.IsVisibleChanged += SyncTaskbarAttention;
             panel.ReplyBubbleReceived += OnReplyBubble;
@@ -118,7 +125,7 @@ namespace ZhihuPet
             {
                 ReanchorTools();
                 RefreshFigureMotion();
-                ShowBubble(OpeningGreeting, 7);
+                ShowOpeningGreeting(7);
             };
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
             {
@@ -282,10 +289,36 @@ namespace ZhihuPet
             }, shell, locateTray);
         }
 
-        void ShowBubble(string text, double seconds, bool reply = false)
+        void QueueFirstGreeting()
+        {
+            firstGreetingPending=true;
+            TryFirstGreeting();
+        }
+
+        bool TryFirstGreeting()
+        {
+            if (!firstGreetingPending || !reminderReady || activeReminder!=null || !IsVisible ||
+                WindowState==WindowState.Minimized || cleaned || exiting) return false;
+            try {
+                bool deliver=panel.PendingFirstGreeting(true);
+                firstGreetingPending=false;
+                if (!deliver) return false;
+            } catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            ShowBubble(CompanionService.FirstGreeting,12,preserveLetters:true);
+            return true;
+        }
+
+        void ShowOpeningGreeting(double seconds)
+        {
+            if (!TryFirstGreeting() && !(bubble.IsVisible && bubbleText.Text==CompanionService.FirstGreeting))
+                ShowBubble(OpeningGreeting,seconds);
+        }
+
+        void ShowBubble(string text, double seconds, bool reply = false, bool preserveLetters = false)
         {
             if (activeReminder != null || String.IsNullOrWhiteSpace(text)) return;
-            StopLetterBubbles();
+            if (!preserveLetters) StopLetterBubbles();
             InterruptKnowledge();
             DelayKnowledge();
             bubble.Background = DesktopBalloon.Speech;
@@ -317,11 +350,13 @@ namespace ZhihuPet
             ShowBubble(text, 8, true);
         }
 
-        void OpenMenu()
+        internal ContextMenu OpenMenu()
         {
             menuOpen = true;
             DismissTools();
-            BuildPetMenu().IsOpen = true;
+            var menu=BuildPetMenu();
+            menu.IsOpen=true;
+            return menu;
         }
 
         private ContextMenu BuildPetMenu()
@@ -667,7 +702,7 @@ namespace ZhihuPet
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             PlacePet(new Point(Left, Top));
             Activate();
-            ShowBubble(OpeningGreeting, 4);
+            ShowOpeningGreeting(4);
         }
 
         void Persist()
@@ -698,9 +733,11 @@ namespace ZhihuPet
         {
             if (cleaned) return;
             cleaned = true;
+            if (achievementNotices!=null) achievementNotices.Dispose();
             CloseArcades();
             StopReminders();
             panel.CompanionNotice -= OnNotice;
+            panel.FirstMeetingFinished -= QueueFirstGreeting;
             panel.ReplyBubbleReceived -= OnReplyBubble;
             panel.NoticeViewChanged -= ClearViewedNotifications;
             panel.IsVisibleChanged -= SyncTaskbarAttention;

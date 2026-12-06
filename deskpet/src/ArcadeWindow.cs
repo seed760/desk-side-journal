@@ -48,7 +48,7 @@ namespace ZhihuPet
                     MessageBox.Show("找不到游戏文件，请将 minigames 文件夹与桌宠程序放在一起。", "小游戏");
                     return;
                 }
-                window = new ArcadeWindow(game, page, dataDir, panel.StartArcadeRound, panel.FinishArcadeRound) { Owner = this };
+                window = new ArcadeWindow(game, page, dataDir, panel.StartArcadeRound, panel.FinishArcadeRound,panel.ReachedRunnerDistance) { Owner = this };
                 arcadeWindows.Add(game, window);
                 window.Closed += delegate { arcadeWindows.Remove(game); };
                 window.Show();
@@ -73,7 +73,8 @@ namespace ZhihuPet
         private readonly TextBlock status;
         private readonly string page, profile, host, address;
         private readonly Func<CoinGame, Guid> startRound;
-        private readonly Func<CoinGame, Guid, int, bool> finishRound;
+        private readonly Func<CoinGame, Guid, int, bool, bool> finishRound;
+        private readonly Action reachedDistance;
         private Guid round;
         private int? paidCoins;
         private bool closed, playing;
@@ -109,11 +110,16 @@ namespace ZhihuPet
 
         internal ArcadeWindow(CoinGame game, string page, string dataDirectory, Func<CoinGame, Guid> startRound,
             Func<CoinGame, Guid, int, bool> finishRound)
+            : this(game,page,dataDirectory,startRound,(g,id,coins,master)=>finishRound(g,id,coins),null) {}
+
+        internal ArcadeWindow(CoinGame game, string page, string dataDirectory, Func<CoinGame, Guid> startRound,
+            Func<CoinGame, Guid, int, bool, bool> finishRound,Action reachedDistance)
         {
             Game = game;
             this.page = page;
             this.startRound = startRound;
             this.finishRound = finishRound;
+            this.reachedDistance=reachedDistance;
             string folder = GameFolder(game);
             profile = Path.Combine(dataDirectory, folder + "-web");
             host = folder + ".invalid";
@@ -185,6 +191,17 @@ namespace ZhihuPet
                 if (!playing) { playing = true; paidCoins = null; }
                 return;
             }
+            int distance;
+            if (Game==CoinGame.Runner && playing && reachedDistance!=null && message.StartsWith("distance:",StringComparison.Ordinal) &&
+                int.TryParse(message.Substring(9),NumberStyles.None,CultureInfo.InvariantCulture,out distance) && distance>=11126) {
+                try { reachedDistance(); }
+                catch (IOException) { view.CoreWebView2.PostWebMessageAsString("retry-distance"); }
+                catch (UnauthorizedAccessException) { view.CoreWebView2.PostWebMessageAsString("retry-distance"); }
+                return;
+            }
+            bool milestone = Game == CoinGame.Fight && message == "finish:50:kungfu" ||
+                Game == CoinGame.Runner && message.EndsWith(":distance", StringComparison.Ordinal);
+            if (milestone) message = message.Substring(0, message.LastIndexOf(':'));
             int coins;
             if (!message.StartsWith("finish:", StringComparison.Ordinal) ||
                 !int.TryParse(message.Substring(7), NumberStyles.None, CultureInfo.InvariantCulture, out coins)) return;
@@ -194,7 +211,7 @@ namespace ZhihuPet
                     // An abandoned game has no payout. Reserve its receipt when the result actually arrives,
                     // and keep that receipt for another attempt if the save is temporarily unavailable.
                     if (round == Guid.Empty) round = startRound(Game);
-                    if (finishRound(Game, round, coins)) { paidCoins = coins; playing = false; round = Guid.Empty; }
+                    if (finishRound(Game, round, coins, milestone)) { paidCoins = coins; playing = false; round = Guid.Empty; }
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }

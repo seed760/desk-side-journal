@@ -15,6 +15,10 @@ namespace ZhihuPet
                 var world=BuildDiaryWorld(owner);
                 if (s.PersonaId!=personaId || world.Revision!=batch.Revision || s.PersonaRevision!=batch.PersonaRevision ||
                     s.ModelRevision!=batch.ModelRevision || Zhihu.Revision!=batch.PermissionRevision) return new List<DiaryPage>();
+                if (batch.ReviewSearchIds!=null) {
+                    world.Pages.RemoveAll(p=>!batch.ReviewSearchIds.Contains(p.Id));
+                    world.Links.RemoveAll(l=>!batch.ReviewSearchIds.Contains(l.FromId) || !batch.ReviewSearchIds.Contains(l.ToId));
+                }
                 var found=RankDiaryPages(world,query,limit);
                 foreach (var p in found) if (!batch.Pages.Any(old=>old.Id==p.Id)) batch.Pages.Add(p);
                 var ids=new HashSet<string>(batch.Pages.Select(p=>p.Id));
@@ -152,6 +156,7 @@ namespace ZhihuPet
                     OwnSpeechAccess(owner,answer)!=null) {
                     RememberOwnSpeech(owner,answer.DiaryMessageId,answer.OwnFeeling,answer.Content,DateTime.UtcNow);
                     answer.OwnFeeling=null;
+                    AwardFeelingMilestones(s,owner,DateTime.UtcNow);
                     newFeeling=true;
                 }
                 return true;

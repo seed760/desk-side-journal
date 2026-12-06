@@ -133,7 +133,7 @@ namespace ZhihuPet
                     (node.Kind == MemoryKind.Letter && node.Source == QuietLetterSource && node.Binding != null &&
                         node.ReadAccess != null && node.ReadAccess.PublicReading && node.Url == null) ||
                     (node.Kind == MemoryKind.Letter && node.Url == null && node.Binding == null &&
-                    (node.Source == QuietLetterSource || node.Source == PersonaLetterSource || node.Source == TopicLetterSource || node.Source == OccasionLetterSource)));
+                    (node.Source == QuietLetterSource || node.Source == PersonaLetterSource || node.Source == TopicLetterSource || node.Source == OccasionLetterSource || node.Source == FirstMeetingSource)));
         }
 
         private static bool ReleaseNotebookPins(CompanionState state)
@@ -234,6 +234,7 @@ namespace ZhihuPet
                 if (node.Text!=text) {
                     RetireFromContext(owner,node);
                     ApplyCorrection(node,text);
+                    AwardFeelingMilestones(s,owner,DateTime.UtcNow);
                 }
                 if (title!=null && title!=node.NotebookTitle) {
                     node.NotebookTitle=title;
@@ -256,6 +257,7 @@ namespace ZhihuPet
                 RetireFromContext(owner, node);
                 owner.Memories.Remove(node);
                 if (owner.NotebookArchive!=null) owner.NotebookArchive.Remove(node);
+                AwardFeelingMilestones(s,owner,DateTime.UtcNow);
                 s.ConversationRevision++;
                 return true;
             }, true, ok=>ok);
@@ -350,7 +352,7 @@ namespace ZhihuPet
             message.MemoryIds = new List<string> { note.Id };
         }
 
-        private string ApplyMemoryCommand(StoredPersona owner, ChatMemoryCommand command, string binding)
+        private string ApplyMemoryCommand(CompanionState s, StoredPersona owner, ChatMemoryCommand command, string binding)
         {
             if (command.Action == "remember")
             {
@@ -368,6 +370,7 @@ namespace ZhihuPet
             if (matches.Count > 1) return "这几个字能对上好几条记忆。你可以说得具体一点，或者去星图里选中那颗星。";
             var note = matches[0];
             RetireFromContext(owner, note);
+            AwardFeelingMilestones(s,owner,DateTime.UtcNow);
             if (command.Action == "forget") {
                 owner.Memories.Remove(note);
                 if (owner.NotebookArchive!=null) owner.NotebookArchive.Remove(note);

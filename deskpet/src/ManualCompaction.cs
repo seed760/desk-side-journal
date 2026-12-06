@@ -96,7 +96,7 @@ namespace ZhihuPet
                         result.Success = Access(s => {
                             linked.Token.ThrowIfCancellationRequested();
                             if (!CompactionCurrent(s, preview)) return false;
-                            InstallCompaction(s.Character(s.PersonaId),completed);
+                            InstallCompaction(s,s.Character(s.PersonaId),completed);
                             s.ConversationRevision++;
                             return true;
                         }, true, saved => saved);

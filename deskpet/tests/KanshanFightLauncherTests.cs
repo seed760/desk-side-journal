@@ -80,6 +80,36 @@ namespace ZhihuPet
                 "The completed round has the expected winner.");
         }
 
+        private static void CheckKungfu(WebView2 view, CompanionService service)
+        {
+            // Set up the final physics tick of each bout. The bundled engine decides the
+            // winner, fight.js sends its own result, and the desktop confirms the payout.
+            Script(view, @"(() => {
+                const start = KanshanFight.Game.prototype.startRound;
+                KanshanFight.Game.prototype.startRound = function() {
+                    if (!start.call(this)) return false;
+                    this.player.hp = this.round === 3 ? window.lastHealth : 10;
+                    this.cpu.hp = 0;
+                    return true;
+                };
+            })()");
+            foreach (int health in new[] {4, 5}) {
+                Script(view, "window.lastHealth = " + health);
+                for (int round=1; round<=3; round++) {
+                    PlayToResult(view, round, true);
+                    Check(service.IsAchievementUnlocked("kungfu") == (health == 5 && round == 3),
+                        "Three wins and at least half health in the last bout unlock Kungfu.");
+                }
+                Check(Script(view, "document.querySelector('#player .health b').textContent") == "\"" + health + "\"",
+                    "The deciding health is the value shown on the result screen.");
+            }
+            Script(view, @"window.duplicatePaid = false;
+                window.chrome.webview.addEventListener('message', e => { if (e.data === 'paid:50') window.duplicatePaid = true; });
+                window.chrome.webview.postMessage('finish:50:kungfu')");
+            Wait(() => Script(view, "window.duplicatePaid")=="true", "The duplicate master receipt is acknowledged.");
+            Check(service.CoinPurse.Balance == 350, "A repeated master result pays once.");
+        }
+
         private static void Exercise(Application app, string data)
         {
             var service = new CompanionService("虚构的快打测试", data);
@@ -111,10 +141,12 @@ namespace ZhihuPet
                 PlayToResult(view, 3, false);
                 Check(Script(view, "document.getElementById('message').textContent === '三局收官' && document.getElementById('detail').textContent.includes('共获 50')") == "true" &&
                     service.CoinPurse.Balance == 50, "Two losses and a replayed finish never increase the balance.");
+                Check(!service.IsAchievementUnlocked("kungfu"), "One win in three bouts leaves Kungfu locked.");
+                CheckKungfu(view, service);
                 fight.Close();
                 Click(panel, "游戏"); Click(panel, "打开看山快打");
                 Check(app.Windows.OfType<Window>().Any(w => w.Title == "看山快打" && w != fight) &&
-                    new CompanionService("虚构的快打测试", data).CoinPurse.Balance == 50, "Reopening uses the saved shared balance.");
+                    new CompanionService("虚构的快打测试", data).CoinPurse.Balance == 350, "Reopening uses the saved shared balance.");
             } finally { pet.Cleanup(); panel.ShutdownPanel(); app.Shutdown(); }
         }
 
@@ -124,7 +156,7 @@ namespace ZhihuPet
             var data = Path.Combine(Path.GetTempPath(), "Kanshan-fight-" + Guid.NewGuid().ToString("N"));
             try {
                 Exercise(new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }, data);
-                Console.WriteLine("Kanshan fight: journal launch, three real bouts, shared shop payout, duplicate and restart passed.");
+                Console.WriteLine("Kanshan fight: real bouts, 4/10 and 5/10 tournament finishes, shop payout, duplicate and restart passed.");
                 return 0;
             } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally {

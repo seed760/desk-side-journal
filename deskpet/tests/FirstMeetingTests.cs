@@ -1,0 +1,116 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace ZhihuPet
+{
+    internal static class FirstMeetingTests
+    {
+        private static void Check(bool passed,string reason) { if (!passed) throw new Exception(reason); }
+
+        private static IEnumerable<T> Controls<T>(DependencyObject root) where T:DependencyObject
+        {
+            for (int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++) {
+                var child=VisualTreeHelper.GetChild(root,i);
+                if (child is T) yield return (T)child;
+                foreach (var item in Controls<T>(child)) yield return item;
+            }
+        }
+
+        private static void Press(Window window,string label)
+        {
+            window.UpdateLayout();
+            Controls<Button>(window).Single(b=>Equals(b.Content,label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        private static void Visit(CompanionService service,Action<FirstMeetingWindow> actions,bool expected)
+        {
+            var window=new FirstMeetingWindow(service);
+            Exception failure=null;
+            window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(delegate {
+                try { actions(window); }
+                catch (Exception ex) { failure=ex; }
+                finally { if (window.IsVisible) window.Close(); }
+            }));
+            window.ShowDialog();
+            if (failure!=null) throw failure;
+            Check(window.Greeted==expected,"Only first completion produces the greeting.");
+        }
+
+        [STAThread] public static int Main()
+        {
+            string dir=Path.Combine(Path.GetTempPath(),"first-meeting-"+Guid.NewGuid().ToString("N"));
+            var app=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
+            const string modelKey="unit-test-model-key",zhihuKey="unit-test-zhihu-secret";
+            try {
+                var account=new ZhihuAccountService(dir,new ZhihuOfficialClient((url,key,ct)=>{
+                    Check(key==zhihuKey && url.Host=="developer.zhihu.com","Only the Zhihu secret is used at the Zhihu endpoint.");
+                    return Task.FromResult("{\"Code\":0,\"Data\":{\"Items\":[]}}");
+                }));
+                var service=new CompanionService("虚构的人设",dir,account);
+                Check(service.NeedsFirstMeeting && service.Transcript.Count==0,"A fresh save needs setup.");
+                Visit(service,w=>{
+                    Check(Controls<TextBlock>(w).Any(t=>t.Text.Contains("尚未填写密钥") && t.Text.Contains("api.deepseek.com")),
+                        "An empty remote profile explains that chatting still requires a key.");
+                    Press(w,"稍后设置"); w.Close();
+                },false);
+                Check(new CompanionService("虚构的人设",dir).NeedsFirstMeeting,"Closing early preserves the gate.");
+                Visit(service,w=>{
+                    Controls<PasswordBox>(w).Single().Password=modelKey; Press(w,"下一步");
+                    w.UpdateLayout(); Controls<PasswordBox>(w).Single().Password=zhihuKey; Press(w,"下一步");
+                    Press(w,"观看宣传片");
+                    Check(service.NeedsFirstMeeting && service.Transcript.Count==0,"Viewing the tutorial choice does not finish early.");
+                    Check(Controls<TextBlock>(w).Any(t=>t.Text.Contains("还在制作中")),"The unavailable film is clearly explained.");
+                    Press(w,"先和她见面");
+                },true);
+                var restarted=new CompanionService("虚构的人设",dir);
+                var entry=restarted.Transcript.Single();
+                Check(!restarted.NeedsFirstMeeting && restarted.ActiveProfile.HasKey && restarted.Zhihu.IsConnected,"Settings and completion survive restart.");
+                Check(entry.Role=="letter" && entry.Content==CompanionService.FirstGreeting &&
+                    restarted.GetDiaryWork(restarted.ActivePersona.Id,12).Sources.Any(e=>e.Id==entry.DiaryMessageId && e.Text==entry.Content),
+                    "The greeting is her own message and a source for her diary.");
+                Check(restarted.IsAchievementUnlocked("first_meeting"),"Completing the first meeting grants the achievement.");
+                Check(!File.ReadAllText(Path.Combine(dir,"companion.json")).Contains(modelKey) &&
+                    !File.ReadAllText(Path.Combine(dir,"zhihu-account.json")).Contains(zhihuKey),"Keys are encrypted in their proper stores.");
+                Visit(restarted,w=>{ Press(w,"下一步"); Press(w,"下一步"); Press(w,"上一步"); Press(w,"稍后设置"); Press(w,"先和她见面"); },false);
+                Check(restarted.Transcript.Count==1 && restarted.Zhihu.IsConnected,"Replay keeps both keys and the single greeting.");
+                string official=restarted.ActiveProfile.Id;
+                string custom=restarted.SaveProfile(null,"另一个接口","https://example.test/v1","test-model","custom-test-key",true);
+                Visit(restarted,w=>{
+                    Check(Controls<TextBlock>(w).Any(t=>t.Text.Contains("另一个接口") && t.Text.Contains("test-model") &&
+                        t.Text.Contains("example.test") && t.Text.Contains("已保存密钥")), "The wizard identifies the actual active provider.");
+                    Press(w,"下一步"); Press(w,"下一步"); Press(w,"先和她见面");
+                },false);
+                Check(restarted.ActiveProfile.Id==custom,"A blank field on replay leaves the custom profile active.");
+                Visit(restarted,w=>{
+                    Controls<PasswordBox>(w).Single().Password="new-official-test-key"; Press(w,"下一步");
+                    Press(w,"下一步"); Press(w,"先和她见面");
+                },false);
+                Check(restarted.ActiveProfile.Id==official && restarted.Profiles.Single(p=>p.Id==custom).HasKey,
+                    "Saving a new official key activates the official account while preserving the other profile.");
+                restarted.SaveProfile(null,"本机模型","http://127.0.0.1:30001","local-test","",true);
+                Visit(restarted,w=>{
+                    Check(Controls<TextBlock>(w).Any(t=>t.Text.Contains("local-test") && t.Text.Contains("免密")), "An unkeyed local server remains usable.");
+                },false);
+                restarted.ClearHistory();
+                Check(!restarted.CompleteFirstMeeting() && restarted.Transcript.Count==0,"Replay cannot restore a manually cleared greeting.");
+                var file=Path.Combine(dir,"companion.json");
+                var json=new JavaScriptSerializer();
+                var legacy=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file));
+                legacy.Remove("AwaitingFirstMeeting"); legacy.Remove("FirstMeetingUtc");
+                File.WriteAllText(file,json.Serialize(legacy));
+                Check(!new CompanionService("旧版",dir).NeedsFirstMeeting,"An existing save starts directly.");
+                Console.WriteLine("First meeting passed: actual pages, credentials, deferred tutorial, restart, diary, achievement and replay.");
+                return 0;
+            } catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); if (Directory.Exists(dir)) Directory.Delete(dir,true); }
+        }
+    }
+}

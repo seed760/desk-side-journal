@@ -152,7 +152,10 @@ namespace ZhihuPet
             Access(s => {
                 var owner=s.Character(persona);
                 bool removed=owner.BondChanges!=null && owner.BondChanges.RemoveAll(c=>c.TurnId==turnId)>0;
-                if (removed) s.ConversationRevision++;
+                if (removed) {
+                    AwardFeelingMilestones(s,owner,DateTime.UtcNow);
+                    s.ConversationRevision++;
+                }
                 return removed;
             },true,removed=>removed);
             NotifyRelationship(persona);

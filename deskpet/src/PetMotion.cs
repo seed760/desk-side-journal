@@ -30,6 +30,8 @@ namespace ZhihuPet
         private PetAction? destination;
         private PetAction lastStationary;
         private bool previewing;
+        private int pendingGiftCats;
+        private bool showingGiftCat;
 
         internal PetAction CurrentAction { get { return currentAction; } }
         internal int DisplayedFrame { get { return displayedFrame; } }
@@ -65,6 +67,8 @@ namespace ZhihuPet
 
         private void InitializeMotion()
         {
+            pendingGiftCats=panel.PendingGiftCats;
+            if (!prefs.CatMotionUnlocked && panel.HasGiftCat) UnlockCatMotion();
             motionClock.Tick += delegate { AdvanceMotion(); };
             bodyClickTimer.Interval = TimeSpan.FromMilliseconds(System.Windows.Forms.SystemInformation.DoubleClickTime);
             bodyClickTimer.Tick += delegate {
@@ -119,10 +123,24 @@ namespace ZhihuPet
 
         private void PlayGiftReaction(PetAction action)
         {
+            if (action==PetAction.Cat) {
+                pendingGiftCats=panel.PendingGiftCats;
+                TryGiftCat();
+                return;
+            }
             if (!IsVisible || cleaned || exiting || systemSuspended || previewing || prefs.Sleeping || panel.WaitingForReply)
                 return;
             if (currentAction == action && !leavingState) Enter(action);
             else RequestAction(action);
+        }
+
+        private void TryGiftCat()
+        {
+            if (pendingGiftCats<=0 || currentAction==PetAction.Cat || !sceneRunning || !IsVisible || cleaned || exiting ||
+                systemSuspended || previewing || pressing || prefs.Sleeping || panel.WaitingForReply || unavailable.Contains(PetAction.Cat)) return;
+            destination=null;
+            Enter(PetAction.Cat);
+            showingGiftCat=true;
         }
 
         private PetAction NextAmbient()
@@ -161,6 +179,7 @@ namespace ZhihuPet
         }
         private void Enter(PetAction action)
         {
+            showingGiftCat=false;
             leavingState = false; displayedFrame = -1;
             if (unavailable.Contains(action)) { StopDecoder(); figure.Source = Art.Figure; return; }
             currentAction = action;
@@ -226,6 +245,7 @@ namespace ZhihuPet
 
         private void AdvanceMotion()
         {
+            TryGiftCat();
             TryDeferredExpression();
             if (player == null || (pressing && dragged)) return;
             if (playbackTime.Elapsed >= nextFrameTime)
@@ -234,6 +254,14 @@ namespace ZhihuPet
                 if (player.TryTake(out sample))
                 {
                     displayedFrame = sample.Index; figure.Source = sample.Bitmap;
+                    if (showingGiftCat) {
+                        showingGiftCat=false;
+                        try {
+                            pendingGiftCats=Math.Max(0,panel.ConfirmGiftCat());
+                            UnlockCatMotion();
+                        } catch (System.IO.IOException) { ReportSaveFailure(); }
+                        catch (UnauthorizedAccessException) { ReportSaveFailure(); }
+                    }
                     if (!playbackTime.IsRunning) playbackTime.Start();
                     nextFrameTime += sample.Interval;
                     // A busy chat dispatcher can delay a tick. Give each thinking frame its
@@ -324,7 +352,7 @@ namespace ZhihuPet
             return action != PetAction.Cat || prefs.CatMotionUnlocked;
         }
 
-        // The eventual easter-egg event calls this on the UI thread.
+        // Reveal the bonus clip once its first gifted performance reaches the screen.
         internal void UnlockCatMotion()
         {
             if (prefs.CatMotionUnlocked || cleaned || exiting) return;

@@ -71,7 +71,9 @@ namespace ZhihuPet
                     agreement=new {status="active",scope="daily",duration="ongoing",daily_basis=new {id=id,quote="你按自己的节奏来就好。"},kind="permission",speaker="user",line=Rule,reason="后来他把选择留给我",
                         care=new {id=first,quote=Care},quotes=new[]{new {id=first,quote=Care},new {id=id,quote="你按自己的节奏来就好。"}}}}},links=new object[0]});
             });
+            Check(!service.IsAchievementUnlocked("agreement"),"Old conversation alone does not grant an agreement star.");
             Check(service.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==1,"Legacy checkpoint agreement persisted: "+service.MemoryLearningStatus);
+            Check(service.IsAchievementUnlocked("agreement"),"The first accepted agreement star earns the achievement.");
             var page=service.GetDiaryWorld(who).Pages.Single();
             Check(page.Agreement.Line==Rule && page.Strength==65 && page.Agreement.Quotes.First().Id==service.GetDiaryEvidence(who,page.Id).First().Id,
                 "65-point diary, source and model's conditional wording survive storage");
@@ -250,6 +252,50 @@ namespace ZhihuPet
             Check(pet.ProcessDiaryAsync(false,CancellationToken.None).GetAwaiter().GetResult()==0 && api.Steps.Count==0 &&
                 seen.Count==3 && CompanionService.ReadState(path).Character(who).Diary.ReviewRemaining.Count==8,
                 "After fourteen days an automatic check handles just the first three eligible pages and saves the remaining eight.");
+        }
+
+        private static void CappedSweep(string dir,Api api)
+        {
+            var service=new CompanionService("日记测试",dir);
+            service.SaveProfile(null,"回环","http://127.0.0.1:8140","diary-test","",true);
+            string path=Path.Combine(dir,"companion.json"),who=service.ActivePersona.Id;
+            var state=CompanionService.ReadState(path); var owner=state.Character(who);
+            owner.CompletedRounds=1; owner.Diary=new StoredDiary();
+            owner.Turns.Add(new ChatEntry{Role="user",Content="你好",DiaryMessageId="u",DiaryConsidered=true});
+            owner.Turns.Add(new ChatEntry{Role="assistant",Content="你好",DiaryMessageId="a",DiaryConsidered=true,DiaryShown=new[]{-1}});
+            for (int i=0;i<11;i++) owner.Diary.Pages.Add(new DiaryPage {Id="p"+i.ToString("00"),Title="日记"+i,Text="日记",
+                Strength=i*9,UserEdited=i==10,UpdatedAtUtc=i==10?DateTime.UtcNow.AddHours(-1).ToString("o"):null,
+                EvidenceIds=new List<string>{"u"}});
+            File.WriteAllText(path,Json.Serialize(state));
+            var prefs=new DesktopPreferences {DiaryReviewLimit=-1,CustomDiaryReviewPages=4};
+            prefs.Save(dir);
+            var work=service.GetDiaryReview(who,3);
+            Check(work.Pages.First().Id=="p10" && work.ReviewSearchIds.SetEquals(new[]{"p10","p00","p01","p02"}),
+                "A recent user edit gets a priority seat; the three waiting pages include a zero-strength page.");
+            Check(service.SearchDiaryForWork(who,work,"日记9",3).All(p=>work.ReviewSearchIds.Contains(p.Id)),"Review lookup stays inside the selected round.");
+            var visits=new HashSet<string>();
+            Func<Dictionary<string,object>[],string> unchanged=m=>{
+                var input=(Dictionary<string,object>)Json.DeserializeObject((string)m.Last()["content"]);
+                foreach (var p in Rows(input,"old_pages")) visits.Add((string)p["title"]);
+                return "{\"pages\":[],\"links\":[]}";
+            };
+            for(int i=0;i<6;i++) api.Steps.Enqueue(unchanged);
+            for(int round=1;round<=3;round++) {
+                Check(service.ReviewDiaryAsync(CancellationToken.None).GetAwaiter().GetResult()==0 &&
+                    api.Steps.Count==6-2*round && visits.Count==Math.Min(11,round*4),"Manual rounds each cost two batches and rotate across the whole notebook");
+                service=new CompanionService("重启",dir);
+            }
+            work=service.GetDiaryReview(who,3);
+            Check(service.ApplyDiaryWork(who,work,new DiaryPage[0],new DiaryLink[0]),"The already running three-page batch is committed");
+            prefs.CustomDiaryReviewPages=2; prefs.Save(dir);
+            Check(service.ReviewDiaryAsync(CancellationToken.None).GetAwaiter().GetResult()==0 && api.Steps.Count==0 &&
+                CompanionService.ReadState(path).Character(who).Diary.ReviewRemaining==null,"Lowering below the spent budget finishes this round without another request");
+            state=CompanionService.ReadState(path); owner=state.Character(who);
+            owner.Diary.ReviewRemaining=new List<string>{"revoked","p10","p09","p08","p07"}; owner.Diary.ReviewedThisRound=null;
+            File.WriteAllText(path,Json.Serialize(state));
+            work=service.GetDiaryReview(who,3);
+            Check(work.ScheduledReviewIds.SequenceEqual(new[]{"p10","p09"}) && work.RemainingAfterReview.Count==0,
+                "A legacy queue drops inaccessible pages and takes at most the saved limit after upgrade");
         }
 
         private static void BrightHistory(string dir,Api api)
@@ -459,6 +505,7 @@ namespace ZhihuPet
                     Selection(); StoredModelDecision(Path.Combine(dir,"diary"),api); BrightHistory(Path.Combine(dir,"bright"),api);
                     PartialReview(Path.Combine(dir,"partial-review"),api);
                     ResumableSweep(Path.Combine(dir,"resume-review"),api);
+                    CappedSweep(Path.Combine(dir,"capped-review"),api);
                     PermissionChange(Path.Combine(dir,"scoped"));
                     BudgetSetting(Path.Combine(dir,"budget"),api);
                     RelativeExpiry(Path.Combine(dir,"relative"),api);

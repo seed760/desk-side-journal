@@ -300,6 +300,7 @@ namespace ZhihuPet
                 token.ThrowIfCancellationRequested();
                 if (!WaitingCurrent(s,a)) return false;
                 ApplyWaiting(s.Character(s.PersonaId),a,now);
+                AwardFeelingMilestones(s,s.Character(s.PersonaId),now);
                 return true;
             },true,changed=>changed);
             if (ok) NotifyRelationship(a.Persona.Persona.Id);

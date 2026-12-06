@@ -20,6 +20,20 @@ namespace ZhihuPet
                     || InterfaceAudio.AtVolume(raw, 0).Any(sample => sample != 0)
                     || InterfaceAudio.PlayToCompletion("silent", 0) != 0)
                     throw new Exception("PCM gain must scale signed samples without changing the cached master or opening a device for zero volume.");
+                var fallback=AchievementSound.Load(new string[0]);
+                if (fallback.Rate!=22050 || fallback.Channels!=1 || !fallback.Samples.Any(b=>b!=0))
+                    throw new Exception("The original achievement cue is available without Steam.");
+                var steam=AchievementSound.SteamDirectories().Select(dir=>System.IO.Path.Combine(dir,"steamui","sounds","deck_ui_achievement_toast.wav"))
+                    .FirstOrDefault(System.IO.File.Exists);
+                if (steam!=null) {
+                    var chosen=AchievementSound.Load(AchievementSound.SteamDirectories());
+                    using (var f=System.IO.File.OpenRead(steam)) {
+                        var original=InterfaceAudio.ReadPcm(f);
+                        if (chosen.Channels!=original.Channels || chosen.Rate!=original.Rate || !chosen.Samples.SequenceEqual(original.Samples))
+                            throw new Exception("Use the locally installed Steam achievement recording at its original rate and channel count.");
+                        Console.WriteLine("Local Steam achievement cue: {0} Hz, {1} channels, {2} PCM bytes.",chosen.Rate,chosen.Channels,chosen.Samples.Length);
+                    }
+                }
                 uint first = InterfaceAudio.PlayToCompletion("mouse-click");
                 if (first == 2 || first == 6) // MMSYSERR_BADDEVICEID / MMSYSERR_NODRIVER
                 {
@@ -29,7 +43,7 @@ namespace ZhihuPet
                 if (first != 0) throw new Exception("Opening or writing the initial click returned " + first);
                 // All three sounds overlap. A global PlaySound stream would interrupt the page.
                 var clock = Stopwatch.StartNew();
-                var voices = new[] { "paper-page", "button-tap", "mouse-click", "button-tap" }
+                var voices = new[] { "paper-page", "button-tap", "mouse-click", "achievement" }
                     .Select((cue, index) => Task.Factory.StartNew(() => InterfaceAudio.PlayToCompletion(cue, 25 + index * 25))).ToArray();
                 if (!Task.WaitAll(voices, 9000) || voices.Any(v => v.Result != 0))
                     throw new Exception("At least one overlapping waveform failed to finish.");

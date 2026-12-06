@@ -30,6 +30,7 @@ namespace ZhihuPet
         public string State { get; set; }
         public string Reason { get; set; }
         public string UpdatedAtUtc { get; set; }
+        public string LastScheduledReviewUtc { get; set; }
         public int Strength { get; set; }
         public List<string> Aliases { get; set; }
         public List<string> EvidenceIds { get; set; }
@@ -105,6 +106,7 @@ namespace ZhihuPet
     {
         public int ReviewOffset { get; set; }
         public List<string> ReviewRemaining { get; set; }
+        public List<string> ReviewedThisRound { get; set; }
         public List<string> LegacyAgreementSources { get; set; }
     }
 
@@ -147,6 +149,7 @@ namespace ZhihuPet
         internal int PermissionRevision;
         internal List<string> RemainingAfterReview;
         internal List<string> ScheduledReviewIds;
+        internal HashSet<string> ReviewSearchIds;
         internal bool AgreementBackfill;
         internal ILookup<string,string> ReviewClues;
     }
@@ -329,26 +332,36 @@ namespace ZhihuPet
 
         internal DiaryWorkBatch GetDiaryReview(string personaId,int limit)
         {
-            bool retired=false;
+            int budget=DesktopPreferences.Load(DataDirectory).ReviewPageBudget;
+            bool queueChanged=false;
             return Access(s=>{
                 var owner=s.Character(personaId);
                 var archive=new DiaryArchive(this,owner);
                 var batch=NewDiaryBatch(s,owner,archive);
                 batch.Review=true;
-                var pages=archive.World.Pages.OrderBy(p=>p.Id,StringComparer.Ordinal).ToList();
-                if (pages.Count==0) {
-                    if (owner.Diary!=null && owner.Diary.ReviewRemaining!=null) { owner.Diary.ReviewRemaining=null; retired=true; }
+                var diary=owner.Diary;
+                if (diary==null) return batch;
+                var done=diary.ReviewedThisRound??new List<string>();
+                var pending=diary.ReviewRemaining==null ? SelectReviewPages(archive,budget,diary.ReviewOffset) :
+                    diary.ReviewRemaining.Where(archive.Pages.ContainsKey).Distinct().ToList();
+                if (budget>0) {
+                    if (pending.Count>Math.Max(0,budget-done.Count)) pending=pending.Take(Math.Max(0,budget-done.Count)).ToList();
+                    batch.ReviewSearchIds=new HashSet<string>(done.Concat(pending),StringComparer.Ordinal);
+                }
+                // Freeze before the first request so a failure or restart doesn't select a different batch.
+                if (pending.Count==0) {
+                    if (diary.ReviewRemaining!=null) {
+                        diary.ReviewRemaining=null; diary.ReviewedThisRound=null;
+                        owner.DiaryLastReviewUtc=DateTime.UtcNow; queueChanged=true;
+                    }
                     return batch;
                 }
-                // Freeze membership for this pass. Pages written while it runs wait for the next pass.
-                // Older saves have only an offset. Give their unvisited suffix the first turn.
-                int start=Math.Max(0,owner.Diary.ReviewOffset)%pages.Count;
-                var pending=owner.Diary.ReviewRemaining==null ? pages.Skip(start).Concat(pages.Take(start)).Select(p=>p.Id).ToList()
-                    : owner.Diary.ReviewRemaining.Where(archive.Pages.ContainsKey).Distinct().ToList();
+                if (diary.ReviewRemaining==null || !pending.SequenceEqual(diary.ReviewRemaining)) {
+                    diary.ReviewRemaining=pending; queueChanged=true;
+                }
                 foreach (string id in pending.Take(Math.Min(3,Math.Max(limit,1)))) batch.Pages.Add(archive.Pages[id]);
                 batch.ScheduledReviewIds=batch.Pages.Select(p=>p.Id).ToList();
                 batch.RemainingAfterReview=pending.Skip(batch.Pages.Count).ToList();
-                if (batch.Pages.Count==0) { owner.Diary.ReviewRemaining=null; retired=true; return batch; }
                 var clues=DiaryReviewClues(archive,batch.Pages);
                 var newClues=clues.Select(pair=>pair.Item2).Distinct().Take(4).ToList();
                 batch.ReviewClues=clues.Where(pair=>newClues.Contains(pair.Item2) &&
@@ -361,7 +374,31 @@ namespace ZhihuPet
                 var ids=new HashSet<string>(batch.Pages.Select(p=>p.Id));
                 batch.Links=archive.World.Links.Where(l=>ids.Contains(l.FromId) && ids.Contains(l.ToId)).ToList();
                 return batch;
-            },true,result=>retired);
+            },true,result=>queueChanged);
+        }
+
+        private static List<string> SelectReviewPages(DiaryArchive archive,int budget,int legacyOffset)
+        {
+            var pages=archive.World.Pages.OrderBy(p=>p.Id,StringComparer.Ordinal).ToList();
+            if (pages.Count==0) return new List<string>();
+            if (legacyOffset>0 || budget==0 || pages.Count<=budget) {
+                int start=Math.Max(0,legacyOffset)%pages.Count;
+                return pages.Skip(start).Concat(pages.Take(start)).Take(budget==0 ? pages.Count : budget).Select(p=>p.Id).ToList();
+            }
+            var recent=new HashSet<string>(archive.Ordered.AsEnumerable().Reverse().Where(e=>!e.Forwarded && e.AtUtc!=null).Take(32).Select(e=>e.Id));
+            var lastVisits=archive.World.Visits.Where(v=>v.Kind=="复核").ToLookup(v=>v.PageId);
+            var candidates=pages.Select(page=>{
+                string reviewed=page.LastScheduledReviewUtc ?? lastVisits[page.Id].Select(v=>v.AtUtc).LastOrDefault();
+                var sources=page.EvidenceIds.Select(id=>archive.Evidence[id]).ToList();
+                string oldest=sources.Select(e=>e.AtUtc).Where(t=>t!=null).OrderBy(t=>t,StringComparer.Ordinal).FirstOrDefault()??"";
+                string latest=sources.Where(e=>recent.Contains(e.Id)).Select(e=>e.AtUtc).OrderByDescending(t=>t,StringComparer.Ordinal).FirstOrDefault();
+                if (page.UserEdited && String.CompareOrdinal(page.UpdatedAtUtc,latest)>0) latest=page.UpdatedAtUtc;
+                return new {page.Id,waitingSince=reviewed??oldest,signal=String.CompareOrdinal(latest,reviewed??"")>0 ? latest : null};
+            }).ToList();
+            var priority=candidates.Where(c=>c.signal!=null).OrderByDescending(c=>c.signal,StringComparer.Ordinal)
+                .ThenBy(c=>c.waitingSince,StringComparer.Ordinal).ThenBy(c=>c.Id,StringComparer.Ordinal).Take(budget/4).Select(c=>c.Id);
+            var rotation=candidates.OrderBy(c=>c.waitingSince,StringComparer.Ordinal).ThenBy(c=>c.Id,StringComparer.Ordinal).Select(c=>c.Id);
+            return priority.Concat(rotation).Distinct().Take(budget).ToList();
         }
 
         private static List<Tuple<DiaryPage,DiaryEvidence>> DiaryReviewClues(DiaryArchive archive,List<DiaryPage> pages)
@@ -372,6 +409,7 @@ namespace ZhihuPet
             foreach (var row in archive.Ordered.AsEnumerable().Reverse().Where(e=>!e.Forwarded && e.AtUtc!=null).Take(32)) {
                 foreach (var page in RankDiaryPages(index,Clip(row.Text,220),2)) {
                     if (page.EvidenceIds.Contains(row.Id) || page.EvidenceIds.All(id=>archive.Evidence[id].Order>=row.Order) ||
+                        String.CompareOrdinal(page.LastScheduledReviewUtc,row.AtUtc)>=0 ||
                         visits[page.Id].Any(v=>String.CompareOrdinal(v.AtUtc,row.AtUtc)>=0)) continue;
                     result.Add(Tuple.Create(page,row));
                 }

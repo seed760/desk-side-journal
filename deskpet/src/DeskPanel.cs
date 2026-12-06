@@ -100,6 +100,7 @@ namespace ZhihuPet
             ZhihuAccount.Changed += OnReadingBindingChanged;
             service.LetterDelivered += OnChatLetterDelivered;
             service.ContextUsageChanged += OnContextUsageChanged;
+            service.AchievementsChanged += RefreshAchievementGallery;
             ZhihuAccount.Changed += RefreshChatTimeline;
             Title = "知乎娘 · 桌边手记  v" + ReleaseInfo.Version;
             Icon = Art.Portrait;
@@ -204,6 +205,7 @@ namespace ZhihuPet
             ZhihuAccount.Changed -= RefreshChatTimeline;
             service.LetterDelivered -= OnChatLetterDelivered;
             service.ContextUsageChanged -= OnContextUsageChanged;
+            service.AchievementsChanged -= RefreshAchievementGallery;
             ResetContextMeter();
             Reader.Dispose();
             CloseZhihuBrowser();

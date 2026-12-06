@@ -65,10 +65,11 @@ namespace ZhihuPet
                 if (next == null)
                 {
                     reminderTimer.Stop();
+                    bool greeted=TryFirstGreeting();
                     if (replace)
                     {
                         FitOverlaysToWorkArea(CurrentWorkArea());
-                        NextLetterBubble();
+                        if (!greeted) NextLetterBubble();
                     }
                     return;
                 }

@@ -8,6 +8,8 @@ namespace ZhihuPet
     internal sealed class GameWallet
     {
         public long Balance { get; set; }
+        public bool UnlimitedCoins { get; set; }
+        public int PendingCatReactions { get; set; }
         public long Revision { get; set; }
         public List<string> ChessRounds { get; set; }
         public List<string> RunnerRounds { get; set; }
@@ -74,14 +76,41 @@ namespace ZhihuPet
             if (wallet == null || !wallet.Rounds(game).Remove(id.ToString("N"))) return false;
             wallet.Balance = checked(wallet.Balance + coins);
             if (coins > 0) wallet.Revision++;
+            if (coins > 0 && !wallet.UnlimitedCoins && wallet.Balance > 10000) AwardAchievement(state, "rich");
             return true;
         }
 
-        internal bool FinishArcadeRound(CoinGame game, Guid id, int coins)
+        internal bool FinishArcadeRound(CoinGame game, Guid id, int coins, bool reachedMilestone = false)
         {
             if (id == Guid.Empty || coins < 0 || (game != CoinGame.Runner && game != CoinGame.Fight)) return false;
             if (game == CoinGame.Fight && coins != 0 && coins != 50) return false;
-            return Access(s => FinishCoinRound(s, game, id, coins), true, paid => paid);
+            return Access(s => {
+                if (!FinishCoinRound(s, game, id, coins)) return false;
+                if (reachedMilestone && game == CoinGame.Fight && coins == 50) AwardAchievement(s, "kungfu");
+                if (reachedMilestone && game == CoinGame.Runner) AwardAchievement(s, "run_11126");
+                return true;
+            }, true, paid => paid);
+        }
+
+        internal void SetUnlimitedCoins(bool enabled)
+        {
+            Access(s => {
+                var wallet = s.Wallet ?? (s.Wallet = new GameWallet());
+                if (wallet.UnlimitedCoins == enabled) return false;
+                wallet.UnlimitedCoins = enabled;
+                wallet.Revision++;
+                if (enabled) AwardAchievement(s, "cheats");
+                return true;
+            }, true, changed => changed);
+        }
+
+        internal int ConsumeGiftCat()
+        {
+            return Access(s => {
+                if (s.Wallet == null || s.Wallet.PendingCatReactions <= 0) return -1;
+                AwardAchievement(s, "catnip");
+                return --s.Wallet.PendingCatReactions;
+            }, true, remaining => remaining >= 0);
         }
 
         private static string CheckGiftWallet(CompanionState state, string persona, long quotedRevision)
@@ -98,10 +127,10 @@ namespace ZhihuPet
                 var error = CheckGiftWallet(s, persona, quotedRevision);
                 if (error != null) return error;
                 var wallet = s.Wallet;
-                if (wallet == null || wallet.Balance < gift.Price) return "Token 币还不够。";
+                if (wallet == null || !wallet.UnlimitedCoins && wallet.Balance < gift.Price) return "Token 币还不够。";
                 if (wallet.Gifts == null) wallet.Gifts = new Dictionary<string, int>();
                 wallet.Gifts[gift.Id] = checked(wallet.CountOf(gift) + 1);
-                wallet.Balance -= gift.Price;
+                if (!wallet.UnlimitedCoins) wallet.Balance -= gift.Price;
                 wallet.Revision++;
                 return null;
             }, true, message => message == null);
@@ -109,6 +138,14 @@ namespace ZhihuPet
 
         internal string SendOwnedGameGift(string persona, DeskGift gift, long quotedRevision)
         {
+            PetAction reaction;
+            return SendOwnedGameGift(persona, gift, quotedRevision, out reaction);
+        }
+
+        private readonly Random giftRandom = new Random();
+        internal string SendOwnedGameGift(string persona, DeskGift gift, long quotedRevision, out PetAction reaction, Func<int,int> roll = null)
+        {
+            PetAction selected = gift.Action;
             string result = Access(s => {
                 var error = CheckGiftWallet(s, persona, quotedRevision);
                 if (error != null) return error;
@@ -119,9 +156,15 @@ namespace ZhihuPet
                 if (!CharacterAffect.ApplyGift(s.Character(persona), Guid.NewGuid(), gift.Effect, now, now))
                     return "这会儿没能记下礼物带来的心情，礼物还在。";
                 wallet.Gifts[gift.Id] = owned - 1;
+                if (gift.Effect == GiftAffect.Foxtail && (roll == null ? giftRandom.Next(20) : roll(20)) == 0) {
+                    wallet.PendingCatReactions = checked(wallet.PendingCatReactions + 1);
+                    selected = PetAction.Cat;
+                }
                 wallet.Revision++;
+                AwardFeelingMilestones(s, s.Character(persona), now);
                 return null;
             }, true, message => message == null);
+            reaction = selected;
             if (result == null) NotifyRelationship(persona);
             return result;
         }

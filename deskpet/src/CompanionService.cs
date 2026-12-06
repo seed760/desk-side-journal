@@ -153,7 +153,13 @@ namespace ZhihuPet
 
     internal sealed class CompanionState
     {
+        // Old saves have neither field and keep their ordinary startup.
+        public bool AwaitingFirstMeeting { get; set; }
+        public DateTime? FirstMeetingUtc { get; set; }
+        public string PendingFirstGreetingFor { get; set; }
         public GameWallet Wallet { get; set; }
+        public bool MilestonesChecked { get; set; }
+        public List<AchievementRecord> Achievements { get; set; }
         public int Version { get; set; }
         public string ApiId { get; set; }
         public string PersonaId { get; set; }
@@ -353,6 +359,7 @@ namespace ZhihuPet
             Access(s => {
                 if (s.Characters.Count < 2) throw new InvalidOperationException("请至少保留一份人设。");
                 s.Characters.Remove(s.Character(id));
+                if (s.PendingFirstGreetingFor==id) s.PendingFirstGreetingFor=null;
                 if (s.PersonaId == id) { s.PersonaId = s.Characters[0].Id; s.ConversationRevision++; s.PersonaRevision++; }
                 return true;
             }, true, cleanPictures: true);
@@ -362,6 +369,7 @@ namespace ZhihuPet
         {
             Access(s => {
                 var persona = s.Character(s.PersonaId);
+                if (s.PendingFirstGreetingFor==persona.Id) s.PendingFirstGreetingFor=null;
                 persona.Turns.Clear();
                 persona.Diary = null;
                 persona.LastAgreementChoices=null; persona.AgreementLastShown=null;
@@ -464,7 +472,7 @@ namespace ZhihuPet
                             throw new OperationCanceledException("会话已发生变化，请再试一次。");
                         var owner = s.Character(atStart.PersonaId);
                         string response=ApplyDiaryCommand(s,owner,command);
-                        if (response==null) response=ApplyMemoryCommand(owner,command,Zhihu.ReadingScope);
+                        if (response==null) response=ApplyMemoryCommand(s,owner,command,Zhihu.ReadingScope);
                         question.ExcludeFromContext = true;
                         var receipt = new ChatEntry { Role = "assistant", Content = response };
                         AppendTurns(owner, question, receipt);
@@ -778,7 +786,7 @@ namespace ZhihuPet
                         throw new OperationCanceledException("这条回复使用的聊天原话已更改，请重新发送。");
                     if (checkpoint!=null) {
                         CheckZhihuAccount(accountRevision,cancellation);
-                        InstallCompaction(owner,checkpoint);
+                        InstallCompaction(s,owner,checkpoint);
                         if (agreements!=null && !agreements.Current(owner,DateTime.UtcNow))
                             throw new OperationCanceledException("刚才参考的相处约定发生了变化，请再说一次。");
                     }
@@ -807,6 +815,7 @@ namespace ZhihuPet
                     }
                     if (promptTokens>0) answer.ContextReceipt=new ChatContextReceipt {
                         ProfileKey=MeterProfile(api),Tokens=promptTokens,Revision=s.ConversationRevision+1,ChatContextChoices=usage.ChatContextChoices };
+                    AwardFeelingMilestones(s,owner,DateTime.UtcNow);
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
                     return receivedImage == null ? question : answer;
@@ -1313,6 +1322,7 @@ namespace ZhihuPet
                     var clock = emotionalClock;
                     if (clock == null && File.Exists(MoodClockPath)) clock = ReadMoodClock(false);
                     foreach (var owner in state.Characters) owner.EmotionalClock = clock;
+                    int priorAwards=state.Achievements==null ? 0 : state.Achievements.Count;
                     T result = action(state);
                     if (!exists || upgraded || releasedPins || migratedAddresses || (persist && (persistIf == null || persistIf(result))))
                     {
@@ -1330,6 +1340,8 @@ namespace ZhihuPet
                         catch { if (savedPicture != null) RemoveChatPicture(savedPicture); throw; }
                         if (cleanPictures) SweepChatPictures(state);
                         NotifyContextUsage();
+                        var awardsChanged=AchievementsChanged;
+                        if (awardsChanged!=null && state.Achievements!=null && state.Achievements.Count>priorAwards) awardsChanged();
                     }
                     return result;
                 }
@@ -1340,7 +1352,7 @@ namespace ZhihuPet
         private CompanionState InitialState()
         {
             return new CompanionState {
-                Version = 1, ApiId = "deepseek", PersonaId = "default", DeepSeekDefaultsApplied = true,
+                Version = 1, ApiId = "deepseek", PersonaId = "default", DeepSeekDefaultsApplied = true, AwaitingFirstMeeting = true,
                 Apis = new List<StoredApi> { NewDeepSeek("deepseek"), new StoredApi { Id = "zhihu", Name = "知乎直答",
                     BaseUrl = "https://developer.zhihu.com/v1", Model = "zhida-fast-1p5" } },
                 Characters = new List<StoredPersona> { new StoredPersona { Id = "default", Name = "知乎娘",

@@ -131,6 +131,20 @@ internal static class ApiTemplateTests
             Check(DesktopPreferences.Load(dir).DiaryReviewFrequency == "fortnightly", "Two-week review survives reloading preferences");
             Usage(root, "回看旧日记", "仅手动").IsChecked = true;
             Check(DesktopPreferences.Load(dir).DiaryReviewFrequency == "manual", "Manual review persists without pausing new diary writing");
+            Check(migrated.ReviewPageBudget==100 && Usage(root,"每轮巡检上限","100 页").IsChecked==true,"New and migrated settings start with a bounded sweep");
+            foreach (int size in new[]{300,500,0}) {
+                Usage(root,"每轮巡检上限",size==0?"无上限":size+" 页").IsChecked=true;
+                Check(DesktopPreferences.Load(dir).ReviewPageBudget==size,"Preset saved");
+            }
+            Usage(root,"每轮巡检上限","手动输入").IsChecked=true;
+            var pages=Controls<TextBox>(root).Single(box=>AutomationProperties.GetName(box)=="自定义巡检页数");
+            pages.Text="7"; Press(root,"保存页数");
+            pages.Text="0"; Press(root,"保存页数");
+            Check(DesktopPreferences.Load(dir).DiaryReviewLimit==-1 && DesktopPreferences.Load(dir).ReviewPageBudget==7,
+                "A custom size persists. Invalid input cannot turn on an unlimited sweep.");
+            Usage(root,"每轮巡检上限","100 页").IsChecked=true;
+            Usage(root,"每轮巡检上限","手动输入").IsChecked=true;
+            Check(DesktopPreferences.Load(dir).ReviewPageBudget==7,"Returning to custom restores its saved value");
             Check(Usage(root, "公开搜索", "她自己查").IsChecked == true && Usage(root, "她自己看知乎", "不主动看").IsChecked == true &&
                 Usage(root, "公开网页", "允许浏览").IsChecked == true,
                 "Graded controls show current defaults");

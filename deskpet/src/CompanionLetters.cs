@@ -129,7 +129,7 @@ namespace ZhihuPet
                 return letter.Url==null && letter.Title==null && (letter.Body==null || BriefLetter(letter.Body));
             if (letter.Binding == null) {
                 bool local = DesktopOccasion.Receipt.IsMatch(letter.Receipt) && !letter.Receipt.StartsWith("occasion:profile:");
-                return (local || RecentLetterConversation.ValidReceipt(letter.Receipt) || Regex.IsMatch(letter.Receipt,@"\A(?:(?:quiet|topic|moment):[0-9a-f]{32}|aside:[0-9a-f]{64}|thought:[0-9]{1,19})\z")) &&
+                return (local || letter.Receipt==FirstMeetingReceipt || RecentLetterConversation.ValidReceipt(letter.Receipt) || Regex.IsMatch(letter.Receipt,@"\A(?:(?:quiet|topic|moment):[0-9a-f]{32}|aside:[0-9a-f]{64}|thought:[0-9]{1,19})\z")) &&
                     letter.Title == null && letter.Url == null && (letter.Body == null || BriefLetter(letter.Body));
             }
             if (letter.Binding.Length == 0) return false;
@@ -441,6 +441,7 @@ namespace ZhihuPet
                 if (seed!=null) RememberCatalogUse(owner,seed.Agreements);
                 if (selectionStamp!=null) RememberCatalogUse(owner,selectionStamp.Agreements);
                 RememberOwnSpeech(owner,deliveredLetter.DiaryMessageId,selfFeeling,text,now);
+                AwardFeelingMilestones(s,owner,now);
                 return LetterDelivery.Added;
             }, true, result => result == LetterDelivery.Added,newPicture:media==null ? null : media.Picture,letterForPicture:()=>storedLetter);
             if (delivered == LetterDelivery.Added)

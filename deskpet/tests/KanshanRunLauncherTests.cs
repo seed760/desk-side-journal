@@ -187,6 +187,70 @@ namespace ZhihuPet
             } finally { window.Close(); }
         }
 
+        private static void PrepareDistanceRuns(WebView2 view)
+        {
+            // Start beside the finish distance. The real physics step advances the
+            // odometer, collides with the rock (when present), and updates the real HUD.
+            Script(view, @"(() => {
+                const start = KanshanRun.Game.prototype.start;
+                KanshanRun.Game.prototype.start = function() {
+                    start.call(this);
+                    this.travel = window.nearDistance * 16 - 1;
+                    this.distance = Math.floor(this.travel / 16);
+                    this.nextObstacleAt = this.travel + 4000;
+                    this.obstacles = [];
+                    if (window.crashOnCrossing) this.placeObstacle('small', this.player.x - 8, this.speed);
+                    this.tokens = [];
+                    this.coins = 2;
+                };
+            })()");
+        }
+
+        private static void StartDistanceRun(WebView2 view, int target, bool crash)
+        {
+            Script(view, "window.nearDistance=" + target + "; window.crashOnCrossing=" + (crash ? "true" : "false") +
+                "; document.getElementById('action').click()");
+        }
+
+        private static void CheckDistanceReceipt(string root)
+        {
+            string page = ArcadeWindow.FindPage(AppDomain.CurrentDomain.BaseDirectory, CoinGame.Runner);
+            var service = new CompanionService("虚构的快跑测试", Path.Combine(root, "distance-save"));
+            int failedLiveReports=0, finishAttempts=0, awards=0;
+            service.AchievementsChanged += delegate { awards++; };
+            var window = new ArcadeWindow(CoinGame.Runner, page, root, service.StartCoinRound,
+                (game, round, coins, milestone) => {
+                    if (milestone && ++finishAttempts==1) throw new IOException("simulated busy wallet");
+                    return service.FinishArcadeRound(game, round, coins, milestone);
+                }, delegate { failedLiveReports++; throw new IOException("simulated busy milestone store"); });
+            try {
+                window.Show();
+                var view = ((Grid)window.Content).Children.OfType<WebView2>().Single();
+                Wait(() => view.CoreWebView2!=null && view.CoreWebView2.DocumentTitle=="看山快跑 v0.5.0" &&
+                    Script(view, "document.getElementById('action')?.disabled === false")=="true", "The distance fixture is playable.");
+                PrepareDistanceRuns(view);
+                StartDistanceRun(view,11125,true);
+                Wait(() => Script(view,"document.getElementById('result').textContent.includes('11125 m，捡到 2 枚 Token（已结算到商店）')")=="true",
+                    "The first collision really ends the run at 11125 m.");
+                Check(failedLiveReports==0 && finishAttempts==0 && !service.IsAchievementUnlocked("run_11126"),
+                    "Below 11126 m neither the live report nor the final receipt earns the achievement.");
+
+                StartDistanceRun(view,11126,true);
+                Wait(() => Script(view,"document.getElementById('result').textContent.includes('11126 m，捡到 2 枚 Token（钱包暂不可用）')")=="true",
+                    "The same step crosses the target and collides; the failed receipt offers a retry.");
+                Check(failedLiveReports>=1 && finishAttempts==1 && !service.IsAchievementUnlocked("run_11126"),
+                    "A failed live write and a failed final save grant nothing prematurely.");
+                Script(view, "document.getElementById('action').click()");
+                Wait(() => Script(view,"document.getElementById('result').textContent.includes('已结算到商店')")=="true",
+                    "The game's own retry can finish this run.");
+                Script(view, @"window.confirmations=[];window.chrome.webview.addEventListener('message', e=>window.confirmations.push(e.data));
+                    window.chrome.webview.postMessage('finish:2:distance')");
+                Wait(() => Script(view, "window.confirmations.includes('paid:2')")=="true","The duplicate receives an acknowledgement.");
+                Check(finishAttempts==2 && awards==1 && service.IsAchievementUnlocked("run_11126") && service.CoinPurse.Balance==4,
+                    "The retried result saves the achievement and coins together, exactly once.");
+            } finally { window.Close(); }
+        }
+
         private static void CheckTray(Application app, string root)
         {
             string data = Path.Combine(root, "data");
@@ -254,9 +318,16 @@ namespace ZhihuPet
                 var freshView = ((Grid)fresh.Content).Children.OfType<WebView2>().Single();
                 Wait(() => freshView.CoreWebView2 != null && freshView.CoreWebView2.DocumentTitle == "看山快跑 v0.5.0",
                     "The renderer starts again after closing an earlier instance.");
+                Wait(() => Script(freshView,"document.getElementById('action')?.disabled === false")=="true","Wait for the new runner sprite.");
+                PrepareDistanceRuns(freshView);
+                StartDistanceRun(freshView,11127,false);
+                Wait(() => service.IsAchievementUnlocked("run_11126"), "Passing 11126 m earns the achievement during play.");
+                Check(Script(freshView,"document.getElementById('overlay').hidden")=="true" && service.CoinPurse.Balance==3,
+                    "A live runner milestone arrives before the final payout.");
                 fresh.Close();
                 CheckShopBalance(panel);
                 CheckPaymentRetry(root);
+                CheckDistanceReceipt(root);
             }
             finally { pet.Cleanup(); panel.ShutdownPanel(); app.Shutdown(); }
         }
@@ -269,7 +340,7 @@ namespace ZhihuPet
             {
                 CheckPaths(root);
                 CheckTray(new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }, root);
-                Console.WriteLine("Runner v0.5.0: notebook launch, tray restore, animated scenery, three pickups, confirmed wallet settlement and shop balance passed.");
+                Console.WriteLine("Runner v0.5.0: scenery, tray, shop, live distance, final-frame crossing and retried settlement passed.");
                 return 0;
             }
             catch (Exception ex)

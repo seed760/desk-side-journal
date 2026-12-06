@@ -7,6 +7,39 @@ internal static class GameWalletTests
 {
     private static void Check(bool ok, string why) { if (!ok) throw new Exception(why); }
 
+    private static void CheckUnlocks(string root)
+    {
+        var pet = new CompanionService("独立成就测试", root);
+        var who = pet.ActivePersona.Id;
+        var grass = DeskGift.Shelf.First(gift => gift.Effect == GiftAffect.Foxtail);
+        pet.FinishArcadeRound(CoinGame.Runner, pet.StartCoinRound(CoinGame.Runner), 10000);
+        Check(!pet.IsAchievementUnlocked("rich"), "Exactly 10,000 coins do not qualify.");
+        pet.SetUnlimitedCoins(true);
+        Check(pet.IsAchievementUnlocked("cheats") && pet.CoinPurse.Balance == 10000, "Unlimited mode leaves the actual purse intact.");
+        PetAction reaction;
+        Check(pet.SendOwnedGameGift(who, grass, pet.CoinPurse.Revision, out reaction,
+            max => { throw new Exception("Roll before owning a gift"); }) != null, "Only a successfully sent foxtail can roll.");
+        for (int outcome = 0; outcome < 20; outcome++) {
+            Check(pet.BuyGameGift(who, grass, pet.CoinPurse.Revision) == null, "Buy a free gift in unlimited mode.");
+            int rolls = 0;
+            var error = pet.SendOwnedGameGift(who, grass, pet.CoinPurse.Revision, out reaction,
+                max => { Check(max == 20, "The draw has twenty equally likely outcomes."); rolls++; return outcome; });
+            Check(error == null && rolls == 1 && reaction == (outcome == 0 ? PetAction.Cat : PetAction.Foxtail),
+                "Only one of twenty successful foxtail rolls schedules a cat.");
+        }
+        var reopened = new CompanionService("独立成就测试", root);
+        Check(reopened.CoinPurse.UnlimitedCoins && reopened.CoinPurse.Balance == 10000 && reopened.CoinPurse.PendingCatReactions == 1 &&
+            !reopened.IsAchievementUnlocked("catnip"), "The actual purse and unplayed cat both survive a restart.");
+        Check(reopened.ConsumeGiftCat() == 0 && reopened.IsAchievementUnlocked("catnip") && pet.ConsumeGiftCat() == -1,
+            "One displayed cat consumes one pending action and unlocks the award once.");
+        pet.FinishArcadeRound(CoinGame.Runner, pet.StartCoinRound(CoinGame.Runner), 1);
+        Check(pet.CoinPurse.Balance == 10001 && !pet.IsAchievementUnlocked("rich"), "Payouts during unlimited mode never unlock the balance award.");
+        pet.SetUnlimitedCoins(false);
+        Check(!pet.IsAchievementUnlocked("rich"), "Turning unlimited mode off alone never grants the award.");
+        pet.FinishArcadeRound(CoinGame.Runner, pet.StartCoinRound(CoinGame.Runner), 1);
+        Check(reopened.IsAchievementUnlocked("rich") && reopened.CoinPurse.Balance == 10002, "A real payout above the threshold qualifies.");
+    }
+
     internal static int Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "deskpet-wallet-" + Guid.NewGuid().ToString("N"));
@@ -82,7 +115,8 @@ internal static class GameWalletTests
                 pet.RelationshipFor(other).Score == score, "Flowers and coffee target joy and energy, isolated from the first pet's mood");
             Check(restored.CoinPurse.CountOf(flowers) == 0 && restored.CoinPurse.CountOf(coffee) == 0 && restored.CoinPurse.Balance == 20,
                 "Sending consumes only the selected item and persists across instances");
-            Console.WriteLine("Game wallet: atomic rewards, purchases, inventory, gifts, reaction mapping, persona checks and mood changes passed.");
+            CheckUnlocks(Path.Combine(root, "milestones"));
+            Console.WriteLine("Game wallet: atomic rewards, purchases, unlimited coins, cat reaction odds, persona checks and mood changes passed.");
             return 0;
         } catch (Exception e) { Console.Error.WriteLine(e); return 1; }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }

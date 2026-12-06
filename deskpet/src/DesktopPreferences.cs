@@ -76,6 +76,18 @@ namespace ZhihuPet
             get { return agreementBudgetTokens; }
             set { agreementBudgetTokens = Array.IndexOf(AgreementBudgets, value) >= 0 ? value : AgreementBudgets[0]; }
         }
+        // 0 leaves the round uncapped. -1 uses the user's saved page count.
+        internal static readonly int[] DiaryReviewLimits = { 100, 300, 500, 0, -1 };
+        private int diaryReviewLimit = 100, customDiaryReviewPages = 100;
+        public int DiaryReviewLimit {
+            get { return diaryReviewLimit; }
+            set { diaryReviewLimit = Array.IndexOf(DiaryReviewLimits,value)>=0 ? value : 100; }
+        }
+        public int CustomDiaryReviewPages {
+            get { return customDiaryReviewPages; }
+            set { customDiaryReviewPages=value>0 ? value : 100; }
+        }
+        internal int ReviewPageBudget { get { return DiaryReviewLimit==-1 ? CustomDiaryReviewPages : DiaryReviewLimit; } }
         private string diaryReviewFrequency = "normal";
         public string DiaryReviewFrequency {
             get { return diaryReviewFrequency; }

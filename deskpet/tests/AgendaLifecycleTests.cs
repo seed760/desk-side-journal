@@ -120,7 +120,21 @@ namespace ZhihuPet
                 catch (IOException) { }
             }
             Check(fresh.Count == 0 && store.Read().All(i => !i.NoticeHours.HasValue), "Failed poll cannot leak unpublished notices");
-            var rows = store.Advance(boundary, fresh);
+            Task<List<AgendaItem>> poll;
+            using (var started = new ManualResetEventSlim())
+            {
+                using (File.Open(Path.Combine(dir, "agenda.json.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    poll = Task.Run(() => { started.Set(); return store.Advance(boundary, fresh); });
+                    started.Wait();
+                    Thread.Sleep(40);
+                    Check(!poll.IsCompleted, "The due check waits briefly for an in-flight agenda read.");
+                }
+                // The original poll finishes without waiting for the five-second reminder timer.
+                var completed = poll.GetAwaiter().GetResult();
+                Check(completed.All(i => i.NoticeHours == 24), "The same poll records both due items after the lock clears.");
+            }
+            var rows = store.Read();
             Check(fresh.Count == 2 && rows.All(i => i.NoticeHours == 24), "Two tasks at the same deadline keep two independent slots");
             store.SetDone(rows[0].Id, true);
             fresh.Clear();

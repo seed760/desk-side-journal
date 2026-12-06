@@ -164,7 +164,16 @@ namespace ZhihuPet
             var bag=(List<PetAction>)typeof(PetWindow).GetField("ambientBag",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(pet);
             if (bag.Count==0) DrawAmbient(pet);
             var remainder=bag.ToArray();
-            pet.UnlockCatMotion();
+            var service = new CompanionService("test", directory);
+            var grass = DeskGift.Shelf.Single(gift => gift.Effect == GiftAffect.Foxtail);
+            service.FinishArcadeRound(CoinGame.Runner,service.StartCoinRound(CoinGame.Runner),grass.Price);
+            Check(service.BuyGameGift(service.ActivePersona.Id,grass,service.CoinPurse.Revision)==null,"Buy a real foxtail.");
+            PetAction reaction;
+            Check(service.SendOwnedGameGift(service.ActivePersona.Id,grass,service.CoinPurse.Revision,out reaction,max=>0)==null &&
+                reaction==PetAction.Cat && !service.IsAchievementUnlocked("catnip"),"Drawing the rare gift alone does not announce the cat.");
+            Invoke(pet,"PlayGiftReaction",reaction);
+            RunUntil(()=>pet.CurrentAction==PetAction.Cat && pet.DisplayedFrame>=0 && service.IsAchievementUnlocked("catnip"),
+                10,"The first displayed cat frame earns the badge.");
             pet.UnlockCatMotion();
             Check(bag.Count==remainder.Length+1 && bag.Contains(PetAction.Cat) && remainder.All(bag.Contains),
                 "Unlock adds one new action immediately without restarting the current draw.");

@@ -35,9 +35,9 @@ namespace ZhihuPet
             return image;
         }
 
-        internal static FrameworkElement Amount(long amount, Display display)
+        internal static FrameworkElement Amount(long amount, Display display,bool unlimited=false)
         {
-            string number = amount.ToString(CultureInfo.InvariantCulture);
+            string number = unlimited ? "∞" : amount.ToString(CultureInfo.InvariantCulture);
             bool balance = display == Display.Balance;
             var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             if (display == Display.Reward) {

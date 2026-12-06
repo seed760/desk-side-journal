@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace ZhihuPet
@@ -363,7 +364,7 @@ namespace ZhihuPet
         private List<AgendaItem> Change(Func<List<AgendaItem>, bool> update)
         {
             Directory.CreateDirectory(directory);
-            using (new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            using (OpenAgendaLock())
             {
                 var items = File.Exists(path)
                     ? json.Deserialize<List<AgendaItem>>(File.ReadAllText(path, Encoding.UTF8))
@@ -380,6 +381,22 @@ namespace ZhihuPet
                 retentionHours = ReadRetentionHours();
                 if (update != null && update(items)) Save(path, items);
                 return items;
+            }
+        }
+
+        private FileStream OpenAgendaLock()
+        {
+            // A model context read can overlap the due-time check or a user's edit.
+            // Wait only for a short sharing conflict, before the transaction has started.
+            for (int attempt = 0; ; attempt++)
+            {
+                try { return File.Open(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+                catch (IOException ex)
+                {
+                    int code = ex.HResult & 0xffff;
+                    if (attempt >= 12 || (code != 32 && code != 33)) throw;
+                    Thread.Sleep(15);
+                }
             }
         }
 

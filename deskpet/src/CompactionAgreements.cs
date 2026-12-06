@@ -139,7 +139,7 @@ namespace ZhihuPet
             return result;
         }
 
-        private void InstallCompaction(StoredPersona owner,ConversationContinuity checkpoint)
+        private void InstallCompaction(CompanionState state,StoredPersona owner,ConversationContinuity checkpoint)
         {
             if (checkpoint.AgreementEdits.Count>0) {
                 if ((owner.Diary==null ? 0 : owner.Diary.Revision)!=checkpoint.OriginalDiaryRevision ||
@@ -147,6 +147,8 @@ namespace ZhihuPet
                     throw new InvalidOperationException("整理期间日记或取材权限已变化，请重新整理。");
                 if (owner.Diary==null) owner.Diary=new StoredDiary();
                 owner.Diary.Pages=OverlayAgreementPages(owner.Diary.Pages,checkpoint);
+                if (checkpoint.AgreementEdits.Any(p=>p.Agreement!=null && p.Agreement.InForce(DateTime.UtcNow)))
+                    AwardAchievement(state,"agreement");
                 owner.Diary.Revision++;
                 owner.PortableSourceIds=null;
             }

@@ -13,6 +13,9 @@ namespace ZhihuPet
         private string giftFeedback;
         private ScrollViewer giftList;
         internal event Action<PetAction> GiftReaction;
+        internal int PendingGiftCats { get { return service.CoinPurse.PendingCatReactions; } }
+        internal int ConfirmGiftCat() { return service.ConsumeGiftCat(); }
+        internal bool HasGiftCat { get { return service.IsAchievementUnlocked("catnip"); } }
         internal event Action<CoinGame> ArcadeRequested;
 
         private void ShowGameSection(GameSection section)
@@ -31,7 +34,7 @@ namespace ZhihuPet
             page.RowDefinitions.Add(Paper.Row()); page.RowDefinitions.Add(Paper.Row());
             page.RowDefinitions.Add(Paper.Row()); page.RowDefinitions.Add(Paper.Row(true));
             var heading = new DockPanel();
-            var purse = GameToken.Amount(wallet.Balance, GameToken.Display.Balance);
+            var purse = GameToken.Amount(wallet.Balance, GameToken.Display.Balance,wallet.UnlimitedCoins);
             DockPanel.SetDock(purse, Dock.Right); heading.Children.Add(purse);
             heading.Children.Add(Paper.Text("小游戏", 26, Paper.Ink, true));
             Paper.Put(page, heading);
@@ -52,11 +55,7 @@ namespace ZhihuPet
                     }
                     break;
                 case GameSection.Achievements:
-                    var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 18) };
-                    empty.Children.Add(MinigameSticker.Draw("medal"));
-                    var emptyNote = Paper.Text("还没有解锁的成就", 16, Paper.Soft);
-                    emptyNote.Margin = new Thickness(0, 9, 0, 0); empty.Children.Add(emptyNote);
-                    body.Children.Add(Paper.Card(empty, new Thickness(8), NotebookInserts.Ruled, Paper.Line, 8));
+                    BuildAchievementGallery(body);
                     break;
                 default:
                     AddGameCard(body, "chess", "三子棋", "胜局 30 币，平局或负局 20 币", "开始对弈",
@@ -128,6 +127,13 @@ namespace ZhihuPet
 
         private void BuildGiftShop(StackPanel list, GameWallet wallet)
         {
+            var unlimited = new CheckBox { Content = "无限 Token 币", IsChecked = wallet.UnlimitedCoins, Margin = new Thickness(4,4,0,3) };
+            unlimited.Click += delegate {
+                service.SetUnlimitedCoins(unlimited.IsChecked == true);
+                RefreshStage();
+            };
+            list.Children.Add(unlimited);
+            list.Children.Add(Paper.Text("开启后购买礼物免费，保留真实余额。开启期间不会解锁「穷怕了」。",12,Paper.Soft));
             string persona = service.ActivePersona.Id;
             foreach (var gift in DeskGift.Shelf)
             {
@@ -139,15 +145,16 @@ namespace ZhihuPet
                     RefreshStage();
                 });
                 var give = Paper.Button("送出", delegate {
-                    var error = service.SendOwnedGameGift(persona, gift, wallet.Revision);
+                    PetAction reaction;
+                    var error = service.SendOwnedGameGift(persona, gift, wallet.Revision,out reaction);
                     giftFeedback = error ?? ("已送出" + gift.Name + "。");
                     RefreshStage();
                     var react = GiftReaction;
-                    if (error == null && react != null) react(gift.Action);
+                    if (error == null && react != null) react(reaction);
                 }, true);
                 buy.Padding = give.Padding = new Thickness(9, 3, 9, 3);
                 buy.Margin = new Thickness(0, 0, 5, 0);
-                buy.IsEnabled = wallet.Balance >= gift.Price; give.IsEnabled = owned > 0;
+                buy.IsEnabled = wallet.UnlimitedCoins || wallet.Balance >= gift.Price; give.IsEnabled = owned > 0;
                 AutomationProperties.SetName(buy, "购买" + gift.Name); AutomationProperties.SetName(give, "赠送" + gift.Name);
                 actions.Children.Add(buy); actions.Children.Add(give);
                 GameCard(list, gift.Id, gift.Name, effect + " · 持有 " + owned, actions, GameToken.Amount(gift.Price, GameToken.Display.Price));

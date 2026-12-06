@@ -38,7 +38,9 @@
     function settleRound(result) {
         if (!host) return;
         settlement = "waiting";
-        host.postMessage("finish:" + result.reward);
+        const master = result.round === 3 && game.results.length === 3 &&
+            game.results.every(bout => bout.outcome === "win") && game.player.hp >= 5;
+        host.postMessage("finish:" + result.reward + (master ? ":kungfu" : ""));
     }
     if (host) host.addEventListener("message", event => {
         if (settlement !== "waiting") return;

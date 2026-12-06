@@ -154,8 +154,13 @@ namespace ZhihuPet
 
         internal Guid StartArcadeRound(CoinGame game) { return service.StartCoinRound(game); }
         internal bool FinishArcadeRound(CoinGame game, Guid round, int coins)
+        { return FinishArcadeRound(game,round,coins,false); }
+
+        internal void ReachedRunnerDistance() { service.UnlockAchievement("run_11126"); }
+
+        internal bool FinishArcadeRound(CoinGame game, Guid round, int coins, bool reachedMilestone)
         {
-            if (!service.FinishArcadeRound(game, round, coins)) return false;
+            if (!service.FinishArcadeRound(game, round, coins, reachedMilestone)) return false;
             if (currentPage == "game" && gameSection != GameSection.Chess && !miniMode) {
                 // The wallet is already paid. Keep the current page if re-reading inventory fails.
                 try {

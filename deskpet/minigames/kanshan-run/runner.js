@@ -21,8 +21,13 @@
     let scale = 1, cropY = 0;
     const wallet = window.chrome && window.chrome.webview;
     let settlement = "";
+    let distanceReported = false;
 
     if (wallet) wallet.addEventListener("message", event => {
+        if (event.data === "retry-distance") {
+            setTimeout(() => { distanceReported = false; reportDistance(); }, 1500);
+            return;
+        }
         if (game.phase !== "over") return;
         if (event.data === "paid:" + game.coins) settlement = "paid";
         else if (event.data === "payment-pending") settlement = "retry";
@@ -32,7 +37,14 @@
 
     function settleRound() {
         settlement = "pending";
-        wallet.postMessage("finish:" + game.coins);
+        wallet.postMessage("finish:" + game.coins + (game.distance >= 11126 ? ":distance" : ""));
+    }
+
+    function reportDistance() {
+        if (wallet && !distanceReported && game.distance >= 11126) {
+            distanceReported = true;
+            wallet.postMessage("distance:" + game.distance);
+        }
     }
 
     function read(key) {
@@ -122,6 +134,7 @@
             clock = 0; gaitCycle = 0; night = 0; snow = 0;
             game.start();
             settlement = "";
+            distanceReported = false;
             if (wallet) wallet.postMessage("start");
         }
         syncPhase();
@@ -278,6 +291,7 @@
             const fade = elapsed / environmentFadeSeconds;
             night = game.environment.night ? Math.min(1, night + fade) : Math.max(0, night - fade);
             snow = game.environment.snow ? Math.min(1, snow + fade) : Math.max(0, snow - fade);
+            reportDistance();
             if (game.phase === "over") {
                 if (wallet) settleRound();
                 note(265, 115, .28, .09);

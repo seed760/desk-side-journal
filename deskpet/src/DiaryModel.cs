@@ -279,6 +279,7 @@ namespace ZhihuPet
                     (repair!=null ? "上一份草稿未保存。请按 correction 的原因更正，重新提交。" : "");
                 if (moodSources.Length>0) prompt+="\nmissing_feeling_sources 是当时漏记心情的真人原话。若其中某件具体经历仍令你有所触动，"+
                     "同一个 JSON 可额外给 feeling={source:其中一个id,quote:对方逐字原话,first:我的感受,second:可空,strength:轻或明显或强}。感受选自"+FeelingNames+"，可省略。";
+                if (batch.ReviewSearchIds!=null) prompt+="\n本次巡检查页的范围是本轮已排入的日记。搜不到时保留未知即可。";
                 string raw=await RunModelTaskAsync(model,prompt,input,3000,token,true,who,true,
                     usageStep:repair!=null ? "纠正草稿" : pass==0 ? "首次整理" : "查证后继续").ConfigureAwait(false);
                 DiaryDecision decision;

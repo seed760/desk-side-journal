@@ -67,14 +67,24 @@ namespace ZhihuPet
         internal async Task<List<ZhihuFolder>> ConnectAsync(string secret, CancellationToken token)
         {
             int attempt;
-            lock (gate) { CheckRunning(); attempt = ++connectionAttempt; }
+            bool sameKey;
+            lock (gate) {
+                CheckRunning(); token.ThrowIfCancellationRequested(); attempt = ++connectionAttempt;
+                try { sameKey = IsConnected && String.Equals((secret ?? "").Trim(), CompanionService.UnprotectKey(account.EncryptedSecret), StringComparison.Ordinal); }
+                catch (InvalidDataException) { sameKey=false; }
+                catch (InvalidOperationException) { sameKey=false; }
+                // Re-entering a known secret cannot grant access to closed favorites.
+                if (sameKey && !ProfileAccess("favorites")) return new List<ZhihuFolder>();
+            }
             var folders = await client.ListFoldersAsync(secret, token).ConfigureAwait(false);
-            var replacement = new Account { EncryptedSecret = CompanionService.ProtectKey(secret) };
             lock (gate)
             {
                 token.ThrowIfCancellationRequested();
                 if (attempt != connectionAttempt) throw new OperationCanceledException();
-                Save(replacement);
+                // Reading and website permissions, selected folder and historical scope
+                // belong to the saved credential. A new DPAPI ciphertext also changes that scope.
+                var replacement = sameKey ? account : new Account { EncryptedSecret = CompanionService.ProtectKey(secret) };
+                if (!sameKey) Save(replacement);
                 ResetTo(replacement);
                 knownFolders = folders.ToList();
             }

@@ -188,7 +188,9 @@ namespace ZhihuPet
                 panel=new DeskPanel(service) { ShowActivated=false, ShowInTaskbar=false, Opacity=0 };
                 panel.Show(); panel.Navigate("chat"); Pump(panel);
                 Check(Find<Button>(panel).Any(x=>AutomationProperties.GetName(x)=="更换我的头像"),"The user's portrait still edits the user.");
+                Check(!service.IsAchievementUnlocked("world"),"Opening the chat alone does not visit the stars.");
                 Click(panel,"打开她的世界"); var sky=panel.OwnedWindows.OfType<DiaryWorldWindow>().Single(); Pump(sky);
+                Check(service.IsAchievementUnlocked("world"),"Opening the actual star map via the portrait registers the visit.");
                 CheckFullWindow(sky,panel);
                 Check(sky.Title=="她的世界" && !Find<TextBox>(sky).Any(x=>x.IsVisible) && !Has(sky,"第一篇日记"),"The sky opens without a drawer.");
                 Check(Object.ReferenceEquals(Find<TextBlock>(sky).Single(x=>x.Text=="她的世界").FontFamily,Paper.TitleFace),"Rounded bundled display face.");
