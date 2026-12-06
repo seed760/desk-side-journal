@@ -149,7 +149,7 @@ namespace ZhihuPet
                 limit.CancelAfter(TimeSpan.FromSeconds(thinking ? 85 : 18));
                 try {
                     string raw=await RequestReply(endpoint,api.Model,UnprotectKey(api.ProtectedKey),messages,limit.Token,
-                        maxTokens:550,jsonReply:SupportsStructuredFeeling(endpoint,api.Model),thinkingMode:api.ThinkingMode).ConfigureAwait(false);
+                        maxTokens:550,jsonReply:SupportsStructuredFeeling(endpoint,api.Model),thinkingMode:api.ThinkingMode,usageStep:"搜索结果摘要").ConfigureAwait(false);
                     return CheckSearchSummary(raw,sources);
                 } catch(OperationCanceledException) { token.ThrowIfCancellationRequested(); return null; }
                 catch (Exception e) {

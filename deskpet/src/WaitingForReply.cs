@@ -261,7 +261,7 @@ namespace ZhihuPet
                     var receipt=MakeDiaryReceipt(p,diary.Value,new[]{page.Id});
                     return !receipt.ExcludeFromContext && receipt.ReadingScope==null && receipt.ProfilePermissions==null;
                 }).Select(page=>{a.Evidence.Add(page.NotebookSource==null ? page.Id : page.NotebookSource.Id);return CloseDiaryThought(page);}).ToList();
-                string weather=AllowsOccasion("weather") ? LocalWeather.CachedContext(DataDirectory,now,a.WeatherAccess) : null;
+                string weather=AllowsOccasion("weather",automatic:true) ? LocalWeather.CachedContext(DataDirectory,now,a.WeatherAccess) : null;
                 long? minutes=anchor==null ? (long?)null : Math.Max(0,(online-anchor.OnlineStart)/TimeSpan.TicksPerMinute);
                 if (anchor!=null && minutes>0 && later==0 && !anchor.UnansweredBondRecorded) a.UnansweredMinutes=minutes;
                 var last=p.LastWaitReview;
@@ -273,7 +273,7 @@ namespace ZhihuPet
                     last_review=last!=null && last.SourceId==a.SourceId ? new {last.Feeling,last.Reason,last.Response,last.Action,
                         time=BeijingTime.FromUtc(last.AtUtc).ToString("yyyy-MM-dd HH:mm")} : null,
                     situation=DescribeLetterSituation(p,now,a.Agreements),diary=memories,
-                    agenda=AllowsOccasion("agenda") ? AgendaChat.Read(DataDirectory) : null,weather=weather
+                    agenda=AllowsOccasion("agenda",automatic:true) ? AgendaChat.Read(DataDirectory) : null,weather=weather
                 });
                 return a;
             });

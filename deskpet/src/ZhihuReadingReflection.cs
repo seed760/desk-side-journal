@@ -104,7 +104,7 @@ namespace ZhihuPet
             try
             {
                 string response = await runModel(model, ReflectionPrompt + BeijingTime.ForConversation(clock()), ReflectionInput(visit, entry),
-                    ReflectionOutputTokens, token).ConfigureAwait(false);
+                    ReflectionOutputTokens, token,"写读后感").ConfigureAwait(false);
                 DecodeReflection(response, entry, out reflection, out share, out letter, out remember);
             }
             catch (Exception ex)

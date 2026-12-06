@@ -146,6 +146,7 @@ namespace ZhihuPet
 
         private static TimeSpan DiaryReviewInterval(string frequency)
         {
+            if (frequency=="fortnightly") return TimeSpan.FromDays(14);
             if (frequency=="light") return TimeSpan.FromDays(7);
             if (frequency=="frequent") return TimeSpan.FromHours(6);
             return TimeSpan.FromDays(1);
@@ -251,6 +252,7 @@ namespace ZhihuPet
             learningStatus=review ? "她在翻过去写下的日记。" : "她正在给自己的日记本写东西。";
             var sections=new List<object>();
             string repair=null,previousDraft=null;
+            using (ModelUsageLedger.Begin(DataDirectory,batch.AgreementBackfill ? "补查旧约定" : review ? "巡检旧日记" : "写新日记"))
             for (int pass=0; ;pass++) {
                 bool canLookup=pass<3 && repair==null;
                 var moodSources=!review && !batch.AgreementBackfill && shown.Count==0 && batch.Sources.Concat(previous).All(CanUseForDiaryFeeling)
@@ -277,7 +279,8 @@ namespace ZhihuPet
                     (repair!=null ? "上一份草稿未保存。请按 correction 的原因更正，重新提交。" : "");
                 if (moodSources.Length>0) prompt+="\nmissing_feeling_sources 是当时漏记心情的真人原话。若其中某件具体经历仍令你有所触动，"+
                     "同一个 JSON 可额外给 feeling={source:其中一个id,quote:对方逐字原话,first:我的感受,second:可空,strength:轻或明显或强}。感受选自"+FeelingNames+"，可省略。";
-                string raw=await RunModelTaskAsync(model,prompt,input,3000,token,true,who,true).ConfigureAwait(false);
+                string raw=await RunModelTaskAsync(model,prompt,input,3000,token,true,who,true,
+                    usageStep:repair!=null ? "纠正草稿" : pass==0 ? "首次整理" : "查证后继续").ConfigureAwait(false);
                 DiaryDecision decision;
                 try {
                     decision=ReadDiaryDecision(raw);

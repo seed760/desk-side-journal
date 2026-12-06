@@ -91,7 +91,7 @@ internal static class VoiceWorkshopTests
     {
         var owner = CompanionService.ReadState(Path.Combine(service.ChatDataDirectory,"companion.json")).Character(persona);
         bool used;
-        return service.Context(owner, user, false, null, new List<MemoryNode>(), out used, post)[0]["content"];
+        return CompanionService.TurnNotes(service.Context(owner, user, false, null, new List<MemoryNode>(), out used, post))["content"];
     }
 
     static void Exercise(CompanionService service, string directory, TcpListener server)

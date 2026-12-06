@@ -162,7 +162,7 @@ namespace ZhihuPet
                     if (batch == null) return 0;
                     var existing = batch.Prior.Select((n,i) => new { id = i + 1, topic = n.Topic, summary = Clip(n.Text, 100) });
                     string input = Serializer().Serialize(new { dialogue = batch.Turns, existing = existing });
-                    string raw = await RunModelTaskAsync(batch.Profile, LearningPrompt, input, 650, ct).ConfigureAwait(false);
+                    string raw = await RunModelTaskAsync(batch.Profile, LearningPrompt, input, 650, ct,usageStep:"对话记忆整理").ConfigureAwait(false);
                     var parsed = ParseSuggestions(raw);
                     int added = Access(s => {
                         ct.ThrowIfCancellationRequested();

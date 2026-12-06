@@ -337,6 +337,9 @@ internal static class ManualCompactionTests
                 result = pet.CompactConversationAsync(plan, CancellationToken.None).GetAwaiter().GetResult();
                 Check(result.Success && result.Requests > 0 && !result.Estimated && result.InputTokens == 420 * result.Requests &&
                     result.OutputTokens == 33 * result.Requests && result.EstimatedSavedTokens > 0, "Actual compaction receives its own cost and future savings: " + result.Message);
+                var latestCompaction=ModelUsageLedger.Read(dir,BeijingTime.Today,null).Where(r=>r.Activity=="手动压缩").GroupBy(r=>r.ActivityId).First();
+                Check(latestCompaction.Count()==result.Requests && latestCompaction.Sum(r=>r.Input)==result.InputTokens &&
+                    latestCompaction.Sum(r=>r.Output)==result.OutputTokens,"Accounted manual compaction matches its existing provider receipts");
                 int calls = provider.Calls;
                 Check(!pet.CompactConversationAsync(plan, CancellationToken.None).GetAwaiter().GetResult().Success && provider.Calls == calls,
                     "An already applied preview cannot charge again");

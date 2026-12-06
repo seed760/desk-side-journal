@@ -285,7 +285,7 @@ namespace ZhihuPet
                 try
                 {
                     string selection = await RequestReply(CompletionEndpoint(api.BaseUrl), api.Model,
-                        UnprotectKey(api.ProtectedKey), messages, deadline.Token).ConfigureAwait(false);
+                        UnprotectKey(api.ProtectedKey), messages, deadline.Token,usageStep:"知乎选帖").ConfigureAwait(false);
                     int position;
                     if (Int32.TryParse(selection.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out position) &&
                         position >= 1 && position <= candidates.Count) return position - 1;

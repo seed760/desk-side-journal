@@ -199,8 +199,9 @@ internal static class RelationshipTests
             return ((System.Collections.IList)envelope["messages"]).Cast<Dictionary<string,object>>()
                 .Select(m=>m.ToDictionary(p=>p.Key,p=>(string)p.Value)).ToArray();
         };
+        Func<Dictionary<string,string>[],string> notes=messages=>CompanionService.TurnNotes(messages.ToList())["content"];
         var first=send(words);
-        string system=first[0]["content"];
+        string system=notes(first);
         Check(system.Contains("【这轮怎样接话】") && system.Contains("相处阶段：初识") && system.Contains("心情平稳") &&
             system.Contains("自嘲") && system.Contains("较真") && system.Contains("好奇") && system.Contains("只用刚说过的细节") &&
             first.Any(m=>m["role"]=="user" && m["content"].EndsWith("\n"+before)) &&
@@ -208,37 +209,37 @@ internal static class RelationshipTests
             "The same request gives the reply model character state, relationship and both speakers' recent words");
         owner.Feeling=new CharacterFeeling {First="开心",Second="挂心",Quote="那道折痕是我们留在灯罩上的",AtUtc=when.AddMinutes(-4),TurnId="fold-light"};
         var mixed=send(words);
-        Check(mixed[0]["content"].Contains("开心和挂心") && !mixed[0]["content"].Contains(owner.Feeling.Quote),
+        Check(notes(mixed).Contains("开心和挂心") && !notes(mixed).Contains(owner.Feeling.Quote),
             "A current, relevant mixed reaction changes the speaking context; evidence remains outside system instructions");
         for(int i=0;i<6;i++)
             owner.SharedMoments.Add(new SharedMoment {Kind=i%2==0?"shared":"chess",Detail=privatePage+i,AtUtc=when.AddDays(-8+i)});
         // Older changes have already been rolled into this persona's balance.
         owner.PriorBond=700;
         var close=send(words);
-        Check(close[0]["content"].Contains("相处阶段：默契") && close[0]["content"].Contains("开心和挂心") &&
-            close.Last()["content"]==mixed.Last()["content"] && close[0]["content"]!=mixed[0]["content"],
+        Check(notes(close).Contains("相处阶段：默契") && notes(close).Contains("开心和挂心") &&
+            close.Last()["content"]==mixed.Last()["content"] && notes(close)!=notes(mixed),
             "The stage changes a normal chat even if none of its six notebook events matches the subject");
         priorUser.Content="折错的地方我想记下来，下回再试一次。";
         priorReply.Content="好，先看看边上这一道。";
         var changedScene=send(words);
         Check(changedScene.Any(m=>m["content"].EndsWith("\n"+priorUser.Content)) && changedScene.Any(m=>m["content"].EndsWith("\n"+priorReply.Content)) &&
             changedScene.All(m=>!m["content"].EndsWith("\n"+before) && !m["content"].EndsWith("\n"+after)) &&
-            changedScene[0]["content"].Contains("相处阶段：默契") && changedScene[0]["content"].Contains("开心和挂心"),
+            notes(changedScene).Contains("相处阶段：默契") && notes(changedScene).Contains("开心和挂心"),
             "The same user line follows the actual preceding situation; the model has both utterances and the unchanged stage and mood");
         foreach(string input in new[]{"你刚才理解错了。","我今天很难过，只想听个人说话。","我现在不想开玩笑。"}) {
-            string restrained=send(input)[0]["content"];
+            string restrained=notes(send(input));
             Check(restrained.Contains("先接眼前的事") && restrained.Contains("把改对的字或结果直接写给他") &&
                 !restrained.Contains("自嘲") && !restrained.Contains("开心和挂心"),
                 "Correction, distress and declining jokes hold the optional styles back: "+input);
         }
         owner.Feeling.Quote=privatePage;
         var switched=send(words);
-        Check(!switched[0]["content"].Contains("开心和挂心") && !switched[0]["content"].Contains("心情平稳"),
+        Check(!notes(switched).Contains("开心和挂心") && !notes(switched).Contains("心情平稳"),
             "On a new subject only the residual mood is available, with no memory of its private cause");
         state.PersonaId=other;
         var fresh=send(words);
-        Check(fresh[0]["content"].Contains("我喜欢做木工") && fresh[0]["content"].Contains("相处阶段：初识") &&
-            fresh[0]["content"].Contains("心情平稳") && !fresh[0]["content"].Contains("相处阶段：默契") &&
+        Check(fresh[0]["content"].Contains("我喜欢做木工") && notes(fresh).Contains("相处阶段：初识") &&
+            notes(fresh).Contains("心情平稳") && !notes(fresh).Contains("相处阶段：默契") &&
             fresh.All(m=>!m["content"].EndsWith("\n"+priorUser.Content)), "Another active character owns a fresh mood, stage and history");
 
         state.PersonaId=who; owner.Feeling.Quote="那道折痕是我们留在灯罩上的"; restore();

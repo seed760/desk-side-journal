@@ -175,6 +175,7 @@ namespace ZhihuPet
                 revision=initiativeRevision;
                 request=CancellationTokenSource.CreateLinkedTokenSource(token,initiativeSession.Token,session.Token);
             }
+            using (ModelUsageLedger.Begin(companion.DataDirectory,"主动来信"))
             using (request) {
                 var now=clock();
                 var wait=companion.WaitingAt(now);

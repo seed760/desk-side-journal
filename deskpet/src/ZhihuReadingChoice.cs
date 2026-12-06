@@ -145,7 +145,7 @@ namespace ZhihuPet
                 }
                 string input=new JavaScriptSerializer().Serialize(new {question=question,interests=interests.ToArray(),
                     mood=mood,choices=choices,reading_archive=archive});
-                string raw=await runModel(model,instruction,input,160,token).ConfigureAwait(false);
+                string raw=await runModel(model,instruction,input,160,token,"挑选帖子").ConfigureAwait(false);
                 lock(gate) CheckChoice(visit,model,token);
                 try { answer=new JavaScriptSerializer {MaxJsonLength=1600,RecursionLimit=6}.Deserialize<Dictionary<string,object>>(ModelJson(raw)); }
                 catch (Exception e) {

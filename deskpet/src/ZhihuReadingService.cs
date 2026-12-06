@@ -77,7 +77,7 @@ namespace ZhihuPet
         internal const int LetterOutputTokens = 384;
         private readonly object gate = new object();
         private readonly CompanionService companion;
-        private readonly Func<ModelTaskProfile, string, string, int, CancellationToken, Task<string>> runModel;
+        private readonly Func<ModelTaskProfile,string,string,int,CancellationToken,string,Task<string>> runModel;
         private readonly Func<ModelTaskProfile, string, string, int, CancellationToken, Task<string>> letterModel;
         private readonly Func<ModelTaskProfile,string,string,int,CancellationToken,Task<string>> opportunityModel;
         private readonly string file;
@@ -120,10 +120,10 @@ namespace ZhihuPet
             initiativeEnabled=prefs!=null && prefs.ModelInitiative && !prefs.MuteLetters;
             this.clock = clock;
             opportunityModel=runModel;
-            this.runModel = runModel ?? ((profile, system, user, budget, token) =>
-                companion.RunModelTaskAsync(profile, system, user, budget, token, true, expandedContext:true));
+            this.runModel=(profile,system,user,budget,token,step)=>runModel!=null ? runModel(profile,system,user,budget,token) :
+                companion.RunModelTaskAsync(profile,system,user,budget,token,true,expandedContext:true,usageStep:step);
             letterModel=runModel ?? ((profile,system,user,budget,token)=>
-                companion.RunModelTaskAsync(profile,system,user,budget,token,true,expandedContext:true));
+                companion.RunModelTaskAsync(profile,system,user,budget,token,true,expandedContext:true,usageStep:"沉默后的感受"));
             file = Path.Combine(companion.DataDirectory, "zhihu-reading.json");
             RecoverLegacyReadingSources();
             companion.ReadingArchive=this;
@@ -308,6 +308,7 @@ namespace ZhihuPet
             }
             try
             {
+                using (ModelUsageLedger.Begin(companion.DataDirectory,"知乎阅读"))
                 using (request)
                 {
                     if (model.PersonaId != visit.Persona.Persona.Id || model.PersonaRevision != visit.Persona.Revision)
@@ -511,7 +512,8 @@ namespace ZhihuPet
                 seed = companion.ReserveQuietLetter(now,occasions,desktopOpportunity.GetValueOrDefault(),out reason,newTopic);
             }
             if (seed == null) { if (skipped != null) skipped(reason); return null; }
-            return await DraftPersonalLetterAsync(seed,visitGeneration,initiativeRevision,token,skipped).ConfigureAwait(false);
+            using (ModelUsageLedger.Begin(companion.DataDirectory,"主动来信"))
+                return await DraftPersonalLetterAsync(seed,visitGeneration,initiativeRevision,token,skipped).ConfigureAwait(false);
         }
 
         private async Task<ReadingShare> DraftPersonalLetterAsync(QuietLetterSeed seed,int visitGeneration,int revision,CancellationToken token,Action<LetterOutcome> skipped,bool reviewedWait=false)
@@ -531,7 +533,7 @@ namespace ZhihuPet
                 string context = new JavaScriptSerializer().Serialize(new { occasion=seed.Occasion.Cue, agenda=seed.Occasion.AgendaRow, tone=seed.VoiceTexture,
                     situation=companion.LetterSituation(seed.Persona.Persona.Id,clock(),seed),
                     interaction_preference=seed.InteractionPreference, voice=companion.VoiceRuleForLetter(seed.Persona.Persona.Id) });
-                string choice = await runModel(seed.Model,instruction+OwnSpeechFeeling.DraftGuide,context,LetterOutputTokens,token).ConfigureAwait(false);
+                string choice = await runModel(seed.Model,instruction+OwnSpeechFeeling.DraftGuide,context,LetterOutputTokens,token,"选择话题").ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 var words=OwnSpeechFeeling.Draft(choice,out offer.SelfFeeling);
                 offer.Text = seed.Occasion.Render(words);
@@ -560,7 +562,7 @@ namespace ZhihuPet
                 character_feeling = seed.Feeling, tone = seed.VoiceTexture, recent_shapes = seed.RecentNotes,
                 situation=companion.LetterSituation(seed.Persona.Persona.Id,clock(),seed) });
             string instructionForSeed=seed.OwnThought ? "你自己刚决定想找对方说点什么。按人设选自己眼下真有兴趣的一件小事，说一句具体的想法或轻轻问个问题。没有对方新近做了什么的证据，不编造共同经历、现实见闻或对方的状态；也不需要解释为什么来。没有自己的话就回「沉默」。正文最多10个短气泡，每行一泡。" : prompt;
-            string raw = await runModel(seed.Model, instructionForSeed + OwnSpeechFeeling.DraftGuide + BeijingTime.ForConversation(clock()), input, LetterOutputTokens, token).ConfigureAwait(false);
+            string raw = await runModel(seed.Model, instructionForSeed + OwnSpeechFeeling.DraftGuide + BeijingTime.ForConversation(clock()), input, LetterOutputTokens, token,"撰写来信").ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             string wordsForLetter=OwnSpeechFeeling.Draft(raw,out offer.SelfFeeling);
             string body = CompanionService.LetterDraft(wordsForLetter);

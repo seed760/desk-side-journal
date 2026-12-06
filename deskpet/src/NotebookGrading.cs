@@ -131,6 +131,7 @@ namespace ZhihuPet
 
         internal async Task<int> RegradeNotebookAsync(CancellationToken token)
         {
+            using (ModelUsageLedger.Begin(DataDirectory,"旧手记补评分"))
             using (var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token,learningLifetime.Token)) {
                 var ct=lifetime.Token;
                 await notebookGradingGate.WaitAsync(ct).ConfigureAwait(false);
@@ -156,7 +157,8 @@ namespace ZhihuPet
                         var prompt=NotebookGradingPrompt+(repairing ? "上一批未收到完整评分。这次请缩短理由，直接写一个完整的 JSON 对象并闭合所有括号。" : "");
                         Dictionary<string,NotebookGrade> grades;
                         try {
-                            string raw=await RunModelTaskAsync(model,prompt,input,6144,ct,true,model.PersonaId,true,structuredOutput:true).ConfigureAwait(false);
+                            string raw=await RunModelTaskAsync(model,prompt,input,6144,ct,true,model.PersonaId,true,structuredOutput:true,
+                                usageStep:repairing ? "重新评分" : "分批评分").ConfigureAwait(false);
                             grades=ReadNotebookGrades(raw,batch.Notes.Count);
                         } catch (Exception e) {
                             if (!(e is InvalidDataException || e is MissingChatTextException || e is TimeoutException)) throw;

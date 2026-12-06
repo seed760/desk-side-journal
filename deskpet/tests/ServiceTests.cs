@@ -169,7 +169,7 @@ internal static class ServiceTests
             var parts = (System.Collections.IList)user["content"];
             var text = (Dictionary<string, object>)parts[0];
             var picture = (Dictionary<string, object>)parts[1];
-            Check((string)user["role"] == "user" && (string)text["type"] == "text" && ((string)text["text"]).StartsWith("【手记·本轮用户发送｜北京时间 ") &&
+            Check((string)user["role"] == "user" && (string)text["type"] == "text" && ((string)text["text"]).StartsWith("【手记·用户发送｜北京时间 ") &&
                 ((string)text["text"]).EndsWith("\n"+ChatImageAttachment.DefaultQuestion) &&
                 (string)picture["type"] == "image_url" && (string)((Dictionary<string,object>)picture["image_url"])["url"] == image.DataUrl(),
                 "Only the final question carries Chat Completions text and image_url parts");
@@ -1019,9 +1019,9 @@ internal static class ServiceTests
             string demonstration = Send(api, restarted, "你什么能把连续发多条消息吗");
             var request = json.Deserialize<Dictionary<string,object>>(api.LastRequest);
             var messages = ((System.Collections.IEnumerable)request["messages"]).Cast<Dictionary<string,object>>().ToArray();
-            Check(messages.Length == 4 && (string)messages[2]["role"] == "assistant" &&
+            Check(messages.Length == 5 && (string)messages[2]["role"] == "assistant" &&
                 ((string)messages[2]["content"]).EndsWith("\n"+history[1].Content), "Context replays one time-labelled complete assistant turn");
-            Check(((string)messages[0]["content"]).Contains("实际发几条") && !demonstration.Contains("只回一条") &&
+            Check(((string)messages[messages.Length-2]["content"]).Contains("实际发几条") && !demonstration.Contains("只回一条") &&
                 ChatReplyBubbles.Read(restarted.History.Last()).Length == 2, "The reported capability question actually demonstrates two messages even on a single-message model denial");
             string[] ten = "春风轻轻吹过小小书桌".Select(c => c.ToString()).ToArray();
             api.Body = json.Serialize(new { choices = new[] { new { message = new { content = String.Join("\n[[next]]\n",ten) } } } });
@@ -1077,12 +1077,12 @@ internal static class ServiceTests
                 }
                 var request = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(requests[0]);
                 var messages = ((System.Collections.IEnumerable)request["messages"]).Cast<Dictionary<string,object>>().ToArray();
-                string system=(string)messages[0]["content"];
+                string system=(string)messages[messages.Length-2]["content"];
                 Check(system.Contains("北京时段：下午") && !system.Contains("12-01 14:50") &&
                     messages.Any(m=>(string)m["role"]=="user" && (string)m["content"]=="【手记·用户发送｜北京时间 2026-12-01 14:50】\n我去午睡一会儿") &&
                     messages.Any(m=>(string)m["role"]=="assistant" && (string)m["content"]=="【手记·知乎娘回复｜北京时间 2026-12-01 14:52】\n嗯，去吧。") &&
                     system.Contains("上次输入距现在"+(i==0 ? 178 : 1)+"分钟") &&
-                    ((string)messages.Last()["content"]).EndsWith("【手记·本轮用户发送｜北京时间 "+BeijingTime.FromUtc(now.AddMinutes(i)).ToString("yyyy-MM-dd HH:mm")+"】\n"+questions[i]),
+                    ((string)messages.Last()["content"]).EndsWith("【手记·用户发送｜北京时间 "+BeijingTime.FromUtc(now.AddMinutes(i)).ToString("yyyy-MM-dd HH:mm")+"】\n"+questions[i]),
                     "Each original message owns its own real timestamp and role, independently of the model's answer");
                 if(i==0) Check(system.Contains("【来信记录】") && system.Contains("还没有记录") &&
                     messages.Any(m=>(string)m["role"]=="user" && (string)m["content"]=="【手记·用户发送｜时间未记录】\n［图片］ 这张旧车票给你看。") &&
@@ -1191,6 +1191,9 @@ internal static class ServiceTests
                 !summaries.Contains("收藏里的私事") && !summaries.Contains("主动撤回的旧句") && !summaries.Contains("只有问题一侧标过来源"),
                 "The summarizer receives visible grounded turns, retaining quote attribution and permission boundaries.");
             string last = requests.Last();
+            Check(last.IndexOf("试句79号",StringComparison.Ordinal)<last.IndexOf("两人未约定时间",StringComparison.Ordinal) &&
+                last.IndexOf("两人未约定时间",StringComparison.Ordinal)<last.IndexOf("【本轮手记】",StringComparison.Ordinal),
+                "A fresh automatic compaction leaves all retained chat before the selected summary and current-turn notes.");
             Check(!summaries.Contains("句号还是按你自己的节奏写吧") && summaries.Contains("当前人设节选") &&
                 last.Contains("平日少用句尾标点") && last.Contains("句号还是按你自己的节奏写吧") &&
                 last.Contains("两人未约定时间") && last.Contains("试句79号") && !last.Contains("试句8号") &&
@@ -1300,6 +1303,16 @@ internal static class ServiceTests
             Check(serializer.Serialize(third.Topics[0])==snow && third.Topics.Count==3 &&
                 third.Topics[2].EvidenceIds.SequenceEqual(new[]{owner.Turns[8].DiaryMessageId,owner.Turns[10].DiaryMessageId}),
                 "Three compactions retain the promise, the clarification and the parcel's actual speakers and message addresses.");
+            bool scoped;
+            var snowChat=pet.Context(owner,"日本的雪",false,null,new List<MemoryNode>(),out scoped);
+            var parcelChat=pet.Context(owner,"包裹到家",false,null,new List<MemoryNode>(),out scoped);
+            int tail=snowChat.Count-3;
+            Check(tail>=3 && parcelChat.Count==snowChat.Count &&
+                serializer.Serialize(snowChat.Take(tail).ToArray())==serializer.Serialize(parcelChat.Take(tail).ToArray()) &&
+                snowChat[tail-1]["role"]=="assistant" && snowChat[tail]["content"].Contains(third.Topics[0].Text) &&
+                !snowChat[tail]["content"].Contains(third.Topics[2].Text) && parcelChat[tail]["content"].Contains(third.Topics[2].Text) &&
+                !parcelChat[tail]["content"].Contains(third.Topics[0].Text) && snowChat[tail+1]["content"].StartsWith("【本轮手记】"),
+                "After compaction, switching between snow and the parcel changes the chosen short note without altering the stable system or retained history.");
             owner.Turns[10].ExcludeFromContext=true;
             File.WriteAllText(path,serializer.Serialize(state)); owner=CompanionService.ReadState(path).Character(state.PersonaId);
             var available=pet.VisibleConversationTopics(owner);

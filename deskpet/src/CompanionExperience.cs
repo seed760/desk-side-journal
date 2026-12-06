@@ -327,7 +327,7 @@ namespace ZhihuPet
                 string judgement = bond ? RapportRule + BondFields + "这次只看本轮原话，分不清就留空。" : "";
                 var messages = new List<Dictionary<string,string>> { Message("system",persona + instruction + judgement), Message("user",question.Content) };
                 string raw = await RequestReply(endpoint,api.Model,key,messages,cancellation,384,
-                    jsonReply:SupportsStructuredFeeling(endpoint,api.Model),thinkingMode:api.ThinkingMode).ConfigureAwait(false);
+                    jsonReply:SupportsStructuredFeeling(endpoint,api.Model),thinkingMode:api.ThinkingMode,usageStep:"独立判断心情与关系").ConfigureAwait(false);
                 var obj = Serializer().DeserializeObject(raw) as Dictionary<string,object>;
                 object field;
                 var reaction = obj != null && obj.TryGetValue("feeling",out field) ? ReadFeelingNote(question,field) : FeelingReceipt.Unconfirmed;

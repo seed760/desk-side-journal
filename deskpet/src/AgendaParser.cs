@@ -50,7 +50,7 @@ namespace ZhihuPet
                 ? service.GetModelTaskProfile() : null;
             return ExtractAsync(text, reference, token, profile == null ? null :
                 (Func<string, string, CancellationToken, Task<string>>)((system, input, ct) =>
-                    service.RunModelTaskAsync(profile, system, input, 1024, ct)));
+                    service.RunModelTaskAsync(profile, system, input, 1024, ct,usageStep:"待办整理")));
         }
 
         internal static async Task<AgendaParseResult> ExtractAsync(string text, DateTimeOffset reference, CancellationToken token,

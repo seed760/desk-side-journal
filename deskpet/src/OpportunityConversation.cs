@@ -38,7 +38,8 @@ namespace ZhihuPet
             return WeatherAccess.Current && p!=null && p.ModelInitiative && !p.MuteLetters && p.MuteWeatherLetters==Settings.MuteWeatherLetters &&
                 p.MuteTimeLetters==Settings.MuteTimeLetters && p.MuteAgendaLetters==Settings.MuteAgendaLetters &&
                 p.ModelProfile==Settings.ModelProfile && p.SearchGrade==Settings.SearchGrade && p.ImageGrade==Settings.ImageGrade &&
-                p.AllowPublicBrowsing==Settings.AllowPublicBrowsing && p.ReadingGrade==Settings.ReadingGrade;
+                p.AllowPublicBrowsing==Settings.AllowPublicBrowsing && p.ReadingGrade==Settings.ReadingGrade &&
+                p.ChatContextChoices==Settings.ChatContextChoices;
         }
     }
 
@@ -69,7 +70,6 @@ namespace ZhihuPet
                 var context=Context(owner,scene,Zhihu.IsConnected,scope,new List<MemoryNode>(),out scoped,
                     previousVisibleLengths:lengths,requestedProfilePermissions:permissions,forwardedQuote:false,timeline:timeline,sentAtUtc:now,
                     usingRelationship:m=>shared=m,historyLines:history,proactive:true);
-                context.RemoveAt(context.Count-1); // The wake-up is not a message from the user.
                 var receipt=material.Receipt;
                 receipt.ReadingScope=scoped ? scope : null;
                 receipt.ProfilePermissions=permissions.Count==0 ? null : permissions.ToArray();
@@ -90,8 +90,8 @@ namespace ZhihuPet
                 }
                 if (permissions.Count!=0) receipt.ProfilePermissions=(receipt.ProfilePermissions??new string[0]).Concat(permissions).Distinct().ToArray();
                 if (ZhihuAccountService.UsesWebProfile(receipt.ProfilePermissions)) receipt.ProfileWebOwner=Zhihu.ProfileWebOwner;
-                context[0]["content"]+=BeijingTime.ForConversation(now)+timeline.Describe("",false,"")+tools.Guide+"\n"+instructions;
-                if (prefs.MuteTimeLetters) context[0]["content"]+="\n时间可用于理解先后。这次已关闭时间话题，不单因为几点、星期几而搭话。";
+                TurnNotes(context)["content"]+=BeijingTime.ForConversation(now)+timeline.Describe("",false,"")+tools.Guide+"\n"+instructions;
+                if (prefs.MuteTimeLetters) TurnNotes(context)["content"]+="\n时间可用于理解先后。这次已关闭时间话题，不单因为几点、星期几而搭话。";
                 AddLiveAgenda(context,true,material.WeatherAccess);
                 var waiting=seed.WaitingDecision;
                 var facts=Serializer().Serialize(new {occasion="桌宠在线，本轮由你先开口",situation=DescribeLetterSituation(owner,now),
@@ -100,11 +100,12 @@ namespace ZhihuPet
                         source=l.Reference??LetterLink(l),question=new ReadingEntry{Url=(l.Reference??LetterLink(l)??new ChatSource()).Url}.QuestionKey,
                         response="结合后来的原话判断；仅打开或未读不能证明是否接话。"}),
                     waiting=waiting==null ? null : Serializer().DeserializeObject(waiting.Context)});
-                context.Add(Message("user","【程序提供的开口机会，无新增用户发言】\n"+facts+"\n"+OpportunityOutput));
+                // Replace the placeholder input. An opportunity is never replayed as a user's words.
+                context[context.Count-1]=Message("user","【程序提供的开口机会，无新增用户发言】\n"+facts+"\n"+OpportunityOutput);
                 var world=BuildDiaryWorld(owner);
-                var inner=BringCloseDiaryPages(owner,null,world);
+                var inner=BringCloseDiaryPages(owner,null,world,prefs);
                 string innerText=CloseDiaryContext(inner,true);
-                context[0]["content"]+=innerText;
+                TurnNotes(context)["content"]+=innerText;
                 var catalog=FitOpportunityAgreements(owner,world,context,history,scene,now,prefs.AgreementBudgetTokens,
                     ContextWindowBudget.InputLimit(api)-ToolAllowance(prefs,owner));
                 catalog.InnerPages=inner;
@@ -137,10 +138,10 @@ namespace ZhihuPet
             List<Dictionary<string,string>> context,ConversationHistoryLines history,string scene,DateTime now,int agreementBudget,int available)
         {
             // This trim applies only to this request. A removed quotation may need its saved agreement back.
-            string system=context[0]["content"];
+            string system=TurnNotes(context)["content"];
             while (true) {
                 var catalog=PickAgreements(world,AgreementScene(scene,"",history),now,agreementBudget,VisibleDiaryWords(history),owner.AgreementLastShown);
-                context[0]["content"]=system+catalog.Text;
+                TurnNotes(context)["content"]=system+catalog.Text;
                 int excess=ContextWindowBudget.MeasureMessages(context)-available;
                 if (excess<=0) return catalog;
                 if (history.Count==0) throw new InvalidOperationException("本轮来信的资料超过当前模型窗口。");
@@ -182,28 +183,24 @@ namespace ZhihuPet
             {
                 CorrectedLetter=true;
                 CheckCurrent(token);
-                var prompt=new List<Dictionary<string,string>>(context);
-                prompt[0]=MessageForFinish(context[0]["content"],draft);
+                var prompt=WithTurnNotes(context,TurnNotes(context)["content"]+
+                    "\n这次工具已经关闭，保留实际取得的回执。按眼下的决定重新填结果，可选择沉默。"+
+                    OpportunityOutput+(String.IsNullOrWhiteSpace(draft) ? "" : "\n上次未寄出的草稿（仅供参考）："+Clip(draft,900)));
                 var payload=new Dictionary<string,object>{{"model",api.Model},{"messages",prompt.Cast<object>().Concat(transcript).ToArray()},
                     {"stream",false},{"response_format",new {type="json_object"}}};
                 DeepSeekThinking.Apply(payload,endpoint,api.Model,api.ThinkingMode,null);
                 if (Used) FitToolContinuation(api,prompt,payload);
                 string raw=null;
-                try { raw=await SendCompletionAsync(endpoint,api.Model,key,payload,visualMessages.Count>0,token).ConfigureAwait(false); }
+                try { raw=await SendCompletionAsync(endpoint,api.Model,key,payload,visualMessages.Count>0,token,"确认发信或沉默").ConfigureAwait(false); }
                 catch (IncompatibleToolResponseFormatException) {
                     payload.Remove("response_format");
                     CheckCurrent(token);
                 }
-                if (raw==null) raw=await SendCompletionAsync(endpoint,api.Model,key,payload,visualMessages.Count>0,token).ConfigureAwait(false);
+                if (raw==null) raw=await SendCompletionAsync(endpoint,api.Model,key,payload,visualMessages.Count>0,token,"兼容格式重试").ConfigureAwait(false);
                 CheckCurrent(token);
                 return ReadAnswer(raw,true);
             }
 
-            private static Dictionary<string,string> MessageForFinish(string guide,string draft)
-            {
-                return CompanionService.Message("system",guide+"\n这次工具已经关闭，保留实际取得的回执。按眼下的决定重新填结果，可选择沉默。"+
-                    OpportunityOutput+(String.IsNullOrWhiteSpace(draft) ? "" : "\n上次未寄出的草稿（仅供参考）："+Clip(draft,900)));
-            }
             internal IEnumerable<ChatSource> LetterSources()
             { return receipts.SelectMany(r=>ChatSource.Displayed(r.Sources)).Concat(visits.Where(v=>v.HasUsableLink)); }
         }

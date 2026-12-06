@@ -167,10 +167,7 @@ namespace ZhihuPet
                     if (textOnly) {
                         // Preserve ordinary chat on text-only endpoints without dispatching a quick lookup.
                         CheckCurrent(token);
-                        var textContext=new List<Dictionary<string,string>>(context);
-                        var system=new Dictionary<string,string>(context[0]);
-                        system["content"]=system["content"].Replace(Guide,"")+TextOnlyGuide;
-                        textContext[0]=system;
+                        var textContext=WithTurnNotes(context,TurnNotes(context)["content"].Replace(Guide,"")+TextOnlyGuide);
                         return await RequestReply(endpoint,api.Model,key,textContext,token,jsonReply:json,thinkingMode:api.ThinkingMode,onPromptTokens:OnPromptTokens).ConfigureAwait(false);
                     }
                     if (proactive || Used) CheckCurrent(token); else WeatherAccess.Check();
@@ -185,16 +182,19 @@ namespace ZhihuPet
                     bool needsFinalSpeech=false;
                     string raw=null;
                     try {
+                        string usageStep=finalOnly ? "整理工具结果" : correctedMarkup ? "纠正工具格式" : round>0 ? "读取工具结果后继续" : proactive ? "决定是否开口" : "回复或选择工具";
                         while (raw==null) {
-                            try { raw=await SendCompletionAsync(endpoint,api.Model,key,payload,visualMessages.Count>0,token).ConfigureAwait(false); }
+                            try { raw=await SendCompletionAsync(endpoint,api.Model,key,payload,visualMessages.Count>0,token,usageStep).ConfigureAwait(false); }
                             catch (UnsupportedChatImageException) {
                                 if (visualMessages.Count==0) throw;
+                                usageStep="图片兼容重试";
                                 StripVisualMessages();
                                 payload["messages"]=context.Cast<object>().Concat(transcript).ToArray();
                                 CheckCurrent(token);
                             }
                             catch (IncompatibleToolResponseFormatException) {
                                 if (!payload.Remove("response_format")) throw;
+                                usageStep="兼容格式重试";
                                 if (Used) CheckCurrent(token);
                             }
                         }
@@ -228,10 +228,8 @@ namespace ZhihuPet
                         } else {
                             correctedMarkup=true;
                             // Keep the same user question, observations and candidates. Only native calls can run.
-                            var system=new Dictionary<string,string>(context[0]);
-                            system["content"]+="\n刚才把工具调用写进了正文，正文里的调用不会执行。要继续操作，请通过接口的 tool_calls 字段调用本轮提供的工具；已有执行结果保留。若已完成，直接给用户回复。";
-                            context=new List<Dictionary<string,string>>(context);
-                            context[0]=system;
+                            context=WithTurnNotes(context,TurnNotes(context)["content"]+
+                                "\n刚才把工具调用写进了正文，正文里的调用不会执行。要继续操作，请通过接口的 tool_calls 字段调用本轮提供的工具；已有执行结果保留。若已完成，直接给用户回复。");
                             continue;
                         }
                     }

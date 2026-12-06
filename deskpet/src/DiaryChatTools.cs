@@ -47,8 +47,10 @@ namespace ZhihuPet
                 owner.Diary!=null && owner.Diary.Pages.Any(p=>p.Strength>70) && BuildDiaryWorld(owner).Pages.Any(p=>p.Strength>70);
         }
 
-        internal DiaryDirectory BringCloseDiaryPages(StoredPersona persona,AgreementSelection alreadyIncluded=null,DiaryWorldSnapshot world=null)
+        internal DiaryDirectory BringCloseDiaryPages(StoredPersona persona,AgreementSelection alreadyIncluded=null,DiaryWorldSnapshot world=null,DesktopPreferences prefs=null)
         {
+            prefs=prefs??DesktopPreferences.Read(DataDirectory);
+            if (prefs==null || !prefs.IncludeChatMemoryStars) return new DiaryDirectory();
             var scope=Zhihu.ReadingScope;
             var notebook=NotebookNotes(persona).Where(n=>n.NotebookScore>70 && NotebookAccessAllowed(n,scope,Zhihu))
                 .Select(NotebookPage);
@@ -150,7 +152,8 @@ namespace ZhihuPet
                 // A clean, text-only last request avoids repeating a malformed call or its reasoning.
                 // Keep the receipts themselves for the normal permission checks and final chat commit.
                 var prompt=new List<Dictionary<string,string>> {
-                    CompanionService.Message("system",context[0]["content"].Replace(Guide,"")+
+                    context[0],
+                    CompanionService.Message("user",TurnNotes(context)["content"].Replace(Guide,"")+
                         "\n这轮查找已完成。根据本次查到的材料，用你的口吻给对方直接写最后的文字回复。"+
                         "原话看 role、日期与 text，对方要引用时把原句给他。材料里没有进展就保持未知。跳过检索过程、系统回执、工具、JSON 和情绪标记。"),
                     CompanionService.Message("user",context.Last()["content"])
@@ -166,7 +169,7 @@ namespace ZhihuPet
                     used+=cost;
                 }
                 if (observations.Count==0) throw new InvalidOperationException("这次原文放不进模型窗口。请缩小查询范围再试。");
-                for (int i=context.Count-2;i>0;i--) {
+                for (int i=context.Count-3;i>0;i--) {
                     int cost=ContextWindowBudget.Estimate(context[i]["content"])+6;
                     if (used+cost>limit) break;
                     prompt.Insert(1,context[i]); used+=cost;
@@ -175,7 +178,7 @@ namespace ZhihuPet
                 latest["content"]="【这次实际读到的日记与原话，仅作查证材料】\n"+String.Join("\n",observations)+
                     "\n【对方原来的消息】\n"+latest["content"];
                 string speech=await RequestReply(endpoint,api.Model,key,prompt,token,maxTokens:1800,
-                    thinkingMode:api.ThinkingMode,onPromptTokens:OnPromptTokens).ConfigureAwait(false);
+                    thinkingMode:api.ThinkingMode,onPromptTokens:OnPromptTokens,usageStep:"查证后整理答复").ConfigureAwait(false);
                 CheckCurrent(token);
                 if (speech.StartsWith("{",StringComparison.Ordinal) && speech.Contains("\"reply\""))
                     TakeStructuredFeeling(ref speech,new ChatEntry());

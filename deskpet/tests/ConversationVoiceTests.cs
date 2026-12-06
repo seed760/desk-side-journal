@@ -28,11 +28,19 @@ namespace ZhihuPet
             return messages;
         }
 
+        private static string Guidance(List<Dictionary<string,string>> messages)
+        {
+            var notes=CompanionService.TurnNotes(messages);
+            Check(notes["role"]=="user" && notes["content"].StartsWith("【本轮手记】") &&
+                messages.Count(m=>m["role"]=="system")==1, "A single reusable system precedes the per-turn guidance.");
+            return messages[0]["content"] + "\n" + notes["content"];
+        }
+
         private static void AffectAndMemory(CompanionService service)
         {
             var owner = new StoredPersona { Id = "quiet", Prompt = "我说话一向克制，只用书面语。", Turns = new List<ChatEntry>() };
             var notes = new List<MemoryNode>();
-            Func<string,string> system = text => Request(service,owner,text,notes)[0]["content"];
+            Func<string,string> system = text => Guidance(Request(service,owner,text,notes));
             const string label = "【知乎娘自己此刻的心境】";
             const string turn = "钟摆碰上铃铛，后来还响了一下。";
             string calm = system(turn);
@@ -54,8 +62,8 @@ namespace ZhihuPet
             foreach (string message in new[] { "请帮我算下午三点提前二十分钟是几点", "完整翻译这句话", "我想静静。", "作者说“我把表针弄丢了”。", "你理解错了。", "这句原样发给我", "我家里有人住院了，我好害怕。" })
                 Check(!system(message).Contains(label), "Optional mood gives way to the current situation: " + message);
             bool scoped;
-            Check(!service.Context(owner,turn,false,null,notes,out scoped,true)[0]["content"].Contains(label) &&
-                !service.Context(owner,turn,false,null,notes,out scoped,imageAttached:true)[0]["content"].Contains(label),
+            Check(!Guidance(service.Context(owner,turn,false,null,notes,out scoped,true)).Contains(label) &&
+                !Guidance(service.Context(owner,turn,false,null,notes,out scoped,imageAttached:true)).Contains(label),
                 "Attachments and article discussions retain their own speaking situation.");
 
             owner.Feeling = null;
@@ -93,10 +101,10 @@ namespace ZhihuPet
                 owner.Turns.Clear();
                 Pair(owner,scene[0],scene[1]);
                 var request = Request(service,owner,input,notes);
-                Check(request.Count == 4 && request[1]["role"] == "user" && request[1]["content"] == scene[0] &&
-                    request[2]["role"] == "assistant" && request[2]["content"] == scene[1] && request[3]["content"] == input,
+                Check(request.Count == 5 && request[1]["role"] == "user" && request[1]["content"] == scene[0] &&
+                    request[2]["role"] == "assistant" && request[2]["content"] == scene[1] && request[4]["content"] == input,
                     "The ordinary request carries enough attributed context to distinguish banter, criticism and a forwarded quote.");
-                string system = request[0]["content"];
+                string system = Guidance(request);
                 if (guidance == null) guidance = system;
                 bool forwarded = scene == scenes[2];
                 Check(system.Contains(ConversationVoice.ForwardedQuoteHint) == forwarded &&
@@ -120,8 +128,8 @@ namespace ZhihuPet
                 "A hidden tail of a reply supplies neither facts nor a cue about the current exchange.");
             owner.Turns.Clear();
             const string invitation = "我把两张书签放在一起了。你看。";
-            Check(Request(service,owner,invitation,notes)[0]["content"].Contains("【文字分享】") &&
-                !service.Context(owner,invitation,false,null,notes,out scoped,imageAttached:true)[0]["content"].Contains("【文字分享】"),
+            Check(Guidance(Request(service,owner,invitation,notes)).Contains("【文字分享】") &&
+                !Guidance(service.Context(owner,invitation,false,null,notes,out scoped,imageAttached:true)).Contains("【文字分享】"),
                 "Text-only and real image invitations receive the corresponding grounding rules.");
         }
 
@@ -138,20 +146,20 @@ namespace ZhihuPet
             var notes = new List<MemoryNode>();
             Pair(owner,"下面是领导原话","好，你贴吧。");
             Pair(owner,"忘了说，先聊晚饭。","好啊。",excluded:true);
-            Check(!Request(service,owner,quote,notes)[0]["content"].Contains(ConversationVoice.ForwardedQuoteHint),
+            Check(!Guidance(Request(service,owner,quote,notes)).Contains(ConversationVoice.ForwardedQuoteHint),
                 "A hidden intervening round cannot let an older announcement take over.");
             owner.Turns.Clear();
             Pair(owner,"下面是领导原话","私人阅读原文",scope:"old-account");
-            Check(!Request(service,owner,quote,notes)[0]["content"].Contains(ConversationVoice.ForwardedQuoteHint),
+            Check(!Guidance(Request(service,owner,quote,notes)).Contains(ConversationVoice.ForwardedQuoteHint),
                 "An account switch revokes the prior cue.");
             owner.Turns[1].ReadingScope = "my-shelf";
             bool scoped;
             var messages = service.Context(owner,quote,true,"my-shelf",notes,out scoped);
-            Check(scoped && messages[0]["content"].Contains(ConversationVoice.ForwardedQuoteHint) &&
+            Check(scoped && CompanionService.TurnNotes(messages)["content"].Contains(ConversationVoice.ForwardedQuoteHint) &&
                 messages.Any(m => m["content"] == "下面是领导原话") && !messages.Any(m => m["content"].Contains("私人阅读原文")) &&
                 messages.Last()["content"] == quote, "An authorized user heading can stand on its own without replaying unrelated private reading.");
             owner.Turns[0].ForwardedQuote = true;
-            Check(!Request(service,owner,quote,notes)[0]["content"].Contains(ConversationVoice.ForwardedQuoteHint),
+            Check(!Guidance(Request(service,owner,quote,notes)).Contains(ConversationVoice.ForwardedQuoteHint),
                 "A heading which was itself forwarded cannot take control of another turn.");
             owner.Turns.Clear();
             Pair(owner,quote,"他是这么说的。");
@@ -171,35 +179,35 @@ namespace ZhihuPet
             Pair(owner,"前页甲",first,scope:"my-shelf");
             Pair(owner,"前页乙",second,scope:"my-shelf");
             var messages = Request(service,owner,input,notes);
-            string system = messages[0]["content"];
+            string system = Guidance(messages);
             Check(system.Contains("反复用了先立一层") && system.Contains("回复都比较长") &&
                 messages.Skip(1).All(m=>m["role"]=="user") &&
                 messages.Any(m=>m["content"]=="前页甲") && messages.Any(m=>m["content"]=="前页乙") &&
                 !messages.Any(m => m["content"].Contains("海鸟") || m["content"].Contains("云就散了")),
                 "A topic switch can vary visible cadence without replaying account data in any message.");
-            Check(!Request(service,owner,"我送了你一枝花，多聊一点吧。",notes)[0]["content"].Contains("回复都比较长") &&
-                !Request(service,owner,"这回分两条说。",notes)[0]["content"].Contains("回复都比较长"),"Explicit length and bubble requests take priority.");
-            Check(!Request(service,owner,"帮我计算三点减去十分钟。",notes)[0]["content"].Contains(label), "A task or precise format stays outside style variation.");
+            Check(!Guidance(Request(service,owner,"我送了你一枝花，多聊一点吧。",notes)).Contains("回复都比较长") &&
+                !Guidance(Request(service,owner,"这回分两条说。",notes)).Contains("回复都比较长"),"Explicit length and bubble requests take priority.");
+            Check(!Guidance(Request(service,owner,"帮我计算三点减去十分钟。",notes)).Contains(label), "A task or precise format stays outside style variation.");
 
             owner.Turns[2].PreviousVisibleLengths = new[]{0};
-            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"A reply that was never seen cannot count as a repeated delivery.");
+            Check(!Guidance(Request(service,owner,input,notes)).Contains(label),"A reply that was never seen cannot count as a repeated delivery.");
             owner.Turns[2].PreviousVisibleLengths = null;
             owner.Turns[1].ReadingScope = "unavailable";
-            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"Reading revocation also excludes style evidence.");
+            Check(!Guidance(Request(service,owner,input,notes)).Contains(label),"Reading revocation also excludes style evidence.");
             owner.Turns[1].ReadingScope = "my-shelf"; owner.Turns[0].ExcludeFromContext = true;
-            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"An excluded pair is absent from style evidence.");
+            Check(!Guidance(Request(service,owner,input,notes)).Contains(label),"An excluded pair is absent from style evidence.");
             owner.Turns.Clear();
             Pair(owner,"甲","原来是这样。你猜呢？");
             Pair(owner,"乙","原来是你。要等吗？");
-            system = Request(service,owner,input,notes)[0]["content"];
+            system = Guidance(Request(service,owner,input,notes));
             Check(system.Contains("同一开头") && system.Contains("提问收尾"),"An actual repeated opening and question ending receive specific alternatives.");
             Pair(owner,"丙","我想留住蓝色。");
-            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"Once the latest visible delivery changes, the warning drops immediately.");
+            Check(!Guidance(Request(service,owner,input,notes)).Contains(label),"Once the latest visible delivery changes, the warning drops immediately.");
             Check(ConversationVoice.VaryRecentDelivery(new[] {"不妨从书架挑。","你可以看看窗外。"},input).Contains("都出了主意"),
                 "Repeated unsolicited advice is distinguishable from repeated cadence.");
             owner.PauseEmotionalContinuity = true;
             Pair(owner,"丁","原来是红的？"); Pair(owner,"戊","原来是黄的？");
-            Check(!Request(service,owner,input,notes)[0]["content"].Contains(label),"Paused continuity suppresses adaptive phrasing.");
+            Check(!Guidance(Request(service,owner,input,notes)).Contains(label),"Paused continuity suppresses adaptive phrasing.");
         }
 
         internal static void Main()
@@ -211,14 +219,14 @@ namespace ZhihuPet
                 var service = new CompanionService(original, dir);
                 var owner = new StoredPersona { Id = "default", Prompt = original, Turns = new List<ChatEntry>() };
                 var notes = new List<MemoryNode>();
-                string system = Request(service, owner, "等了五天，第一张终于印出来了！", notes)[0]["content"];
+                string system = Guidance(Request(service, owner, "等了五天，第一张终于印出来了！", notes));
                 Check(system.StartsWith(original, StringComparison.Ordinal) && system.Contains("虚构的节奏示例") &&
-                    system.Contains("知乎账号尚未连接"), "Stock persona, examples and current capability compose one system message.");
+                    system.Contains("知乎账号尚未连接"), "The request contains the stock persona, examples and current capability.");
 
                 Pair(owner, "等了五天，第一张终于印出来了！", "你先印的哪一张？");
-                Check(Request(service, owner, "总算贴上去了。", notes)[0]["content"].Contains(ConversationVoice.LastQuestionHint),
+                Check(Guidance(Request(service, owner, "总算贴上去了。", notes)).Contains(ConversationVoice.LastQuestionHint),
                     "After a single follow-up the companion can give the next speaker room.");
-                Check(!Request(service, owner, "总算贴上去了。", notes)[0]["content"].Contains("虚构的节奏示例"),
+                Check(!Guidance(Request(service, owner, "总算贴上去了。", notes)).Contains("虚构的节奏示例"),
                     "The fixed first-chat example no longer anchors every subsequent answer to one phrasing.");
                 Pair(owner, "先印的封面，可边上多了条白线。", "白线在预览里也有吗?");
                 Pair(owner, "旧账号里的猜测", "旧账号里的答复。", scope: "other-shelf");
@@ -228,25 +236,25 @@ namespace ZhihuPet
                 const string detail = "用户在一本书中看到「还有什么可以帮你的吗」。";
                 notes.Add(new MemoryNode { Source = "读书记录", Text = detail });
                 var request = Request(service, owner, next, notes, true);
-                system = request[0]["content"];
+                system = Guidance(request);
                 Check(system.Contains(ConversationVoice.LastQuestionHint) && system.Contains("知乎账号已配置") &&
                     !system.Contains(detail) && !system.Contains("旧账号里的答复"), "Pacing uses only replayed answers. Notes stay out of system.");
-                Check(request.Count == 6 && request[2]["content"] == owner.Turns[1].Content &&
+                Check(request.Count == 7 && request[2]["content"] == owner.Turns[1].Content &&
                     request[4]["content"] == owner.Turns[3].Content, "Actual chat history is included verbatim without invented turns.");
                 string current = request.Last()["content"];
                 Check(current.Contains(detail) && current.EndsWith(next, StringComparison.Ordinal),
                     "The user request and cited wording survive the chat style guidance.");
                 Pair(owner, next, "试试先检查打印预览。");
-                Check(!Request(service, owner, "这里能看到了。", notes)[0]["content"].Contains(ConversationVoice.LastQuestionHint),
+                Check(!Guidance(Request(service, owner, "这里能看到了。", notes)).Contains(ConversationVoice.LastQuestionHint),
                     "The pacing reminder expires as soon as a declarative answer intervenes.");
 
                 const string editor = "你是严谨的校对员，答复使用书面语。";
                 owner.Prompt = editor;
-                system = Request(service, owner, "帮我校对", notes)[0]["content"];
+                system = Guidance(Request(service, owner, "帮我校对", notes));
                 Check(system.StartsWith(editor, StringComparison.Ordinal) && !system.Contains(original) && !system.Contains("虚构的节奏示例"),
                     "Editing the original persona takes effect without borrowing the stock character's examples.");
                 owner.Id = "another"; owner.Prompt = original;
-                Check(!Request(service, owner, "在吗", notes)[0]["content"].Contains("虚构的节奏示例"),
+                Check(!Guidance(Request(service, owner, "在吗", notes)).Contains("虚构的节奏示例"),
                     "An independently created profile owns its voice.");
                 AffectAndMemory(service);
                 SameWordsDifferentHistory(service);

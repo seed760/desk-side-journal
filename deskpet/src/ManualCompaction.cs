@@ -71,6 +71,7 @@ namespace ZhihuPet
                 result.Message = "已经在整理这段对话。"; return result;
             }
             try {
+                using (ModelUsageLedger.Begin(DataDirectory,"手动压缩"))
                 using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
                     Action changed = delegate {
                         if (Zhihu.Revision == preview.PermissionRevision) return;

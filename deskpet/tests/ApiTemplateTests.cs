@@ -54,6 +54,28 @@ internal static class ApiTemplateTests
             fragments.All(f => t.Text.Contains(f)));
     }
 
+    private static void CheckUsageLedger(FrameworkElement root,string dir)
+    {
+        DateTime day=BeijingTime.Today.AddDays(-3);
+        using (ModelUsageLedger.Begin(dir,"巡检旧日记")) {
+            var row=ModelUsageLedger.Start("fixture","首次整理");
+            row.StartedUtc=BeijingTime.FromWall(day.AddHours(9).AddMinutes(15)).UtcDateTime;
+            ModelUsageLedger.Finish(row,200,"{\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":59}}");
+        }
+        var ledger=Controls<Expander>(root).Single(x=>x.Header is TextBlock && ((TextBlock)x.Header).Text=="模型用量明细");
+        ledger.IsExpanded=true; root.UpdateLayout();
+        var date=Controls<DatePicker>(ledger).Single();
+        var hour=Controls<ComboBox>(ledger).Single(c=>AutomationProperties.GetName(c)=="用量时段（北京时间）");
+        date.SelectedDate=day; hour.SelectedIndex=10; root.UpdateLayout();
+        var group=Controls<Expander>(ledger).Single();
+        group.IsExpanded=true; root.UpdateLayout();
+        Check(VisibleMessage(ledger,"首次整理","fixture") && VisibleMessage(ledger,"1,200","命中 —","输出 59","思考 —"),
+            "Usage settings show the selected hour, task, actual counts and missing details");
+        hour.SelectedIndex=11; root.UpdateLayout();
+        Check(VisibleMessage(ledger,"这个时段还没有请求记录"),"An adjacent hour does not reuse old totals");
+        ledger.IsExpanded=false; root.UpdateLayout();
+    }
+
     [STAThread]
     public static void Main()
     {
@@ -67,6 +89,8 @@ internal static class ApiTemplateTests
             Directory.CreateDirectory(migratedDir);
             File.WriteAllText(Path.Combine(migratedDir,"desktop.json"),"{\"QuickChatLookup\":true,\"MuteKnowledge\":true}");
             var migrated = DesktopPreferences.Load(migratedDir);
+            Check(migrated.IncludeChatWeather && migrated.IncludeChatAgenda && migrated.IncludeChatMemoryStars,
+                "Before context controls, all three optional chat attachments were enabled");
             Check(migrated.AgreementBudgetTokens == 480, "A notebook from before agreement budgets keeps 480 tokens");
             migrated.AgreementBudgetTokens = -1;
             Check(migrated.AgreementBudgetTokens == 480, "Unsupported agreement budgets use the visible default");
@@ -101,7 +125,10 @@ internal static class ApiTemplateTests
                 VisibleMessage(root, "DeepSeek", "API Key", "api.deepseek.com") &&
                 VisibleMessage(root, service.ChatDataDirectory), "first open is the active DeepSeek profile and shows the real data path");
             Press(root, "用量");
+            CheckUsageLedger(root,dir);
             Check(Usage(root, "回看旧日记", "每天").IsChecked == true, "Daily review is selected initially");
+            Usage(root, "回看旧日记", "每两周").IsChecked = true;
+            Check(DesktopPreferences.Load(dir).DiaryReviewFrequency == "fortnightly", "Two-week review survives reloading preferences");
             Usage(root, "回看旧日记", "仅手动").IsChecked = true;
             Check(DesktopPreferences.Load(dir).DiaryReviewFrequency == "manual", "Manual review persists without pausing new diary writing");
             Check(Usage(root, "公开搜索", "她自己查").IsChecked == true && Usage(root, "她自己看知乎", "不主动看").IsChecked == true &&
@@ -120,11 +147,17 @@ internal static class ApiTemplateTests
             Usage(root, "公开网页", "关闭").IsChecked = true;
             Usage(root, "对话亲密度", "暂停变化").IsChecked = true;
             Usage(root, "主动来信", "暂停").IsChecked = true;
+            foreach (string source in new[]{"天气","待办清单","内圈记忆星"}) {
+                Check(Usage(root,source,"自动带入").IsChecked==true,"Default source attachment: "+source);
+                Usage(root,source,"不自动带入").IsChecked=true;
+            }
             Check(Usage(root, "每轮约定篇幅", "轻量 · 480").IsChecked == true, "The agreement budget starts at its compatible default");
             Usage(root, "每轮约定篇幅", "均衡 · 1200").IsChecked = true;
             Check(DesktopPreferences.Load(dir).AgreementBudgetTokens == 1200, "The middle budget persists immediately");
             Usage(root, "每轮约定篇幅", "宽裕 · 2400").IsChecked = true;
             var saved = DesktopPreferences.Load(dir);
+            Check(!saved.IncludeChatWeather && !saved.IncludeChatAgenda && !saved.IncludeChatMemoryStars,
+                "Independent source choices saved from the usage page");
             Check(saved.SearchGrade == UsageGrade.Quick && saved.ImageGrade == UsageGrade.Off && saved.ModelProfile && !saved.AllowPublicBrowsing &&
                 saved.KnowledgeGrade == UsageGrade.Quick && saved.ReadingGrade == UsageGrade.Quick && saved.ModelAgenda && !saved.ModelBond &&
                 !saved.ModelInitiative && saved.MuteLetters, "Each independently selected grade and its existing behavior persist immediately");

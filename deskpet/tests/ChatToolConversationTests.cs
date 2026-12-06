@@ -29,6 +29,13 @@ internal static class ChatToolConversationTests
     private static Dictionary<string,object>[] Messages(Dictionary<string,object> payload)
     { return ((object[])payload["messages"]).Cast<Dictionary<string,object>>().ToArray(); }
 
+    private static string Notes(Dictionary<string,object> payload)
+    {
+        var messages=Messages(payload);
+        return (string)messages.Single(m=>Equals(m["role"],"user") && m["content"] is string &&
+            ((string)m["content"]).StartsWith("【本轮手记】"))["content"];
+    }
+
     private sealed class ChatApi : HttpMessageHandler
     {
         internal readonly Queue<Func<Dictionary<string,object>,HttpResponseMessage>> Expected=new Queue<Func<Dictionary<string,object>,HttpResponseMessage>>();
@@ -420,7 +427,7 @@ internal static class ChatToolConversationTests
         Check(degraded.Content.Contains("没有完成回复") && degraded.SearchAttempts.Single().Outcome=="found" &&
             degraded.Sources.Count==1 && index.Queries.Count==4,"A failed final model call retains the factual result without re-executing");
         api.Expected.Enqueue(p=>{
-            var guide=(string)Messages(p).First()["content"];
+            var guide=Notes(p);
             Check(guide.Contains("search_images") && !guide.Contains("[[web_search]]"),"An appearance question can select the public image tool");
             return Calls(Call("look","search_images",new {query="red panda"}));
         });
@@ -712,6 +719,11 @@ internal static class ChatToolConversationTests
             File.WriteAllText(Path.Combine(dir,"zhihu-reading.json"),Json.Serialize(new {Entries=new[]{old}}));
             using (var reader=new ZhihuReadingService(pet)) {
                 api.Expected.Enqueue(p=>{
+                    var messages=Messages(p);
+                    Check(messages.Count(m=>Equals(m["role"],"system"))==1 &&
+                        (string)messages[0]["content"]==ConversationVoice.SystemPrompt("喜欢纸艺。") &&
+                        ((string)messages[messages.Length-2]["content"]).StartsWith("【本轮手记】") &&
+                        Notes(p).Contains("当前北京时间"),"A letter keeps its minute and opportunity context after the stable persona prefix.");
                     string schema=Json.Serialize(p["tools"]), initial=Json.Serialize(Messages(p));
                     Check(schema.Contains("list_read_posts") && schema.Contains("search_diary") && schema.Contains("read_local_weather") &&
                         !schema.Contains("browse_public_web") && !initial.Contains(thought) && initial.Contains("开口机会"),
@@ -740,6 +752,11 @@ internal static class ChatToolConversationTests
                 var draft=await reader.PrepareOpportunityAsync(LetterOpening.Either,null,None,r=>{});
                 Check(api.Requests-before==(correctDraft ? 4 : 3) && api.Expected.Count==0,
                     "One archive directory call and one actual open suffice; a malformed draft uses just one extra request.");
+                var charges=ModelUsageLedger.Read(dir,BeijingTime.Today,null);
+                Check(charges.Count==api.Requests-before && charges.Select(r=>r.ActivityId).Distinct().Count()==1 &&
+                    charges.All(r=>r.Activity=="主动来信") && charges.Count(r=>r.Step=="读取工具结果后继续")==2 &&
+                    charges.Any(r=>r.Step=="确认发信或沉默")==correctDraft,
+                    "The delivered letter groups every tool hop and its optional corrective request");
                 Check(draft!=null && pet.Transcript.Count==0 && reader.MarkShown(draft) && !reader.MarkShown(draft),
                     "A letter using old reading material is delivered once independently of new reading permission.");
                 var visible=pet.Transcript.Single();
@@ -979,7 +996,7 @@ internal static class ChatToolConversationTests
             restarted.SearchDiaryWorld(who,"承诺",5).Any(p=>p.Id==snow.Id),"New traits and model-written catalogue survive a restart and do not create agreements.");
         Check(world.Pages.Count==2 && restarted.GetDiaryEvidence(who,snow.Id).Select(e=>e.Text).Contains(promise),"Full sources and independent strengths survive restart");
         api.Expected.Enqueue(p=>{
-            string system=(string)Messages(p)[0]["content"];
+            string system=Notes(p);
             Check(system.Contains("我可以照自己的节奏落下句号。") && !system.Contains(snow.Text),"Only inner stars ride along normally");
             return Calls(Call("diary-find","search_diary",new{query="冬日约定"}));
         });
@@ -1070,7 +1087,7 @@ internal static class ChatToolConversationTests
         owner.CompletedRounds--;
         File.WriteAllText(path,Json.Serialize(state));
         api.Expected.Enqueue(p=>{
-            var system=(string)Messages(p)[0]["content"];
+            var system=Notes(p);
             Check(chosen.All(n=>system.Contains(n.Text)) && new[]{49,50,70}.All(s=>!system.Contains("旧星正文"+s)),
                 "Captured normal send carries every affordable inner note.");
             return Calls(Call("bright-open","open_diary",new{id=chosen[0].Id}));
@@ -1096,6 +1113,20 @@ internal static class ChatToolConversationTests
         Check(answer.MemoryIds.Contains(low.Id) && chosen.All(p=>answer.MemoryIds.Contains(p.NotebookSource.Id)) &&
             (answer.DiaryPageIds==null || answer.DiaryPageIds.Count==0) && pet.GetDiaryLibrary(owner.Id).Pages.Single(p=>p.Id=="note:old49").Strength==49,
             "Read receipts refer to notebook records, persist on the actual answer and do not promote the dark star.");
+        DesktopPreferences.Load(dir).SaveChoice(dir,p=>{ p.IncludeChatMemoryStars=false; p.IncludeChatWeather=false; });
+        api.Expected.Enqueue(p=>{
+            string context=Json.Serialize(Messages(p));
+            string tools=Json.Serialize(p["tools"]);
+            Check(!context.Contains("【我平时容易想起的几页日记】") && chosen.All(n=>!context.Contains(n.Text)) &&
+                !context.Contains("【本次天气页】") && tools.Contains("list_inner_diary") && tools.Contains("read_local_weather"),
+                "Disabled automatic sources omit fresh data and preserve on-demand tools");
+            return Calls(Call("choose-stars","list_inner_diary",new{page=1}));
+        });
+        api.Expected.Enqueue(p=>{
+            Check(((string)Messages(p).Last()["content"]).Contains(chosen[0].Id),"Opening the inner directory still works on demand");
+            return Speech("我翻到那一页了。");
+        });
+        await pet.SendTurnAsync("想翻翻你的旧日记吗？",None,DateTime.UtcNow,null);
     }
 
     private static async Task DiaryRecoversMissingFeeling(string dir,ChatApi api)
@@ -1121,6 +1152,8 @@ internal static class ChatToolConversationTests
         Check(await pet.ProcessDiaryAsync(false,None)==0 && pet.History.Last().MoodReview=="recorded" &&
             CompanionService.ReadState(Path.Combine(dir,"companion.json")).Character(who).Feeling.First=="心疼",
             "A grounded later reaction commits once alongside the diary, including when the writer leaves every page unchanged: "+pet.MemoryLearningStatus);
+        Check(ModelUsageLedger.Read(dir,BeijingTime.Today,null).Any(r=>r.Activity=="写新日记" && r.Step=="首次整理"),
+            "Diary writing has its own entry even when the model saved no new star");
     }
 
     private static async Task LocalObservation(string dir,ChatApi api)
@@ -1136,7 +1169,7 @@ internal static class ChatToolConversationTests
                 time=BeijingTime.FromUtc(now).ToString("yyyy-MM-dd'T'HH:mm"),temperature_2m=11.5,weather_code=61}}};
         LocalWeather.Store(dir,reading);
         api.Expected.Enqueue(p=>{
-            var system=(string)Messages(p)[0]["content"];
+            var system=Notes(p);
             Check(system.Contains("西湖区") && system.Contains("11.5℃") && system.Contains("小雨") && !system.Contains("120.1"),
                 "Normal chat sees the current place, dated observation and no coordinates with proactive weather off");
             return Calls(Call("weather","read_local_weather",new{}));
@@ -1154,7 +1187,7 @@ internal static class ChatToolConversationTests
         LocalWeather.Store(dir,reading);
         int saved=pet.History.Count;
         api.Expected.Enqueue(p=>{
-            Check(((string)Messages(p)[0]["content"]).Contains("核验城市"),"Authorized network city was offered to the chat model");
+            Check(Notes(p).Contains("核验城市"),"Authorized network city was offered to the chat model");
             permission.Set(DeviceFeature.Location,false);
             return Speech("核验城市在下雨。");
         });

@@ -60,6 +60,12 @@ namespace ZhihuPet
             return model ? UsageGrade.Autonomous : UsageGrade.Quick;
         }
         public bool ModelAgenda { get; set; }
+        public bool IncludeChatWeather { get; set; }
+        public bool IncludeChatAgenda { get; set; }
+        public bool IncludeChatMemoryStars { get; set; }
+        internal int ChatContextChoices {
+            get { return (IncludeChatWeather ? 1 : 0) | (IncludeChatAgenda ? 2 : 0) | (IncludeChatMemoryStars ? 4 : 0); }
+        }
         public bool ModelKnowledge { get; set; }
         public bool ModelBond { get; set; }
         public bool ModelInitiative { get; set; }
@@ -73,7 +79,7 @@ namespace ZhihuPet
         private string diaryReviewFrequency = "normal";
         public string DiaryReviewFrequency {
             get { return diaryReviewFrequency; }
-            set { diaryReviewFrequency = value == "manual" || value == "light" || value == "frequent" ? value : "normal"; }
+            set { diaryReviewFrequency = value == "manual" || value == "fortnightly" || value == "light" || value == "frequent" ? value : "normal"; }
         }
         private int interfaceVolume = 100;
         public int InterfaceVolume
@@ -90,6 +96,7 @@ namespace ZhihuPet
         public DesktopPreferences()
         {
             Size = 1; Topmost = true; ReadingPace = 1;
+            IncludeChatWeather = IncludeChatAgenda = IncludeChatMemoryStars = true;
             AllowPublicBrowsing = true;
             ModelSearch = ModelProfile = ModelImages = ModelAgenda = ModelKnowledge = true;
             ModelBond = ModelInitiative = ModelReadingChoice = true;
@@ -147,11 +154,16 @@ namespace ZhihuPet
     {
         internal bool AllowsOccasion(string kind)
         {
+            return AllowsOccasion(kind,false);
+        }
+
+        internal bool AllowsOccasion(string kind,bool automatic)
+        {
             var prefs = DesktopPreferences.Read(DataDirectory);
             if (prefs == null || prefs.MuteLetters) return false;
             switch (kind) {
-                case "agenda": return !prefs.MuteAgendaLetters;
-                case "weather": return !prefs.MuteWeatherLetters;
+                case "agenda": return !prefs.MuteAgendaLetters && (!automatic || prefs.IncludeChatAgenda);
+                case "weather": return !prefs.MuteWeatherLetters && (!automatic || prefs.IncludeChatWeather);
                 case "time": return !prefs.MuteTimeLetters;
                 default: return false;
             }

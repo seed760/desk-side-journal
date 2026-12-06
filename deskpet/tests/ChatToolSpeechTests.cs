@@ -65,7 +65,8 @@ internal static class ChatToolSpeechTests
         steps.Enqueue(p=>Speech(Json.Serialize(new {reply=Bad,feeling=(object)null})));
         steps.Enqueue(p=>{
             var messages=((object[])p["messages"]).Cast<Dictionary<string,object>>().ToArray();
-            Check(p.ContainsKey("tools") && ((string)messages[0]["content"]).Contains("tool_calls") &&
+            Check(p.ContainsKey("tools") && messages.Any(m=>Equals(m["role"],"user") && m["content"] is string &&
+                ((string)m["content"]).StartsWith("【本轮手记】") && ((string)m["content"]).Contains("tool_calls")) &&
                 messages.Count(m=>Equals(m["role"],"tool"))==2 && Json.Serialize(messages.Last()).Contains("data:image/png;base64,") &&
                 !Json.Serialize(messages).Contains("DSML"),"Repair must preserve native receipts and pixels without replaying call markup");
             return Call("send_image",new {id="img2"});

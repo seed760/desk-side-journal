@@ -9,6 +9,7 @@ namespace ZhihuPet
     {
         public string ProfileKey { get; set; }
         public int Tokens { get; set; }
+        public int? ChatContextChoices { get; set; }
         public long Revision { get; set; }
     }
 
@@ -30,7 +31,7 @@ namespace ZhihuPet
         {
             internal string Persona, Profile, Stamp;
             internal int Capacity, Preview, Tools, Reported, CoveredRounds;
-            internal bool CompatibilityWindow;
+            internal bool CompatibilityWindow, SameChoices;
         }
         private MeterBase meterBase;
 
@@ -99,8 +100,8 @@ namespace ZhihuPet
                 var context=Context(owner,"",Zhihu.IsConnected,Zhihu.ReadingScope,new List<MemoryNode>(),out scoped,timeline:timeline,historyLines:history);
                 var prefs=DesktopPreferences.Load(DataDirectory);
                 var agreements=AgreementsFor(owner,"",DateTime.UtcNow,prefs.AgreementBudgetTokens,history);
-                context[0]["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner,agreements))+agreements.Text;
-                context[0]["content"] += BeijingTime.ForConversation(DateTime.UtcNow);
+                TurnNotes(context)["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner,agreements,prefs:prefs))+agreements.Text;
+                TurnNotes(context)["content"] += BeijingTime.ForConversation(DateTime.UtcNow);
                 AddLiveAgenda(context);
                 var last=owner.Turns.LastOrDefault();
                 var receipt=last==null ? null : last.ContextReceipt;
@@ -110,7 +111,9 @@ namespace ZhihuPet
                     CompatibilityWindow=api.ContextWindowTokens==0 && !ContextWindowBudget.OfficialWindow(api),
                     Preview=ContextWindowBudget.MeasureMessages(context),
                     Tools=api.Snapshot().HasKey || IsLocal(CompletionEndpoint(api.BaseUrl)) ? ToolAllowance(prefs,owner) : 0,
-                    Reported=receipt!=null && receipt.Revision==state.ConversationRevision && receipt.ProfileKey==key ? receipt.Tokens : 0 };
+                    Reported=receipt!=null && receipt.Revision==state.ConversationRevision && receipt.ProfileKey==key ? receipt.Tokens : 0,
+                    // Earlier versions always attached all three sources.
+                    SameChoices=receipt!=null && (receipt.ChatContextChoices??7)==prefs.ChatContextChoices };
                 lock(usageLock) meterBase=basis;
             }
             var result=new ContextUsageSnapshot { CapacityTokens=basis.Capacity, CapacityIsEstimated=basis.CompatibilityWindow,
@@ -122,7 +125,7 @@ namespace ZhihuPet
                 }
             }
             bool hasPost=postExcerpt!=null;
-            result.IsEstimated=basis.Reported<=0 || !String.IsNullOrEmpty(draft) || hasImage || hasPost;
+            result.IsEstimated=basis.Reported<=0 || !basis.SameChoices || !String.IsNullOrEmpty(draft) || hasImage || hasPost;
             result.UsedTokens=result.IsEstimated ? basis.Preview+ContextWindowBudget.Estimate(draft)+
                 (hasImage ? ContextWindowBudget.ImageAllowance : hasPost ? ContextWindowBudget.Estimate(postExcerpt) : basis.Tools) : basis.Reported;
             return result;

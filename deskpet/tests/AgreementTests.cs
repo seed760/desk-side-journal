@@ -36,6 +36,14 @@ namespace ZhihuPet
         private static Dictionary<string,object>[] Rows(Dictionary<string,object> data,string key)
         { return ((object[])data[key]).Cast<Dictionary<string,object>>().ToArray(); }
 
+        private static string ChatNotes(Dictionary<string,object>[] messages)
+        {
+            var notes=messages[messages.Length-2];
+            Check(Equals(notes["role"],"user") && ((string)notes["content"]).StartsWith("【本轮手记】"),
+                "Current diary and agreement cues follow the replayed conversation.");
+            return (string)notes["content"];
+        }
+
         private static void StoredModelDecision(string dir,Api api)
         {
             var service=new CompanionService("我平时话少。",dir);
@@ -72,7 +80,7 @@ namespace ZhihuPet
             File.WriteAllText(path,Json.Serialize(state));
             service=new CompanionService("我平时话少。",dir);
             api.Steps.Enqueue(m=>{
-                Check(!((string)m[0]["content"]).Contains(Rule) && m.Any(x=>((string)x["content"]).Contains(Care)) &&
+                Check(!ChatNotes(m).Contains(Rule) && m.Any(x=>((string)x["content"]).Contains(Care)) &&
                     m.Any(x=>((string)x["content"]).Contains("你按自己的节奏来就好。")),
                     "The real chat sends the two original remarks with no second cue before compression");
                 return "嗯";
@@ -83,7 +91,7 @@ namespace ZhihuPet
             File.WriteAllText(path,Json.Serialize(state));
             service=new CompanionService("我平时话少。",dir);
             api.Steps.Enqueue(m=>{
-                Check(((string)m[0]["content"]).Contains(Rule) && ((string)m[0]["content"]).Contains(Care) &&
+                Check(ChatNotes(m).Contains(Rule) && ChatNotes(m).Contains(Care) &&
                     m.All(x=>!((string)x["content"]).Contains("短句的末尾只有一个句号时")),
                     "After restart the actual chat request gets the agreement without the archived originals");
                 return "晚安";
@@ -226,6 +234,22 @@ namespace ZhihuPet
                 "One click after restart completes the sweep, including low and high scores and a partial final batch.");
             Check(pet.BackfillLegacyAgreementsAsync(CancellationToken.None).GetAwaiter().GetResult()==0,
                 "An uncompressed transcript needs no agreement backfill.");
+
+            new DesktopPreferences{DiaryReviewFrequency="fortnightly"}.Save(dir);
+            state=CompanionService.ReadState(path);
+            owner=state.Character(who);
+            owner.DiaryRetryAfterUtc=null;
+            owner.DiaryLastReviewUtc=DateTime.UtcNow.AddDays(-13);
+            File.WriteAllText(path,Json.Serialize(state));
+            seen.Clear();
+            api.Steps.Enqueue(retain);
+            Check(pet.ProcessDiaryAsync(false,CancellationToken.None).GetAwaiter().GetResult()==0 && api.Steps.Count==1,
+                "Thirteen days after the last full sweep, a fortnightly check makes no model request.");
+            owner.DiaryLastReviewUtc=DateTime.UtcNow.AddDays(-14);
+            File.WriteAllText(path,Json.Serialize(state));
+            Check(pet.ProcessDiaryAsync(false,CancellationToken.None).GetAwaiter().GetResult()==0 && api.Steps.Count==0 &&
+                seen.Count==3 && CompanionService.ReadState(path).Character(who).Diary.ReviewRemaining.Count==8,
+                "After fourteen days an automatic check handles just the first three eligible pages and saves the remaining eight.");
         }
 
         private static void BrightHistory(string dir,Api api)
@@ -244,7 +268,7 @@ namespace ZhihuPet
             owner.Diary.Pages[1].Agreement=new LivingAgreement {Status="ended",Scope="daily",Kind="habit",Line="早已收回的旧称呼"};
             File.WriteAllText(path,Json.Serialize(state));
             api.Steps.Enqueue(m=>{
-                var prompt=(string)m[0]["content"];
+                var prompt=ChatNotes(m);
                 Check(prompt.Contains("今天还适用的习惯") && prompt.Contains("我曾经编了花环0") &&
                     Enumerable.Range(1,4).All(i=>prompt.Contains("我曾经编了花环"+i)) &&
                     prompt.Contains("当时的约定已经结束") && !prompt.Contains("早已收回的旧称呼"),
@@ -287,7 +311,7 @@ namespace ZhihuPet
             foreach (int budget in new[]{480,1200,2400}) {
                 DesktopPreferences.Load(dir).SaveChoice(dir,p=>p.AgreementBudgetTokens=budget);
                 api.Steps.Enqueue(m=>{
-                    string prompt=(string)m[0]["content"];
+                    string prompt=ChatNotes(m);
                     Check(owner.Diary.Pages.Count(p=>prompt.Contains(p.Agreement.Line))==counts[budget],
                         "Normal chat sends the same number of actual daily cues as the letter at "+budget);
                     return "嗯。";
@@ -406,12 +430,13 @@ namespace ZhihuPet
             add(2,"u1","user",words); add(2,"a1","assistant","这段原回答应该跟问题一起移除");
             add(4,"u2","user",new string('蓝',520)); add(4,"a2","assistant","第二轮");
             add(6,"u3","user","再坐一会。"); add(6,"a3","assistant","嗯。");
+            context.Add(message("user","【本轮手记】"));
             context.Add(message("user","这是一份主动开口决定。"));
             int all=ContextWindowBudget.MeasureMessages(context);
             Check(CompanionService.FitOpportunityAgreements(owner,world,context,history,"",now,480,all).Pages.Count==0 && history.Count==6,
                 "There is enough room for the genuine original quote; the letter does not repeat the cue.");
             var catalog=CompanionService.FitOpportunityAgreements(owner,world,context,history,"",now,480,all-1);
-            Check(catalog.Pages.Single().Id==page.Id && context[0]["content"].Contains(cue) && context.All(m=>!m["content"].Contains(words)) &&
+            Check(catalog.Pages.Single().Id==page.Id && CompanionService.TurnNotes(context)["content"].Contains(cue) && context.All(m=>!m["content"].Contains(words)) &&
                 history.Select(h=>h.EvidenceId).SequenceEqual(new[]{"u3","a3"}) && ContextWindowBudget.MeasureMessages(context)<=all-1,
                 "Dropping the original restores the cue; if the extra cue crosses the limit, another whole older round leaves first.");
             var toolOnly=new AgreementSelection {PermissionRevision=service.Zhihu.Revision};

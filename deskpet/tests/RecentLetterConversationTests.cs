@@ -318,6 +318,25 @@ namespace ZhihuPet
             await WaitingCases(root);
             await WebsiteWait(root);
             await SilentFeelings(root);
+            using (var f=new Fixture(Path.Combine(root,"optional-context"))) {
+                const string star="小沙漏倒过来要数七十下";
+                const string item="校对纸壳上的脚注";
+                f.Pair(TimeSpan.FromMinutes(4));
+                f.Edit(p=>p.Memories.Add(new MemoryNode{Id="hourglass",Text=star,Source="旧手记",Kind=MemoryKind.Shared,
+                    UpdatedUtc=f.Now,NotebookScore=84,NotebookScoreReason="惦记的小事。"}));
+                new AgendaStore(f.Dir).Add(item,null,DateTimeOffset.UtcNow);
+                var first=await f.Opportunity();
+                Check(first!=null && f.LastInput.Contains(star) && f.LastInput.Contains(item) && f.LastInput.Contains("【本次天气页】") &&
+                    f.Reader.MarkShown(first),"New and migrated journals attach enabled material to delivered letters");
+                var prefs=DesktopPreferences.Load(f.Dir);
+                prefs.IncludeChatWeather=prefs.IncludeChatAgenda=prefs.IncludeChatMemoryStars=false;
+                prefs.Save(f.Dir);
+                f.Now=f.Now.AddMinutes(16); f.Online(16);
+                f.WaitDecision="{\"choice\":\"quiet\",\"response\":\"unknown\",\"keep_waiting\":true,\"mood\":null,\"rapport\":null}";
+                Check(await f.Opportunity()==null && f.LastInput.Contains("online_wait_minutes") &&
+                    !f.LastInput.Contains(star) && !f.LastInput.Contains(item) && !f.LastInput.Contains("【本次天气页】") &&
+                    !f.LastInput.Contains("暂无可用天气地点"),"Waiting and the regular letter both honor disabled automatic sources");
+            }
             using (var f=new Fixture(Path.Combine(root,"ordinary-opportunity"))) {
                 f.Pair(TimeSpan.FromMinutes(40),"等我下次来试那枚纸扣。",Answer,(q,a)=>q.PictureId=Guid.NewGuid().ToString("N"));
                 f.Pair(TimeSpan.FromMinutes(5),Question,"刚夹好了。\n还没显示的后半句",(q,a)=>ChatReplyBubbles.Store(a,a.Content.Split('\n')));

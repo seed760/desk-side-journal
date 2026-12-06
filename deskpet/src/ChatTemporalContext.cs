@@ -25,7 +25,7 @@ namespace ZhihuPet
         internal string Label(string speaker, DateTime? utc, string body)
         { return "【手记·" + speaker + "｜" + Stamp(utc) + "】\n" + body; }
 
-        internal string Current(string body) { return Label("本轮用户发送",sentAt,body); }
+        internal string Current(string body) { return Label("用户发送",sentAt,body); }
 
         private static readonly Regex Awake = new Regex(@"(?:^|[，,。！!？?\s]|[啦了呀])(?:我(?:自己)?)?(?:刚刚|早就|已经|刚|早|才)?(?:睡醒了|醒来?了|起床了)(?:[呀啊啦哦呢吧，,。！!\s]|$)");
         private static readonly Regex NapCorrection = new Regex(@"(?:这是|那是|那叫|我说的是|我说的只是|我是说|只是|就是)\s*(?:午睡|午觉)");

@@ -56,7 +56,7 @@ namespace ZhihuPet
                     }
                     string input = json.Serialize(new { start, page, status, recent_thought = last==null || last.Entry==null ? null : last.Entry.Reflection,
                         recently_visited = trail.ToArray(), reading_archive = archive });
-                    string raw = await runModel(model, BrowseInstruction + BeijingTime.ForConversation(clock()), input, 384, token).ConfigureAwait(false);
+                    string raw = await runModel(model,BrowseInstruction+BeijingTime.ForConversation(clock()),input,384,token,"浏览与选帖").ConfigureAwait(false);
                     lock (gate) {
                         CheckReadingBrowser(visit, model, signed, signedGrant, token);
                         // The model has now received this actual excerpt. Keep its source even if

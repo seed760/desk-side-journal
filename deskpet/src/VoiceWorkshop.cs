@@ -223,7 +223,7 @@ namespace ZhihuPet
                 "只返回一个 JSON 对象，options 有三个对象，每个对象的 line 是回应原句（限90字），habit 是表达习惯（限60字）。";
             string raw = await RunModelTaskAsync(request.Profile, instruction,
                 Serializer().Serialize(new { scene = scene.Label, situation = scene.Condition, line = scene.Line }),
-                600, token, true, personaId).ConfigureAwait(false);
+                600, token, true, personaId,usageStep:"口吻试演").ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (!Access(s => s.Characters.Any(p => p.Id == personaId && p.Prompt == request.Prompt)))
                 throw new OperationCanceledException("这份人设刚有变动，请重新试演。");

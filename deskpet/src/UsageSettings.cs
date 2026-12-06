@@ -16,6 +16,7 @@ namespace ZhihuPet
             var intro = Paper.Text("为每件事选一种方式，点选即保存。", 12, Paper.Soft);
             intro.Margin = new Thickness(0, 3, 0, 12);
             form.Children.Add(intro);
+            BuildModelUsageLedger(form);
 
             var web = UsageGroup(form, "联网与图片");
             GradeRow(web, "公开搜索", p => p.SearchGrade, (p, v) => p.SearchGrade = v,
@@ -56,6 +57,16 @@ namespace ZhihuPet
             BinaryRow(notebook, "待办文字整理", p => p.ModelAgenda, (p, v) => p.ModelAgenda = v,
                 "本机整理", "智能整理", "用本机规则把交代拆成草稿，加入前可编辑。",
                 "复杂交代可交给模型拆分。已有待办和简单倒计时由本机处理。");
+            var context = UsageGroup(form, "聊天和来信随附的资料");
+            BinaryRow(context, "天气", p => p.IncludeChatWeather, (p,v) => p.IncludeChatWeather=v,
+                "不自动带入", "自动带入", "需要天气时，她仍可按已有权限调用天气工具。",
+                "把天气页已有的地点和天气带进聊天；来信还要开启天气话题。", ScheduleContextRead);
+            BinaryRow(context, "待办清单", p => p.IncludeChatAgenda, (p,v) => p.IncludeChatAgenda=v,
+                "不自动带入", "自动带入", "停止随聊天和来信附上清单，手记里的待办和到期提醒照常使用。",
+                "把手记里的当前待办一并发给模型；来信还要开启待办话题。", ScheduleContextRead);
+            BinaryRow(context, "内圈记忆星", p => p.IncludeChatMemoryStars, (p,v) => p.IncludeChatMemoryStars=v,
+                "不自动带入", "自动带入", "需要回想时她仍可主动翻日记。相处约定沿用下方的篇幅设置。",
+                "随聊天和来信附上一份内圈记忆短目录。", ScheduleContextRead);
             var diary = UsageGroup(form, "她的日记本");
             var budgets = DesktopPreferences.AgreementBudgets;
             UsageRow(diary, "每轮约定篇幅", p => Array.IndexOf(budgets, p.AgreementBudgetTokens),
@@ -65,13 +76,13 @@ namespace ZhihuPet
                     "约定较多时，每轮可带入最多约 1200 token 的相关短句。",
                     "每轮为约定短句留出最多约 2400 token，只按实际带入的内容占用上下文。" },
                 ScheduleContextRead);
-            var frequencies = new[] { "manual", "light", "normal", "frequent" };
+            var frequencies = new[] { "manual", "fortnightly", "light", "normal", "frequent" };
             var lastUsage=service.LastCatalogUsage();
             if (lastUsage!=null) diary.Children.Add(Paper.Text(lastUsage,12,Paper.Soft));
             UsageRow(diary, "回看旧日记", p => Array.IndexOf(frequencies, p.DiaryReviewFrequency),
                 (p, i) => p.DiaryReviewFrequency = frequencies[i],
-                new[] { "仅手动", "每周", "每天", "每六小时" },
-                new[] { "点「现在整理」可分批看完这轮旧页。", "每隔七天开始一轮，在线时分批接着看。",
+                new[] { "仅手动", "每两周", "每周", "每天", "每六小时" },
+                new[] { "点「现在整理」可分批看完这轮旧页。", "一轮看完后等十四天，在线时每批最多回看三页。", "每隔七天开始一轮，在线时分批接着看。",
                     "每隔一天开始一轮，在线时分批接着看。", "每隔六小时开始一轮，在线时分批接着看。" });
             var note = Paper.Text("还没有分数的旧手记会分批重读。上面的频率控制日记的回顾、调分和连线。压缩时她核对将移出的约定，早期压过的记录或需要来源授权的原话可点「补查旧约定」。", 12, Paper.Soft);
             diary.Children.Add(note);

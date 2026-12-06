@@ -133,7 +133,7 @@ namespace ZhihuPet
                 timeline:new ChatTemporalContext(DateTime.UtcNow),historyLines:lines);
             var usage=DesktopPreferences.Load(DataDirectory);
             var agreements=AgreementsFor(owner,"",DateTime.UtcNow,usage.AgreementBudgetTokens,lines);
-            messages[0]["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner,agreements))+agreements.Text+BeijingTime.ForConversation(DateTime.UtcNow);
+            TurnNotes(messages)["content"]+=CloseDiaryContext(BringCloseDiaryPages(owner,agreements,prefs:usage))+agreements.Text+BeijingTime.ForConversation(DateTime.UtcNow);
             AddLiveAgenda(messages);
             int before=ContextWindowBudget.MeasureMessages(messages);
             int newTool=0;
@@ -208,11 +208,13 @@ namespace ZhihuPet
             var result=await WriteTopicsAsync(owner,api,removed,removed.Last().EndIndex,summarize,token).ConfigureAwait(false);
             var discarded=new HashSet<Dictionary<string,string>>(removed.Select(l=>l.Message));
             var old=lines.PreviousSummary;
-            int at=context.IndexOf(old??removed[0].Message);
             if (old!=null) discarded.Add(old);
             context.RemoveAll(discarded.Contains);
             var next=ContinuityMessage(owner,result,lines.Query,lines);
-            if (next!=null) context.Insert(at,next);
+            if (next!=null) {
+                var lastKept=lines.LastOrDefault(l=>!discarded.Contains(l.Message));
+                context.Insert(lastKept==null ? 1 : context.IndexOf(lastKept.Message)+1,next);
+            }
             total=ContextWindowBudget.MeasureMessages(context)+reserved;
             if (total>limit) throw new InvalidOperationException("整理后本次输入仍超过模型窗口。请缩短本次消息，或选择窗口更大的模型。");
             RecordContextEstimate(owner.Id,api,total);

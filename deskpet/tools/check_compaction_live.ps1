@@ -24,7 +24,7 @@ using System.Web.Script.Serialization;
 public sealed class CompactionLiveMeter : HttpClientHandler {
     public long Input, Output, Cached;
     public int Calls;
-    public List<string> Systems = new List<string>();
+    public List<string> TurnNotes = new List<string>();
     public string LastContent;
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
         if (request.RequestUri.Scheme!="https" || request.RequestUri.Host!="api.deepseek.com" ||
@@ -36,7 +36,13 @@ public sealed class CompactionLiveMeter : HttpClientHandler {
         var serializer=new JavaScriptSerializer();
         var data=(Dictionary<string,object>)serializer.DeserializeObject(await request.Content.ReadAsStringAsync().ConfigureAwait(false));
         var messages=(object[])data["messages"];
-        Systems.Add(Convert.ToString(((Dictionary<string,object>)messages[0])["content"]));
+        foreach (var message in messages.Cast<Dictionary<string,object>>()) {
+            var text=message["content"] as string;
+            if (Equals(message["role"],"user") && text!=null && text.StartsWith("【本轮手记】\n",StringComparison.Ordinal)) {
+                TurnNotes.Add(text);
+                break;
+            }
+        }
         var response=await base.SendAsync(request,token).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Official endpoint returned HTTP "+(int)response.StatusCode);
         var result=(Dictionary<string,object>)serializer.DeserializeObject(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
@@ -241,11 +247,11 @@ try {
         foreach ($agreement in $agreements) { Write-Output ('Agreement {0}/{1}: {2}' -f $agreement['Scope'],$agreement['Status'],$agreement['Line']) }
         $daily=@($agreements | Where-Object { $_['Status'] -eq 'active' -and $_['Scope'] -eq 'daily' })
         $service=New-FixtureService $path
-        $count=$meter.Systems.Count
+        $count=$meter.TurnNotes.Count
         $before=@($meter.Calls,$meter.Input,$meter.Output,$meter.Cached)
         $reply=$service.SendAsync('晚安',$ct).GetAwaiter().GetResult()
         Usage 'goodnight after restart' $before
-        $actual=@($meter.Systems | Select-Object -Skip $count)
+        $actual=@($meter.TurnNotes | Select-Object -Skip $count)
         $inPrompt=@($daily | Where-Object {
             $line=$_['Line']
             @($actual | Where-Object {

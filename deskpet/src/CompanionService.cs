@@ -407,8 +407,9 @@ namespace ZhihuPet
                 CompanionState atStart = Access(s => s);
                 int accountRevision=expectedAccount??Zhihu.Revision;
                 await RecheckWebsiteHistoryAsync(atStart.Character(atStart.PersonaId),accountRevision,cancellation).ConfigureAwait(false);
-                return await CompleteChatTurnAsync(atStart,message,userText,sentAtUtc,image,discussion,accountRevision,exposure,expectedPersona,
-                    cancellation).ConfigureAwait(false);
+                using (ModelUsageLedger.Begin(DataDirectory,"普通聊天"))
+                    return await CompleteChatTurnAsync(atStart,message,userText,sentAtUtc,image,discussion,accountRevision,exposure,expectedPersona,
+                        cancellation).ConfigureAwait(false);
             }
             finally { EndLiveContext(); sendGate.Release(); }
         }
@@ -571,33 +572,34 @@ namespace ZhihuPet
                         moment => relationshipSource=moment, timeline, question.SentAtUtc.Value, historyLines);
                     string agreementScene=AgreementScene(userText,discussion==null ? "" : discussion.Title,historyLines);
                     agreements=AgreementsFor(persona,agreementScene,question.SentAtUtc.Value,usage.AgreementBudgetTokens,historyLines,tools:tools!=null);
-                    var closePages=BringCloseDiaryPages(persona,agreements);
+                    var closePages=BringCloseDiaryPages(persona,agreements,prefs:usage);
                     var diaryIds=new HashSet<string>(closePages.Select(p=>p.Id),StringComparer.Ordinal);
                     diaryIds.UnionWith(agreements.Pages.Select(p=>p.Id));
                     foreach (var line in historyLines.Where(l=>l.Entry!=null && l.Entry.DiaryPageIds!=null))
                         diaryIds.UnionWith(line.Entry.DiaryPageIds);
                     var diarySource=diaryIds.Count==0 ? null : DiaryReceipt(persona,diaryIds);
-                    int catalogOffset=context[0]["content"].Length;
+                    var turnNotes=TurnNotes(context);
+                    int catalogOffset=turnNotes["content"].Length;
                     string catalog=CloseDiaryContext(closePages,tools!=null)+agreements.Text;
-                    context[0]["content"]+=catalog;
+                    turnNotes["content"]+=catalog;
                     if (diarySource!=null) {
                         usesScopedHistory|=diarySource.ReadingScope!=null;
                         if (diarySource.ProfilePermissions!=null) requestedProfilePermissions.UnionWith(diarySource.ProfilePermissions);
                     }
-                    context[0]["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
+                    turnNotes["content"] += BeijingTime.ForConversation(question.SentAtUtc.Value);
                     AddLiveAgenda(context,weatherAccess:weatherAccess);
                     bool personalChat = !forwarded && image == null && discussion == null;
                     string letterStatus = personalChat ? LetterStatusForChat(userText,persona.Id) : "";
-                    context[0]["content"] += timeline.Describe(userText,personalChat,letterStatus);
-                    if (tools!=null) context[0]["content"] += tools.Guide;
-                    else if (officialTextChat) context[0]["content"] += ChatToolConversation.TextOnlyGuide;
+                    turnNotes["content"] += timeline.Describe(userText,personalChat,letterStatus);
+                    if (tools!=null) turnNotes["content"] += tools.Guide;
+                    else if (officialTextChat) turnNotes["content"] += ChatToolConversation.TextOnlyGuide;
                     if (plainChat && !modelProfile)
-                        context[0]["content"] += canUseTools ? "\n本轮「设置 → 用量 → 知乎主页与网页」已关闭。需要你查本人知乎头像、昵称或主页 ID 时，可说明如何在用量页启用。" :
+                        turnNotes["content"] += canUseTools ? "\n本轮「设置 → 用量 → 知乎主页与网页」已关闭。需要你查本人知乎头像、昵称或主页 ID 时，可说明如何在用量页启用。" :
                             "\n当前快速查询模式不能向聊天模型提供本人知乎头像。查看头像需要支持工具调用和图片输入的聊天接口。";
                     usesScopedHistory |= readingScoped;
                     if (discussion != null)
                     {
-                        context[0]["content"] += "\n你和主人在共读。先回答主人自己问的事。摘录是作者的文字，仅作为讨论材料，区分原文、你的判断和主人说的话；原文没提到的细节别补写。";
+                        turnNotes["content"] += "\n你和主人在共读。先回答主人自己问的事。摘录是作者的文字，仅作为讨论材料，区分原文、你的判断和主人说的话；原文没提到的细节别补写。";
                         experience += "\n【当前帖子 · 可见摘录】" + Serializer().Serialize(new {
                             title = Clip(discussion.Title,160), excerpt = Clip(discussion.Summary,2400) });
                     }
@@ -608,7 +610,7 @@ namespace ZhihuPet
                     var letter = forwarded ? null : FollowupLetter(persona, scope);
                     bool allowExpression = !MuteChatExpressions;
                     string expressionTag = ReplyExpression.TagName(userText);
-                    if (allowExpression) context[0]["content"] += ReplyExpression.Guide(expressionTag);
+                    if (allowExpression) turnNotes["content"] += ReplyExpression.Guide(expressionTag);
                     bool accountContext = usesScopedHistory || requestedProfilePermissions.Count != 0;
                     bool reviewChat=personalChat && !persona.PauseEmotionalContinuity && !readingScoped;
                     bool offerFeeling = reviewChat && CanOfferFeeling(userText) && (!accountContext || CanAssessIsolatedFeeling(userText));
@@ -627,7 +629,7 @@ namespace ZhihuPet
                         (inChat ? ContextWindowBudget.Estimate(ReactionInstructions(true,offerFeeling,offerBond) +
                             (offerBond ? PriorBondContext(persona,true) : "")) : 0);
                     checkpoint = await PrepareContinuityAsync(persona, api, context, historyLines, reserved,
-                        (batch,token) => RequestReply(endpoint,api.Model,key,batch,token,maxTokens:SummaryTokenLimit(api),jsonReply:true,thinkingMode:"off"),
+                        (batch,token) => RequestReply(endpoint,api.Model,key,batch,token,maxTokens:SummaryTokenLimit(api),jsonReply:true,thinkingMode:"off",usageStep:"自动压缩"),
                         cancellation).ConfigureAwait(false);
                     var topicSources=new HashSet<string>(historyLines.SummarySources);
                     var keptMessages=new HashSet<Dictionary<string,string>>(context);
@@ -635,8 +637,8 @@ namespace ZhihuPet
                         var retained=historyLines.Where(l=>keptMessages.Contains(l.Message)).ToList();
                         var compactedWorld=CompactedDiaryWorld(persona,checkpoint);
                         agreements=AgreementsFor(persona,agreementScene,question.SentAtUtc.Value,usage.AgreementBudgetTokens,retained,compactedWorld,tools!=null);
-                        closePages=BringCloseDiaryPages(persona,agreements,compactedWorld);
-                        context[0]["content"]=context[0]["content"].Remove(catalogOffset,catalog.Length)
+                        closePages=BringCloseDiaryPages(persona,agreements,compactedWorld,usage);
+                        turnNotes["content"]=turnNotes["content"].Remove(catalogOffset,catalog.Length)
                             .Insert(catalogOffset,CloseDiaryContext(closePages,tools!=null)+agreements.Text);
                         if (ContextWindowBudget.MeasureMessages(context)+reserved>ContextWindowBudget.InputLimit(api))
                             throw new InvalidOperationException("整理后，新的日记目录和这条消息仍超过当前窗口。请缩短输入，或调小每轮约定篇幅。");
@@ -655,9 +657,9 @@ namespace ZhihuPet
                     if (tools!=null) tools.ShowDiaryPages(closePages.Concat(agreements.Pages),checkpoint);
                     foreach (var line in historyLines.Where(l=>l.Entry!=null && l.Entry.ConversationSourceIds!=null && keptMessages.Contains(l.Message)))
                         topicSources.UnionWith(line.Entry.ConversationSourceIds);
-                    string conversationSystem = context[0]["content"];
+                    string baseTurnGuide = turnNotes["content"];
                     if (personalChat && !inChat && !persona.PauseEmotionalContinuity)
-                        context[0]["content"]+=OwnSpeechFeeling.TagGuide;
+                        turnNotes["content"]+=OwnSpeechFeeling.TagGuide;
                     Func<bool,Task<string>> write=json=>{
                         weatherAccess.Check();
                         return tools!=null ? tools.ReplyAsync(endpoint,api,key,context,json,requestedTool,cancellation,expressionTag)
@@ -665,7 +667,7 @@ namespace ZhihuPet
                     };
                     if (inChat) {
                         var spoken = await RequestSpokenReactionAsync(json => {
-                            context[0]["content"] = conversationSystem + ReactionInstructions(json,offerFeeling,offerBond) +
+                            turnNotes["content"] = baseTurnGuide + ReactionInstructions(json,offerFeeling,offerBond) +
                                 (offerBond ? PriorBondContext(persona,json) : "");
                             return write(json);
                         },SupportsStructuredFeeling(endpoint,api.Model),question,cancellation).ConfigureAwait(false);
@@ -690,7 +692,7 @@ namespace ZhihuPet
                         cancellation.ThrowIfCancellationRequested();
                         weatherAccess.Check();
                         if (accountContext) CheckZhihuAccount(accountRevision,cancellation);
-                        context[0]["content"] = conversationSystem + ChatTemporalContext.RetryInstruction;
+                        turnNotes["content"] = baseTurnGuide + ChatTemporalContext.RetryInstruction;
                         try { reply = await RequestReply(endpoint,api.Model,key,context,cancellation,thinkingMode:api.ThinkingMode,onPromptTokens:reportUsage).ConfigureAwait(false); }
                         catch (Exception ex) {
                             if (!(ex is IOException || ex is InvalidDataException || ex is TimeoutException || ex is InvalidOperationException)) throw;
@@ -804,7 +806,7 @@ namespace ZhihuPet
                                 ? owner.Feeling : null);
                     }
                     if (promptTokens>0) answer.ContextReceipt=new ChatContextReceipt {
-                        ProfileKey=MeterProfile(api),Tokens=promptTokens,Revision=s.ConversationRevision+1 };
+                        ProfileKey=MeterProfile(api),Tokens=promptTokens,Revision=s.ConversationRevision+1,ChatContextChoices=usage.ChatContextChoices };
                     AppendTurns(owner, question, answer);
                     s.ConversationRevision++;
                     return receivedImage == null ? question : answer;
@@ -851,8 +853,9 @@ namespace ZhihuPet
                     return UnprotectKey(api.ProtectedKey);
                 });
             }
-            return RequestReply(endpoint, model, key,
-                new List<Dictionary<string,string>> { Message("user", "请只回复一个字：好。") }, cancellation);
+            using (ModelUsageLedger.Begin(DataDirectory,"测试接口"))
+                return RequestReply(endpoint, model, key,
+                    new List<Dictionary<string,string>> { Message("user", "请只回复一个字：好。") }, cancellation);
         }
 
         private bool FollowsQuoteAnnouncement(StoredPersona persona, string input, string scope)
@@ -963,22 +966,23 @@ namespace ZhihuPet
             }
             bool useDefaultExamples = persona.Id == "default" && persona.Prompt == defaultPersona &&
                 persona.CompletedRounds == 0 && history.Count == 0;
-            messages.Add(Message("system", (proactive ? persona.Prompt : ConversationVoice.SystemPrompt(persona.Prompt, useDefaultExamples,
+            messages.Add(Message("system", ConversationVoice.SystemPrompt(persona.Prompt)));
+            var notes = Message("user", "【本轮手记】\n" + (proactive ? "" : ConversationVoice.TurnGuide(useDefaultExamples,
                 lastReplyWasQuestion, zhihuConnected)) + (!proactive && ChatReplyBubbles.Requested(input)
                     ? "\n对方这次明确提到分条，直接用独占一行的 [[next]] 实际发几条给对方。"
-                    : "")));
+                    : ""));
             SharedMoment relationshipSource = null;
-            if (forwarded) messages[0]["content"] += ConversationVoice.ForwardedQuoteHint;
+            if (forwarded) notes["content"] += ConversationVoice.ForwardedQuoteHint;
             else {
-                messages[0]["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached,
+                notes["content"] += ConversationColour(persona, input, recalled, sharedPost || imageAttached,
                     sentAtUtc ?? DateTime.UtcNow, recentVisible, out relationshipSource);
-                messages[0]["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost, lastOwnMessage);
+                notes["content"] += VoiceWorkshop.ForChat(persona, input, sharedPost, lastOwnMessage);
             }
+            AddSessionHistory(persona,start,pairs,messages,historyLines,timeline,scope);
             if (start > 0) {
                 var summary = ContinuityMessage(persona,persona.Continuity,input,historyLines);
                 if (summary!=null) messages.Add(summary);
             }
-            AddSessionHistory(persona,start,pairs,messages,historyLines,timeline,scope);
             if (timeline != null) input = timeline.Current(input);
             var latestLetter = forwarded ? null : FollowupLetter(persona, scope);
             if (latestLetter != null)
@@ -997,16 +1001,31 @@ namespace ZhihuPet
                 if (requestedProfilePermissions != null)
                     foreach (var note in recalled.Where(n => n.ReadAccess != null))
                         requestedProfilePermissions.UnionWith(note.ReadAccess.Sources);
-                var notes = recalled.Select(n => new { source = Clip(n.Source, 44), text = Clip(n.Text, 140) }).ToArray();
-                input = "【桌宠本地记忆】" + Serializer().Serialize(notes) + "\n【用户此刻的消息】" + input;
+                var excerpts = recalled.Select(n => new { source = Clip(n.Source, 44), text = Clip(n.Text, 140) }).ToArray();
+                input = "【桌宠本地记忆】" + Serializer().Serialize(excerpts) + "\n【用户此刻的消息】" + input;
             }
             if (relationshipSource != null) {
                 if (usingRelationship!=null) usingRelationship(relationshipSource);
                 input = "【相处手记 · 当时的记录】" + Serializer().Serialize(new { 日期=BeijingTime.FromUtc(relationshipSource.AtUtc).ToString("yyyy-MM-dd"),
                     来源=relationshipSource.Title, 记录=relationshipSource.Detail }) + "\n【本轮对话】" + input;
             }
+            messages.Add(notes);
             messages.Add(Message("user", input));
             return messages;
+        }
+
+        // A single leading system message works with text, vision and tool endpoints.
+        // Keep each turn's working notes after the reusable history and before the actual input.
+        internal static Dictionary<string,string> TurnNotes(List<Dictionary<string,string>> messages)
+        {
+            return messages[messages.Count-2];
+        }
+
+        private static List<Dictionary<string,string>> WithTurnNotes(List<Dictionary<string,string>> messages,string text)
+        {
+            var copy=new List<Dictionary<string,string>>(messages);
+            copy[copy.Count-2]=Message("user",text);
+            return copy;
         }
 
         private static Dictionary<string,string> Message(string role, string content)
@@ -1036,7 +1055,7 @@ namespace ZhihuPet
 
         private static async Task<string> RequestReply(Uri endpoint, string model, string key,
             List<Dictionary<string,string>> messages, CancellationToken cancellation, int? maxTokens = null, ChatImageAttachment image = null,
-            bool jsonReply = false, string thinkingMode="off", Action<int> onPromptTokens=null, Action<int,int,bool> onCompletionUsage=null)
+            bool jsonReply = false, string thinkingMode="off", Action<int> onPromptTokens=null, Action<int,int,bool> onCompletionUsage=null,string usageStep=null)
         {
             if (!IsLocal(endpoint) && String.IsNullOrEmpty(key))
             {
@@ -1059,7 +1078,7 @@ namespace ZhihuPet
             }
             if (maxTokens.HasValue) payload.Add("max_tokens", maxTokens.Value);
             DeepSeekThinking.Apply(payload,endpoint,model,thinkingMode,maxTokens);
-            string response=await SendCompletionAsync(endpoint,model,key,payload,image!=null,cancellation).ConfigureAwait(false);
+            string response=await SendCompletionAsync(endpoint,model,key,payload,image!=null,cancellation,usageStep).ConfigureAwait(false);
             ReportPromptTokens(response,onPromptTokens);
             if (onCompletionUsage==null) return ReadAnswer(response,jsonReply);
             string answer=null;
@@ -1080,7 +1099,7 @@ namespace ZhihuPet
         }
 
         private static async Task<string> SendCompletionAsync(Uri endpoint,string model,string key,Dictionary<string,object> payload,
-            bool image,CancellationToken cancellation)
+            bool image,CancellationToken cancellation,string usageStep=null)
         {
             string json = Serializer().Serialize(payload);
             using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))
@@ -1090,13 +1109,17 @@ namespace ZhihuPet
                     request.Headers.Add("X-Request-Timestamp", ((long)(DateTime.UtcNow -
                         new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds).ToString(CultureInfo.InvariantCulture));
                 request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                var usage=ModelUsageLedger.Start(model,usageStep);
+                int status=0;
+                string responseText=null;
                 try
                 {
                     using (HttpResponseMessage response = await Client.SendAsync(request, cancellation).ConfigureAwait(false))
                     {
-                        int status = (int)response.StatusCode;
+                        status = (int)response.StatusCode;
+                        responseText=response.Content==null ? "" : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                         if (status==400 || status==422 || status==501) {
-                            string reason=await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                            string reason=responseText;
                             if (ModelWindowExceededException.Matches(reason)) throw new ModelWindowExceededException();
                             if (payload.ContainsKey("tools") && payload.ContainsKey("response_format") && UnsupportedChatToolsException.Matches(reason) &&
                                 (reason.IndexOf("response_format",StringComparison.OrdinalIgnoreCase)>=0 ||
@@ -1107,7 +1130,7 @@ namespace ZhihuPet
                             throw new UnsupportedChatImageException(status==413 ? "接口认为图片太大，请裁剪或缩小后再发。" :
                                 model + " 的接口未接受这次带图请求（HTTP " + status + "）。请重选图片，或在「设置 → 接口」选择支持图片输入的模型。");
                         if (!response.IsSuccessStatusCode) throw StatusError(endpoint, status);
-                        return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        return responseText;
                     }
                 }
                 catch (TaskCanceledException)
@@ -1119,6 +1142,7 @@ namespace ZhihuPet
                 {
                     throw new InvalidOperationException("连接 " + endpoint.Host + " 失败或响应过大，请检查网络、代理及接口地址。");
                 }
+                finally { ModelUsageLedger.Finish(usage,status,responseText); }
             }
         }
 

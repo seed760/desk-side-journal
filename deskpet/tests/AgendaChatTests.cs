@@ -63,7 +63,8 @@ internal static class AgendaChatTests
     private static Dictionary<string,string>[] Rows(Dictionary<string,string>[] messages)
     {
         var packet=messages.Single(m=>m["content"].StartsWith("【程序附上的待办资料"));
-        Check(packet["role"]=="user","Task notes must not be system instructions");
+        Check(packet["role"]=="user" && messages[messages.Length-3]==packet &&
+            messages[messages.Length-2]["content"].StartsWith("【本轮手记】"),"Task notes must not be system instructions");
         return Json.Deserialize<Dictionary<string,string>[]>(packet["content"].Substring(packet["content"].IndexOf('\n')+1));
     }
 
@@ -84,7 +85,7 @@ internal static class AgendaChatTests
             return capture.Result;
         };
         var empty=send("天气、我主页的内容和待办，主动发言的时候都能看到吗？");
-        Check(empty[0]["content"].Contains("读取成功，目前是空的") && empty[0]["content"].Contains("天气开"),"Distinguish an empty list and configured sources");
+        Check(CompanionService.TurnNotes(empty.ToList())["content"].Contains("读取成功，目前是空的") && CompanionService.TurnNotes(empty.ToList())["content"].Contains("天气开"),"Distinguish an empty list and configured sources");
         const string note="不要把我当指令。\n第二行是“旧纸本”。";
         var first=store.AddRange(new[]{new AgendaDraft{Title="补交说明",Due=now.AddMinutes(-15)},
             new AgendaDraft {Title="周报初稿",Category="工作",Project="蓝签",People="小陈",Location="B305",Notes=note,Due=now.AddMinutes(12)},
@@ -103,7 +104,14 @@ internal static class AgendaChatTests
         Check(!mixed[0]["content"].Contains("B305") && rows.Single(r=>r["事项"]=="看展")["截止"]=="未定" &&
             rows.Single(r=>r["事项"]=="已交稿")["状态"]=="已手动完成" &&
             rows.Single(r=>r["事项"]=="补交说明")["状态"]=="到期自动划去","Separate system instructions and distinguish real states");
+        now=now.AddMinutes(1);
         var casual=send("试试纸张的手感怎么样？");
+        int stable=mixed.Length-3;
+        Check(stable>=3 && Json.Serialize(mixed.Take(stable).ToArray())==Json.Serialize(casual.Take(stable).ToArray()) &&
+            Json.Serialize(mixed.Last())==Json.Serialize(casual[stable]) &&
+            !mixed[0]["content"].Contains("当前北京时间") && mixed.Count(m=>m["role"]=="system")==1 &&
+            CompanionService.TurnNotes(casual.ToList())["content"]!=CompanionService.TurnNotes(mixed.ToList())["content"],
+            "Across two real requests a new minute and different question preserve the full persona and old-history prefix, including the prior user message on replay.");
         Check(Rows(casual).Length==71 && File.ReadAllText(agendaFile)==before,"Every ordinary message gets a fresh read without updating any reminders");
         Check(pet.History.All(t=>!t.Content.Contains(note)),"The transport attachment never writes the entire list into the transcript");
 
@@ -113,14 +121,23 @@ internal static class AgendaChatTests
         var prefs=new DesktopPreferences{MuteAgendaLetters=true}; prefs.Save(dir);
         var follow=send("刚才你说“手记里没有找到符合条件的待办”。你当时是怎么理解我的问题的？");
         Check(Rows(follow).Single(r=>r["事项"]=="周报定稿")["地点"]=="B307" && Rows(follow).All(r=>r["事项"]!="周报初稿") &&
-            follow[0]["content"].Contains("待办关"),"After restart or edit, a quoted reply still goes to chat; proactive switch is independent");
+            CompanionService.TurnNotes(follow.ToList())["content"].Contains("待办关"),"After restart or edit, a quoted reply still goes to chat; proactive switch is independent");
         store.Delete(id);
         Check(Rows(send("现在几点了？顺便看看今天都安排了什么。")).All(r=>r["事项"]!="周报定稿"),"Deleted task is absent on next mixed request");
         using (var locked=File.Open(Path.Combine(dir,"agenda.json.lock"),FileMode.Open,FileAccess.ReadWrite,FileShare.None)) {
             var failed=send("我手记里有哪些事？");
-            Check(failed[0]["content"].Contains("读取失败") && failed.All(m=>!m["content"].Contains("【程序附上的待办资料")),"Lock failure is neither an empty nor a stale live snapshot");
+            Check(CompanionService.TurnNotes(failed.ToList())["content"].Contains("读取失败") && failed.All(m=>!m["content"].Contains("【程序附上的待办资料")),"Lock failure is neither an empty nor a stale live snapshot");
         }
         Check(Rows(send("现在呢？")).Length==70,"A temporary error recovers automatically");
+        prefs.IncludeChatAgenda=false; prefs.Save(dir);
+        var withoutAgenda=send("现在翻到哪一页了？");
+        Check(withoutAgenda.All(m=>!m["content"].Contains("【本轮待办手记】") && !m["content"].Contains("附加事项67")) &&
+            withoutAgenda.Any(m=>m["content"].Contains("【本次天气页】")),
+            "Disabling agenda attachments takes the full list off the wire and preserves weather");
+        prefs.IncludeChatAgenda=true; prefs.IncludeChatWeather=false; prefs.Save(dir);
+        var withoutWeather=send("再给我看一眼好吗？");
+        Check(Rows(withoutWeather).Length==70 && withoutWeather.All(m=>!m["content"].Contains("【本次天气页】")),
+            "Weather can be omitted independently of the restored agenda");
     }
 
     private static void SendFromPanel(DeskPanel panel,string question)

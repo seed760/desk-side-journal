@@ -73,7 +73,7 @@ namespace ZhihuPet
         internal static List<DesktopOccasion> FromDesk(CompanionService pet, DateTime now)
         {
             var occasions = new List<DesktopOccasion>();
-            if (pet.AllowsOccasion("agenda")) {
+            if (pet.AllowsOccasion("agenda",automatic:true)) {
                 try {
                     if (File.Exists(Path.Combine(pet.DataDirectory,"agenda.json"))) {
                         var stamp = new DateTimeOffset(now.ToUniversalTime());
@@ -93,7 +93,7 @@ namespace ZhihuPet
                     }
                 } catch (Exception ex) { if (!Unreadable(ex)) throw; }
             }
-            if (pet.AllowsOccasion("weather")) {
+            if (pet.AllowsOccasion("weather",automatic:true)) {
                 try {
                     var weather = FromWeather(LocalWeather.ReadCache(pet.DataDirectory),pet.DataDirectory,now);
                     if (weather != null) occasions.Add(weather);
