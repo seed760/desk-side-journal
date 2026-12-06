@@ -68,12 +68,20 @@ namespace ZhihuPet
         [STAThread]
         public static void Main(string[] args)
         {
-            bool openChat = ChatRequested(args);
+            SaveBranch branch;
+            try { branch = SaveBranch.FromArguments(args, AppDomain.CurrentDomain.BaseDirectory); }
+            catch (Exception ex) {
+                if (!(ex is IOException || ex is ArgumentException || ex is UnauthorizedAccessException)) throw;
+                MessageBox.Show(ex.Message, "知乎娘 · 打开测试分支", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+            string suffix = branch == null ? "" : branch.InstanceSuffix;
+            bool openChat = branch != null || ChatRequested(args);
             bool first;
-            using (var mutex = new Mutex(true, @"Local\ZhihuDeskPet.2026", out first))
+            using (var mutex = new Mutex(true, @"Local\ZhihuDeskPet.2026" + suffix, out first))
             {
-                string signal = @"Local\ZhihuDeskPet.Show." + ReleaseInfo.Version;
-                const string sharedSignal = @"Local\ZhihuDeskPet.Show";
+                string sharedSignal = @"Local\ZhihuDeskPet.Show" + suffix;
+                string signal = sharedSignal + "." + ReleaseInfo.Version;
                 if (!first)
                 {
                     if (!RecallRunningVersion(signal, sharedSignal, openChat))
@@ -96,7 +104,7 @@ namespace ZhihuPet
                     try
                     {
                         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                        string data = ProjectStorage.PrepareDefault((target, skipped) =>
+                        string data = branch != null ? branch.DirectoryPath : ProjectStorage.PrepareDefault((target, skipped) =>
                             MessageBox.Show("以下旧版文件无法读取或格式异常：\n" + String.Join("\n", skipped) +
                                 "\n\n可读取的数据已复制到 " + target + "。\n是否跳过上述文件，使用项目目录中的数据继续？" +
                                 "\n选择「是」后，新聊天保存在项目目录，旧版原件保留，两边独立。" +
@@ -122,6 +130,10 @@ namespace ZhihuPet
                         var panel = new DeskPanel(service);
                         JournalFeedback.Install(panel.DesktopPrefs);
                         var pet = new PetWindow(panel, service.DataDirectory);
+                        if (branch != null) {
+                            panel.Title = "测试分支 · " + branch.Name + " ｜ " + panel.Title;
+                            pet.Title = "测试分支 · " + branch.Name + " ｜ " + pet.Title;
+                        }
                         app.MainWindow = pet;
                         Action showChat = delegate {
                             if (!pet.IsVisible) pet.Recall();

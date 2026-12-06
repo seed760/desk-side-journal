@@ -21,6 +21,7 @@ namespace ZhihuPet
         internal string ChatStoreDirectory { get { return service.ChatDataDirectory; } }
         internal ZhihuAccountService ZhihuAccount { get { return service.Zhihu; } }
         internal readonly DesktopPreferences DesktopPrefs;
+        internal readonly NotebookMusic Music;
         internal readonly DevicePermissions Permissions;
         internal readonly ZhihuReadingService Reader;
         internal readonly ZhihuKnowledgeService Knowledge;
@@ -94,6 +95,7 @@ namespace ZhihuPet
             voiceInput = dictation ?? new VoiceInput();
             Permissions = permissions ?? new DevicePermissions(service.DataDirectory);
             DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
+            Music = new NotebookMusic(DesktopPrefs, System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bgm"));
             service.MuteChatExpressions = DesktopPrefs.MuteChatExpressions;
             Knowledge = new ZhihuKnowledgeService(service.ChatDataDirectory, service.Zhihu);
             Reader = new ZhihuReadingService(service);
@@ -201,6 +203,7 @@ namespace ZhihuPet
         {
             if (quitting) return;
             quitting = true;
+            Music.Dispose();
             CancelJournalCheck();
             StopReplyPresentation();
             ZhihuAccount.Changed -= OnReadingBindingChanged;

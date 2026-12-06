@@ -28,6 +28,12 @@ function Copy-ArcadeGames([string]$projectDirectory, [string]$target) {
             Copy-Item -Destination $destination -Recurse -Force
     }
 }
+function Copy-BackgroundMusic([string]$projectDirectory, [string]$target) {
+    $destination = Join-Path $target 'bgm'
+    $null = New-Item -ItemType Directory -Path $destination -Force
+    Get-ChildItem -LiteralPath (Join-Path $projectDirectory 'art\bgm') -Filter '*.mp3' -File |
+        Copy-Item -Destination $destination -Force
+}
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (-not (Test-Path (Join-Path $framework 'csc.exe'))) {
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'
@@ -73,6 +79,8 @@ if ($Release) {
         $built = Join-Path $export ('deskpet\dist\' + $tag + '\ZhihuDeskPet.exe')
         $binary = Join-Path $package ('ZhihuDeskPet-' + $tag + '.exe')
         Copy-Item -LiteralPath $built -Destination $binary
+        Copy-Item -LiteralPath (Join-Path $export 'LICENSE') -Destination (Join-Path $package 'LICENSE')
+        Copy-Item -LiteralPath (Join-Path $export 'deskpet\docs\asset-licenses.md') -Destination (Join-Path $package 'ASSET-LICENSES.md')
         $fontLicense = Join-Path $package 'ChillRound-LICENSE.txt'
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\chillround\LICENSE.txt') -Destination $fontLicense
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\fontqu-smile\LICENSE.txt') -Destination (Join-Path $package 'FontQuSmile-LICENSE.txt')
@@ -80,6 +88,7 @@ if ($Release) {
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\851mkpop\NOTICE.txt') -Destination (Join-Path $package '851MkPOP-NOTICE.txt')
         Copy-MotionClips (Join-Path $export "deskpet\art") $package
         Copy-ArcadeGames (Join-Path $export 'deskpet') $package
+        Copy-BackgroundMusic (Join-Path $export 'deskpet') $package
         Copy-WebViewSdk $package
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\vendor\mood-tone\LICENSE.txt') -Destination (Join-Path $package 'mood-tone-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $export 'deskpet\art\naikai\LICENSE.txt') -Destination (Join-Path $package 'Naikai-LICENSE.txt')
@@ -106,6 +115,7 @@ $argsBase = @('/nologo','/langversion:5','/utf8output','/codepage:65001','/optim
 Copy-WebViewSdk $outDir
 Copy-MotionClips (Join-Path $project "art") $outDir
 Copy-ArcadeGames $project $outDir
+Copy-BackgroundMusic $project $outDir
 foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll')) {
     $argsBase += '/reference:' + (Join-Path $outDir $name)
 }
@@ -167,6 +177,7 @@ if ($Test) {
         Copy-WebViewSdk $testDir
         Copy-MotionClips (Join-Path $project "art") $testDir
         Copy-ArcadeGames $project $testDir
+        Copy-BackgroundMusic $project $testDir
         foreach ($suite in (Get-ChildItem -LiteralPath (Join-Path $project 'tests') -Filter '*Tests.cs')) {
             if (!$IncludeKanshanRun -and $suite.BaseName -eq 'KanshanRunLauncherTests') { continue }
             $testExe = Join-Path $testDir ($suite.BaseName + '.exe')

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -94,6 +95,15 @@ namespace ZhihuPet
             set { diaryReviewFrequency = value == "manual" || value == "fortnightly" || value == "light" || value == "frequent" ? value : "normal"; }
         }
         private int interfaceVolume = 100;
+        private int musicVolume = 25;
+        public bool MusicEnabled { get; set; }
+        public int MusicVolume
+        {
+            get { return musicVolume; }
+            set { musicVolume = Math.Max(0, Math.Min(100, value)); }
+        }
+        public List<string> ExcludedMusic { get; set; }
+        public Dictionary<string,int> TrackVolumes { get; set; }
         public int InterfaceVolume
         {
             get { return interfaceVolume; }
@@ -108,6 +118,8 @@ namespace ZhihuPet
         public DesktopPreferences()
         {
             Size = 1; Topmost = true; ReadingPace = 1;
+            ExcludedMusic = new List<string>();
+            TrackVolumes = new Dictionary<string,int>();
             IncludeChatWeather = IncludeChatAgenda = IncludeChatMemoryStars = true;
             AllowPublicBrowsing = true;
             ModelSearch = ModelProfile = ModelImages = ModelAgenda = ModelKnowledge = true;
@@ -125,6 +137,8 @@ namespace ZhihuPet
             try {
                 var result = new JavaScriptSerializer().Deserialize<DesktopPreferences>(File.ReadAllText(Path.Combine(dir, "desktop.json")));
                 if (result == null) return null;
+                if (result.ExcludedMusic == null) result.ExcludedMusic = new List<string>();
+                if (result.TrackVolumes == null) result.TrackVolumes = new Dictionary<string,int>();
                 if (result.Size != 0.80 && result.Size != 1.25) result.Size = 1;
                 if (result.ReadingPace < 0 || result.ReadingPace > 2) result.ReadingPace = 1;
                 if (result.SpeechRemainingTicks < 0 || result.SpeechRemainingTicks > TimeSpan.FromHours(2).Ticks)

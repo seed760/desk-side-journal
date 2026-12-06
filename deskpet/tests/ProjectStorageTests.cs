@@ -81,6 +81,34 @@ namespace ZhihuPet
             Check(File.ReadAllBytes(chat).SequenceEqual(before), "New saves leave old chat untouched");
         }
 
+        private static void IndependentBranch(string executable)
+        {
+            string primary = ProjectStorage.DataPath(executable);
+            var original = new CompanionService("测试人设", primary);
+            original.SendAsync("记住：周一一起看雪", System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+            string source = Path.Combine(primary, "companion.json");
+            byte[] snapshot = File.ReadAllBytes(source);
+            string data = Path.Combine(primary, "branches", "压缩实验");
+            Directory.CreateDirectory(data);
+            File.Copy(source, Path.Combine(data, "companion.json"));
+            var launch = SaveBranch.FromArguments(new[] { "--branch", "压缩实验" }, executable);
+            var second = SaveBranch.FromArguments(new[] { "--branch", "压缩实验" }, executable);
+            Check(launch.DirectoryPath == data && launch.InstanceSuffix.Length > 0 &&
+                launch.InstanceSuffix == second.InstanceSuffix && SaveBranch.FromArguments(new[] { "--chat" }, executable) == null,
+                "Reopening a branch identifies its own existing copy. Normal chat uses the main instance.");
+            var fork = new CompanionService("测试人设", launch.DirectoryPath);
+            Check(fork.History.Count == original.History.Count && fork.History.Count > 0, "The copied conversation is readable.");
+            fork.ClearHistory();
+            Check(fork.History.Count == 0 && original.History.Count > 0 && File.ReadAllBytes(source).SequenceEqual(snapshot),
+                "Changes in the branch do not alter the original chat file, including its remembered information.");
+            try { SaveBranch.FromArguments(new[] { "--branch", "尚不存在" }, executable); throw new Exception("Missing branch accepted"); }
+            catch (IOException) { }
+            foreach (var args in new[] { new[] { "--branch" }, new[] { "--branch", ".." }, new[] { "--branch", @"..\原档" } }) {
+                try { SaveBranch.FromArguments(args, executable); throw new Exception("Invalid branch opened or fell back to the main save"); }
+                catch (ArgumentException) { }
+            }
+        }
+
         private static void Retry(string root)
         {
             string oldParent = Path.Combine(root, "old");
@@ -153,6 +181,7 @@ namespace ZhihuPet
             try
             {
                 CheckPaths(root);
+                IndependentBranch(Path.Combine(root,"分支测试程序"));
                 Upgrade(Path.Combine(root, "upgrade"));
                 Retry(Path.Combine(root, "retry"));
                 SkipUnreadable(Path.Combine(root, "skip"));

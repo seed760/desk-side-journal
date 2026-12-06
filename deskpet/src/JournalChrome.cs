@@ -44,6 +44,7 @@ namespace ZhihuPet
             };
             setDate(); Activated += delegate { setDate(); };
             tools.Children.Add(calendar);
+            tools.Children.Add(MusicButton());
             tools.Children.Add(JournalFeedback.SoundButton(DesktopPrefs, service.DataDirectory));
             DockPanel.SetDock(tools, Dock.Right); heading.Children.Add(tools);
             var name = Paper.Text("桌边手记", 32, Paper.Ink, false);

@@ -17,6 +17,9 @@
 | 9 | 长对话接续与找回旧话 | 自动整理和查原话已实现。9a 已接入，两个聊天窗口可手动预览、按话题增量整理并找回原话 |
 | 10 | 已交付 · 自己说完、等待回话时的心情 | 下次机会看实际送达、在线等待和可见回话，分别判断感受、关系和是否开口 |
 | 11 | 知乎娘自己写日记、找旧页、点回原话和更正记忆 | 星图和日记已接入。压缩或补查时辨认相处约定，日常巡检则复读、调分与连线 |
+| 12 | 将源码发布到 GitHub | 首次上传步骤已写好，远程仓库、公开范围和正式上传待维护者决定 |
+| 13 | 交付技术文档 | v0.42.0 已写第一版，每次更改存档、依赖或模型流程时同步维护 |
+| 14 | 提供 MIT 协议并区分素材授权 | 已附代码许可、署名和素材说明，对外发布前逐项核对作品授权 |
 
 ## 1　用量设置要能选工作方式
 
@@ -247,6 +250,63 @@ v0.33.0 接回旧手记。旧来信、读后感、聊天笔记和归档笔记均
 3. 超出日常提示预算时，先合并确实指同一事情、适用范围一致且含义不冲突的简句。再依次保留明确边界、适用的明确承诺、稳定但有弹性的默契。临时指示在它的场合优先，本轮「照原样引用」就保留原句标点。当前无关的事件性承诺留下可查目录。万一连仍有效的明确边界都装不下，单列漏带条数和可查入口，预留补读空间。不能把缺了一条的请求当作全部已遵守。选页理由和被略过的原因在本机可查。候选只按编号、星星亮度或出现次数排序，都无法通过这项验收。[Prime 的优先顺序和省略提示](https://github.com/drscrewdriver/dsh-prime-memory/blob/f3b4cb83b3efcc88b6d424f57e7ed0e8b3aa1182/src/hooks/slot-recall.ts#L64-L118) · [Mnemon 怎样给常用资料留空间](https://github.com/omdsh-dev/dsh-mnemon/blob/458ca88298e7a2c876c3d124810a56e7426feade/plugins/dsh-mnemon-strategy-default-three-tier/src/strategy.ts#L89-L108)
 
 **对照用例。** 同一份虚构手记里放入多于四条约定，有一句话的称呼、很长的来历、容易混淆的两个场景和已撤回的一条。分别发「晚安」、请她代拟正式邮件、接着聊日本、原样引用一句话。核对每轮实际输入、哪些可以仅凭目录再查、她最后如何作答、花了多少 token。再只改一个场景，看另一场景和旧日记是否仍能正确解释。误记率、漏带有效边界、无关约定抢话题、总用量分别记。模型准确复述约定只通过「能找到」这一项。
+
+<a id="github-publish"></a>
+
+## 12　第一次把项目放上 GitHub
+
+- [x] 准备根目录的项目首页、构建入口、技术文档和许可。当前本地仓库有开发历史，也有以前提交过的原视频和美术素材；截至 v0.42.0 尚未给开发仓库配置远程地址。
+- [ ] **选好首发内容。** 建议第一次用已测试版本导出一份单独的公开目录，保留本机开发仓库继续工作。这样可逐项检查哪些代码、美术、BGM、人设和文档要交给读者，也不会把旧提交里已经删除的文件一同上传。想公开完整历史时，要另行检查所有即将推送的提交。
+- [ ] **从已提交的版本导出。** 下面在 `D:\heikesong` 的 PowerShell 运行，每次生成一个新的同级目录。确认要交付的人设卡已经写入提交；编译脚本在本机还支持读取编辑中的人设文件，公开构建要核对的是实际导出的那张。
+
+```powershell
+Set-Location D:\heikesong
+git log -1 --oneline
+$publishDir = Join-Path 'D:\' ('ZhihuDeskPet-public-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+if (Test-Path -LiteralPath $publishDir) { throw '请选择一个新的公开目录。' }
+$archive = Join-Path $env:TEMP ('deskpet-source-' + [guid]::NewGuid() + '.zip')
+git archive --format=zip "--output=$archive" HEAD -- README.md LICENSE .gitignore .gitattributes AGENTS.md deskpet '知乎娘-初始人格.md'
+if ($LASTEXITCODE -ne 0) { throw '源码导出失败，请先核对提交和清单中的文件名。' }
+Expand-Archive -LiteralPath $archive -DestinationPath $publishDir
+Set-Location -LiteralPath $publishDir
+git init -b main
+```
+
+- [ ] **核对读者会下载的东西。** 在新目录检查默认人设、日志、测试样例和图片里有无私人对话、账号或密钥。按第 14 项逐首确认音频是否允许公开下载，也核对字体、图像与第三方文件。替换资源后一起更新文档和测试。运行项目主线回归，然后查看将要提交的文件名。应能看到源代码和构建需要的成品，个人存档、浏览器登录目录、原视频和本机测试分支都应留在本机。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deskpet\build.ps1 -Test
+git add --dry-run .
+git add .
+git diff --cached --name-only
+git diff --cached --stat
+git commit -m "发布知乎娘桌宠源码"
+```
+
+如果第一次使用 Git 提示作者身份未知，在这个公开目录执行 `git config user.name "你的公开署名"` 和 `git config user.email "你的公开提交邮箱"`，再重新执行提交。可以从 GitHub 的 Settings → Emails 复制 noreply 邮箱。
+
+- [ ] **创建远程仓库。** 登录 GitHub，点右上角「+ → New repository」，填写名字和简介。可先设成 Private 预览，确认好再公开。仓库的 README、.gitignore、License 三个初始化选项留空，本地已经有相应文件。创建后点「Code → HTTPS」复制地址。[GitHub 创建仓库](https://docs.github.com/zh/repositories/creating-and-managing-repositories/creating-a-new-repository)
+- [ ] **第一次上传。** 在刚才的公开目录执行下列命令，将示例 URL 替换成自己复制的地址。Git 如弹出浏览器就在 GitHub 登录。推送后打开仓库首页，核对最新提交、README、LICENSE、音乐说明和技术文档链接。[GitHub 首次推送说明](https://docs.github.com/zh/migrations/importing-source-code/using-the-command-line-to-import-source-code/adding-locally-hosted-code-to-github)
+
+```powershell
+git remote add origin https://github.com/YOUR-ACCOUNT/YOUR-REPO.git
+git remote -v
+git push -u origin main
+```
+
+- [ ] **以后怎么更新。** 本机完成一个版本后，把准备公开的改动同步到同一个公开目录，保留它的 `.git` 和公开版的素材选择。用 `git status` 和 `git diff` 核对后提交，再用 `git push` 更新。同一个公开仓库只需添加一次 origin。
+- [ ] **为不会编译的用户提供下载。** 在干净的公开仓库给已测试提交打版本标签，例如 `git tag -a v0.42.0 -m "v0.42.0"`。运行 `.\deskpet\build.ps1 -Release`，确认成功后 `git push origin v0.42.0`。把输出的 EXE 和它旁边的音乐、动作、小游戏、WebView2、许可及校验文件一起打包成 ZIP。在 GitHub 的「Releases → Draft a new release」选择同一标签、附 ZIP、填写改动说明。最后在一个新目录解压，验证启动、声音和手记入口再发布。
+
+## 13　交接技术文档
+
+- [x] 第一版已描述运行环境、构建命令、进程入口、聊天到模型工具的往返、压缩与约定、数据文件、音频和小游戏、测试分支及发布方式。每段有可点击的实现或专项文档。[技术文档](technical-overview.md)
+- [ ] 每个对外版本从空目录按文档构建一次。核对普通聊天、星图和 BGM 三条入口。改动模型调用或隐私边界时同步更新用量清单，改动文件布局时更新备份和回退说明。验收人可以据文档找到「哪段负责」「数据在哪」「怎样复现」。
+
+## 14　MIT 协议与第三方素材
+
+- [x] 根目录放入标准 MIT 全文，版权行使用项目贡献者的集体署名。首页说明它覆盖原创程序代码和开发文档。许可允许他人在保留版权声明与许可文本的前提下使用、修改和分发软件，包括商业使用。[MIT 全文](../../LICENSE)
+- [x] 按资源列出 WebView2、字体、上游口吻材料、音效、角色美术以及这次导入的 BGM。构建正式发布包时将项目 LICENSE 和素材说明放在 EXE 旁。[素材与依赖](asset-licenses.md)
+- [ ] 公开前补全作者或团队希望展示的署名，并为允许分发的美术、音乐逐项登记权利人、授权依据、署名和适用渠道。确认许可也覆盖源码仓库里的成品文件。正式包检查字体与组件的原 LICENSE、NOTICE 随包存在。
 
 ## 旧版代码从哪里取
 

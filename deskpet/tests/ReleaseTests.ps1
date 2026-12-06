@@ -25,11 +25,19 @@ function ExpectFailure([string]$Reason) {
 
 try {
     $null = New-Item -ItemType Directory -Path (Join-Path $pet 'src'),(Join-Path $pet 'tests'),$ignoreHooks
+    $null = New-Item -ItemType Directory -Path (Join-Path $pet 'docs')
+    Copy-Item -LiteralPath (Join-Path (Split-Path $project) 'LICENSE') -Destination $repo
+    Copy-Item -LiteralPath (Join-Path $project 'docs\asset-licenses.md') -Destination (Join-Path $pet 'docs')
     Copy-Item -LiteralPath (Join-Path $project 'build.ps1'),(Join-Path $project 'app.manifest') -Destination $pet
     $fixtureArt = Join-Path $pet 'art'
     $fixtureMotions = Join-Path $fixtureArt 'motions'
     $null = New-Item -ItemType Directory -Path $fixtureMotions -Force
-    Get-ChildItem -LiteralPath (Join-Path $project 'art') | Where-Object Name -ne 'motions' | Copy-Item -Destination $fixtureArt -Recurse
+    Get-ChildItem -LiteralPath (Join-Path $project 'art') | Where-Object { $_.Name -notin @('motions','bgm') } | Copy-Item -Destination $fixtureArt -Recurse
+    $fixtureMusic = Join-Path $fixtureArt 'bgm'
+    $null = New-Item -ItemType Directory -Path $fixtureMusic
+    foreach ($track in Get-ChildItem -LiteralPath (Join-Path $project 'art\bgm') -File -Filter '*.mp3') {
+        [IO.File]::WriteAllText((Join-Path $fixtureMusic $track.Name), 'tagged ' + $track.Name)
+    }
     # IdleMotionTests decodes the real clips. This fixture tracks tagged, distinguishable
     # files through the release pipeline without re-archiving every animation in a dummy repo.
     foreach ($clip in Get-ChildItem -LiteralPath (Join-Path $project 'art\motions') -Filter '*.zip') {
@@ -78,7 +86,7 @@ try {
     $reader = New-Object IO.StreamReader($assembly.GetManifestResourceStream('pet.persona'))
     try { if ($reader.ReadToEnd() -cne 'Persona from the editing folder.') { throw 'Wrong bundled persona.' } } finally { $reader.Dispose() }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $checksums = Get-Content -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
+    $checksums = Get-Content -Encoding UTF8 -LiteralPath (Join-Path $released 'SHA256SUMS.txt')
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         if (!$zip.GetEntry('deskpet/src/App.cs') -or !$zip.GetEntry($personaName) -or
@@ -94,6 +102,17 @@ try {
             $zip.GetEntry('local.key') -or $zip.GetEntry('deskpet/src/LocalOnly.cs')) { throw 'Incorrect Git archive contents.' }
         foreach ($slug in @('kanshan-run','kanshan-fight')) {
             if (!$zip.GetEntry("deskpet/minigames/$slug/index.html")) { throw "Missing game in tagged source: $slug" }
+        }
+        $fixtureTracks = @(Get-ChildItem -LiteralPath $fixtureMusic -Filter '*.mp3' -File)
+        $releasedTracks = @(Get-ChildItem -LiteralPath (Join-Path $released 'bgm') -Filter '*.mp3' -File)
+        if (!$fixtureTracks.Count -or $releasedTracks.Count -ne $fixtureTracks.Count) { throw 'Packaged music inventory differs from source.' }
+        foreach ($track in $fixtureTracks) {
+            $file = 'bgm/' + $track.Name
+            if (!$zip.GetEntry('deskpet/art/' + $file) -or
+                [IO.File]::ReadAllText((Join-Path $released $file)) -cne ('tagged ' + $track.Name) -or
+                $checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $file)).Hash + '  ' + $file)) {
+                throw "Missing tagged music or checksum: $file"
+            }
         }
         # Compare with the tagged bytes used by the build. Git can convert line endings when archiving.
         foreach ($entry in $zip.Entries) {
@@ -114,6 +133,14 @@ try {
     } finally { $zip.Dispose() }
     foreach ($name in @('Microsoft.Web.WebView2.Wpf.dll','Microsoft.Web.WebView2.Core.dll','runtimes/win-x64/native/WebView2Loader.dll','runtimes/win-arm64/native/WebView2Loader.dll','runtimes/win-x86/native/WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt')) {
         if ($checksums -notcontains ((Get-FileHash -LiteralPath (Join-Path $released $name)).Hash + '  ' + $name)) { throw "Missing WebView2 package asset $name" }
+    }
+    foreach ($document in @(@('LICENSE','LICENSE'), @('deskpet/docs/asset-licenses.md','ASSET-LICENSES.md'))) {
+        $releaseFile = Join-Path $released $document[1]
+        if ([IO.File]::ReadAllText($releaseFile).Replace("`r`n","`n") -cne
+            [IO.File]::ReadAllText((Join-Path $repo $document[0])).Replace("`r`n","`n") -or
+            $checksums -notcontains ((Get-FileHash -LiteralPath $releaseFile).Hash + '  ' + $document[1])) {
+            throw ('Missing or changed release terms: ' + $document[1])
+        }
     }
     foreach ($clip in Get-ChildItem -LiteralPath $fixtureMotions -Filter '*.zip') {
         $file = 'motions/' + $clip.Name

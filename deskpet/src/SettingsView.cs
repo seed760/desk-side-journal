@@ -90,10 +90,8 @@ namespace ZhihuPet
             var detail = Paper.Text(scope, 12, Paper.Soft);
             detail.Margin = new Thickness(0, 4, 0, 8); body.Children.Add(detail);
 
-            var slider = new Slider { Minimum = 0, Maximum = 100, Value = DesktopPrefs.InterfaceVolume, Height = 30,
-                SmallChange = 1, LargeChange = 10, TickFrequency = 1, IsSnapToTickEnabled = true, IsMoveToPointEnabled = true };
-            if (!SystemParameters.HighContrast) slider.Template = (ControlTemplate)Stationery.Resources["VolumeTrack"];
-            AutomationProperties.SetName(slider, "界面音量");
+            var slider = AudioSlider("界面音量", DesktopPrefs.InterfaceVolume);
+            slider.Height = 30;
             body.Children.Add(slider);
             var scale = new DockPanel();
             var full = Paper.Text("原始音量", 11, Paper.Soft);
@@ -126,6 +124,7 @@ namespace ZhihuPet
             };
             slider.Unloaded += delegate { finish(false); };
             slider.IsVisibleChanged += delegate { if (!slider.IsVisible) finish(false); };
+            BuildMusicSettings(form);
         }
         private static void PickerRow(Panel form, string heading, ComboBox select, Action add)
         {

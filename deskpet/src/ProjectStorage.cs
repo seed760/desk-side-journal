@@ -1,9 +1,44 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ZhihuPet
 {
+    internal sealed class SaveBranch
+    {
+        internal readonly string Name, DirectoryPath, InstanceSuffix;
+
+        private SaveBranch(string name, string path)
+        {
+            Name = name;
+            DirectoryPath = path;
+            using (var sha = SHA256.Create())
+                InstanceSuffix = ".Branch." + BitConverter.ToString(sha.ComputeHash(
+                    Encoding.UTF8.GetBytes(path.ToUpperInvariant()))).Replace("-", "");
+        }
+
+        internal static SaveBranch FromArguments(string[] args, string executableDirectory)
+        {
+            if (args == null || !Array.Exists(args, arg => String.Equals(arg, "--branch", StringComparison.OrdinalIgnoreCase)))
+                return null;
+            if (args.Length != 2 || !String.Equals(args[0], "--branch", StringComparison.OrdinalIgnoreCase) ||
+                String.IsNullOrEmpty(args[1]) || !Regex.IsMatch(args[1], @"\A[\p{L}\p{N}_-][\p{L}\p{N}_ -]{0,59}\z") ||
+                args[1].EndsWith(" ", StringComparison.Ordinal))
+                throw new ArgumentException("启动测试分支需要一个分支名称，例如 --branch 压缩与约定测试。");
+            string root = Path.Combine(ProjectStorage.DataPath(executableDirectory), "branches");
+            string path = Path.GetFullPath(Path.Combine(root, args[1]));
+            if (!File.Exists(Path.Combine(path, "companion.json")))
+                throw new IOException("找不到这份测试手记。请检查启动的程序和分支名称。\n" + path);
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("测试分支需要独立的存档目录。\n" + path);
+            return new SaveBranch(args[1], path);
+        }
+    }
+
     internal static class ProjectStorage
     {
         private const string ImportMarker = ".imported-v0.3.0";

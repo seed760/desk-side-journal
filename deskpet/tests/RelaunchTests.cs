@@ -24,6 +24,14 @@ internal static class RelaunchTests
                     throw new Exception("A second launch of the same version must recall it only once.");
                 if (!AppEntry.RecallRunningVersion(current, shared, true) || !chat.WaitOne(0) || same.WaitOne(0) || old.WaitOne(0))
                     throw new Exception("A chat launch must target only the current version's chat listener.");
+                string branchShared = shared + ".Branch.sample";
+                string branchVersion = branchShared + ".current";
+                using (var branchWake = new EventWaitHandle(false, EventResetMode.AutoReset, branchShared))
+                using (var branchChat = new EventWaitHandle(false, EventResetMode.AutoReset, branchVersion + ".Chat")) {
+                    if (!AppEntry.RecallRunningVersion(branchVersion, branchShared, true) ||
+                        !branchChat.WaitOne(0) || branchWake.WaitOne(0) || chat.WaitOne(0) || old.WaitOne(0))
+                        throw new Exception("A repeated branch launch must never wake the main chat or another branch.");
+                }
             }
         }
         Console.WriteLine("Relaunch signals passed for normal launches, full chat and version switches.");
