@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -47,7 +48,13 @@ namespace ZhihuPet
                 int first=expected.Count-80, end=expected.Count;
                 Func<string,Button> navigation=name=>list.Children.OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetName(b)==name);
                 Action verify=delegate {
-                    var messages=list.Children.OfType<DockPanel>().Select(b=>Children<TextBox>(b).Single().Text).ToList();
+                    var messages=list.Children.OfType<DockPanel>().Select(b=>{
+                        var box=Children<TextBoxBase>(b).Single();
+                        var plain=box as TextBox;
+                        if (plain!=null) return plain.Text;
+                        var paragraph=((RichTextBox)box).Document.Blocks.OfType<Paragraph>().Single();
+                        return new TextRange(paragraph.ContentStart,paragraph.ContentEnd).Text;
+                    }).ToList();
                     Check(messages.Count>0 && messages.Count<=160 && messages.SequenceEqual(expected.Skip(first).Take(end-first)),
                         "The current window contains contiguous old and new bubbles with no gaps or duplicates.");
                 };

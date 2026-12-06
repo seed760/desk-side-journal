@@ -32,9 +32,13 @@ namespace ZhihuPet
             string words = Address.Replace(text, m => {
                 hasAddress = true;
                 string url = m.Value.TrimEnd('.',',','!',';',')',']','"','\'');
-                if (url.StartsWith("www.",StringComparison.OrdinalIgnoreCase)) url = "https://" + url;
                 bool local = ChatSource.IsLocalHtmlAddress(url);
-                if ((!local && !ChatSource.IsPublicWebUrl(url)) || request.Sources.Any(s=>s.Url==url) || request.Sources.Count==3) return " ";
+                if (!local) {
+                    var link = ChatMessageLink.Read(m.Value).FirstOrDefault(l => l.Start == 0);
+                    if (link == null) return " ";
+                    url = link.Url;
+                }
+                if (request.Sources.Any(s=>s.Url==url) || request.Sources.Count==3) return " ";
                 var uri = new Uri(url);
                 request.Sources.Add(new ChatSource { Kind=local ? "local-html" : "web", Url=url,
                     Title=local ? Uri.UnescapeDataString(uri.Segments.Last()) : uri.DnsSafeHost });

@@ -51,6 +51,13 @@ namespace ZhihuPet
                 var scene = (Grid)((Viewbox)pet.Content).Child;
                 var reply = scene.Children.OfType<Border>().Single(b => b.Child is TextBlock);
                 var words = (TextBlock)reply.Child;
+                var receive = typeof(PetWindow).GetMethod("OnReplyBubble",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                receive.Invoke(pet, new object[] { "https://example.org/a" });
+                Check(AutomationProperties.GetName(reply) == "阅读完整回复" && words.Text.EndsWith("↗"),
+                    "A short link can open its message in the journal.");
+                receive.Invoke(pet, new object[] { "收到啦。" });
+                Check(AutomationProperties.GetName(reply) == "收起气泡", "A short plain reply can still be dismissed.");
                 words.Text = "刚看到月亮了。\n看山也抬头看了一会儿。";
                 CheckStock(reply);
                 Check(words.FontWeight == FontWeights.Light && words.FontFamily == DesktopBalloon.Face && words.Opacity == 1,

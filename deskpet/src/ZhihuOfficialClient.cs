@@ -51,6 +51,7 @@ namespace ZhihuPet
 
     internal sealed class ZhihuOfficialClient
     {
+        internal const string CredentialsPage = "https://developer.zhihu.com/profile";
         private const string Root = "https://developer.zhihu.com/api/v1/";
         private const int MaximumBytes = 2 * 1024 * 1024;
         private static readonly Regex PostLink = new Regex(

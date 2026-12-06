@@ -326,13 +326,14 @@ namespace ZhihuPet
             string compact = String.Join(" ", text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
             int clip = compact.Length > 35 ? 34 : compact.Length;
             if (clip > 0 && char.IsHighSurrogate(compact[clip - 1]) && clip < compact.Length) clip--;
-            bubbleOpensHistory = reply && clip < compact.Length;
-            bubbleText.Text = clip < compact.Length ? compact.Substring(0, clip) + "…" : compact;
+            bool clipped = clip < compact.Length;
+            bubbleOpensHistory = reply && (clipped || ChatMessageLink.Read(text).Any());
+            bubbleText.Text = clipped ? compact.Substring(0, clip) + "…" : compact;
             if (bubbleOpensHistory) bubbleText.Text += "  ↗";
             bubble.ToolTip = bubbleOpensHistory ? "点击阅读完整回复" : (reply ? "点击收起" : text);
             AutomationProperties.SetName(bubble, bubbleOpensHistory ? "阅读完整回复" : "收起气泡");
             bubble.Visibility = Visibility.Visible;
-            if (reply) panel.ReportDesktopReply(bubbleOpensHistory ? clip : -1);
+            if (reply) panel.ReportDesktopReply(clipped ? clip : -1);
             bubbleTimer.Stop();
             bubbleTimer.Interval = TimeSpan.FromSeconds(seconds);
             bubbleTimer.Start();

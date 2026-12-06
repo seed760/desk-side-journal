@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -69,11 +68,9 @@ namespace ZhihuPet
                 finally { pending = null; request.Dispose(); form.IsEnabled = true; }
             };
             var login = Paper.Button(connected ? "验证并更换" : "连接知乎", delegate { query(true); }, true);
-            var portal = Paper.Button("获取密钥 ↗", delegate {
-                try { Process.Start(new ProcessStartInfo("https://developer.zhihu.com/profile") { UseShellExecute = true }); }
-                catch (Exception) { report("请在浏览器打开 https://developer.zhihu.com/profile 获取 Access Secret。", true); }
-            });
-            portal.ToolTip = "打开知乎开放平台个人中心";
+            var portal = Paper.Button("获取密钥 ↗", null);
+            ExternalWebLink.Bind(portal, ZhihuOfficialClient.CredentialsPage, service.DataDirectory, LaunchPublicPage);
+            portal.Click += delegate { report("若没看到浏览器，30 秒内再点一次可在手记内打开。也可右键复制网址。", false); };
             var buttons = Paper.Buttons(login, portal);
             buttons.Margin = new Thickness(0, 10, 0, 0); credentials.Children.Add(buttons);
             form.Children.Add(credentials); form.Children.Add(status);

@@ -59,6 +59,9 @@ namespace ZhihuPet
                 Check(together.Sources.Single().Kind=="local-html" && together.Sources.Single().Url==Page,
                     "The local page is a copyable address even if it doesn't exist.");
                 Check(Send(service,"https://www.google.com/ 把这个链接发我").Sources.Single().Url=="https://www.google.com/","A pasted HTTPS link is returned exactly.");
+                const string article="http://example.org/wiki/Blue_(color)";
+                Check(Send(service,"("+article+") 把这个链接发我").Sources.Single().Url==article,
+                    "A forwarded HTTP link keeps its own closing parenthesis and discards the sentence wrapper.");
                 var rejected=Send(service,"file://server/share/remote.html 把这个链接发给我");
                 Check(rejected.Sources==null && rejected.Content.Contains("没法"),"No unsafe source is clickable.");
                 var old=service.ActivePersona.Id;

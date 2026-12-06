@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -162,6 +163,49 @@ namespace ZhihuPet
             finally { panel.ShutdownPanel(); }
         }
 
+        private static void BrowserCall(CoreWebView2 core, string method, object args)
+        {
+            var call = core.CallDevToolsProtocolMethodAsync(method, new JavaScriptSerializer().Serialize(args));
+            Until(() => call.IsCompleted);
+            call.GetAwaiter().GetResult();
+        }
+
+        private static void ClickPageLink(CoreWebView2 core, string url, bool newTab)
+        {
+            string href = new JavaScriptSerializer().Serialize(url);
+            BrowserCall(core, "Runtime.evaluate", new {expression =
+                "(() => {document.body.innerHTML='<a id=link>外站</a>'; const a=document.getElementById('link');" +
+                "a.style.cssText='position:fixed;top:0;left:0;width:120px;height:60px';a.href=" + href +
+                ";a.target='" + (newTab ? "_blank" : "_self") + "';})()", userGesture=false});
+            foreach (string phase in new[] {"mousePressed", "mouseReleased"})
+                BrowserCall(core,"Input.dispatchMouseEvent",new { type=phase, x=15, y=15, button="left", clickCount=1 });
+        }
+
+        private static void CheckOutboundNavigation(CoreWebView2 core, List<string> opened)
+        {
+            const string article = "https://example.org/article?q=a%2Bb&chapter=1#sources";
+            string wrapped = "https://link.zhihu.com/?target=" + Uri.EscapeDataString(article);
+            Check(ZhihuOutboundLink.Destination(wrapped)==article && ZhihuOutboundLink.Destination(article)==article &&
+                ZhihuOutboundLink.Destination("https://link.zhihu.com/?target=file%3A%2F%2F%2FC%3A%2Fnotes.html")==null &&
+                ZhihuOutboundLink.Destination(wrapped+"&target="+Uri.EscapeDataString(article))==null &&
+                ZhihuOutboundLink.Destination("https://link.zhihu.com/?target=http%3A%2F%2Flocalhost%2F")==null,
+                "The official wrapper is decoded once and local or ambiguous destinations never open.");
+            bool scriptCancelled=false;
+            core.NavigationStarting+=(s,e)=>{ if (e.Uri=="https://example.org/automatic") scriptCancelled=e.Cancel; };
+            BrowserCall(core,"Runtime.evaluate",new {expression="setTimeout(()=>{location.href='https://example.org/automatic'},100)",userGesture=false});
+            Until(()=>scriptCancelled);
+            Check(opened.Count==0,"A script tried to open an external browser: "+String.Join(", ",opened));
+            Until(()=>core.Source==ZhihuBrowserWindow.HomeUrl);
+            ClickPageLink(core,article,false);
+            Until(()=>opened.Count==1);
+            ClickPageLink(core,wrapped,true);
+            Until(()=>opened.Count==2);
+            ClickPageLink(core,wrapped,false);
+            Until(()=>opened.Count==3);
+            Check(opened.All(url=>url==article) && core.Source==ZhihuBrowserWindow.HomeUrl,
+                "Trusted same-window and new-tab links reach the exact public page while the original Zhihu page stays put.");
+        }
+
         [STAThread]
         internal static int Main()
         {
@@ -183,7 +227,8 @@ namespace ZhihuPet
                 catch (WebView2RuntimeNotFoundException) { Console.WriteLine("Browser host policy passed; Edge runtime unavailable for rendering."); return 0; }
                 var hot = new List<ZhihuKnowledgeCard>();
                 var home = new List<ZhihuKnowledgeCard>();
-                window = new ZhihuBrowserWindow(data, ZhihuBrowserWindow.HotUrl, list => hot = list, list => home = list)
+                var opened = new List<string>();
+                window = new ZhihuBrowserWindow(data, ZhihuBrowserWindow.HotUrl, list => hot = list, list => home = list, opened.Add)
                     { Opacity = 0, ShowInTaskbar = false, ShowActivated = false };
                 CoreWebView2 renderer = null;
                 window.BrowserReady += core => {
@@ -205,9 +250,10 @@ namespace ZhihuPet
                 window.Navigate(ZhihuBrowserWindow.HomeUrl); Until(() => home.Count > 0);
                 Check(home.Single().Url == "https://www.zhihu.com/question/72" && hot.Count == 1, "Homepage recommendations stay separate from public hot cards.");
                 CheckReflowingPage(window,renderer);
+                CheckOutboundNavigation(renderer,opened);
                 window.Close(); window = null;
                 LetterLinks(Path.Combine(data,"letter"),app);
-                Console.WriteLine("Embedded Edge rendered the hot list, home feed and a delivered letter's original article from journal, compact chat and memory."); return 0;
+                Console.WriteLine("Embedded Edge opened clicked external links, kept script redirects inside the reader policy, and rendered original Zhihu articles from journal, compact chat and memory."); return 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally

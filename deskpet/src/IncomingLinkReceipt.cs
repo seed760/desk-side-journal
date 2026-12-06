@@ -28,8 +28,10 @@ namespace ZhihuPet
         internal static System.Collections.Generic.IEnumerable<string> SharedAddresses(string text)
         {
             foreach (Match match in Address.Matches(text ?? "")) {
-                string value = match.Value.TrimEnd('.', ',', ';', '!', '?', ')', ']', '"', '\'');
-                yield return value.Contains("://") ? value : "https://" + value;
+                string value = match.Value;
+                if (!value.Contains("://")) value = "https://" + value;
+                foreach (var link in ChatMessageLink.Read(value))
+                    if (link.Start == 0) yield return link.Url;
             }
         }
 

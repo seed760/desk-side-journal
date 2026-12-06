@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Windows;
@@ -12,6 +11,7 @@ namespace ZhihuPet
     internal sealed class FirstMeetingWindow : Window
     {
         private readonly CompanionService service;
+        private readonly Action<string> launchPublicPage;
         private readonly StackPanel page=new StackPanel();
         private readonly TextBlock progress=Paper.Text("",13,Paper.Blue,true);
         private readonly TextBlock feedback=Paper.Text("",13,Paper.Coral);
@@ -20,9 +20,10 @@ namespace ZhihuPet
         private int step;
         internal bool Greeted { get; private set; }
 
-        internal FirstMeetingWindow(CompanionService companion,Window owner=null)
+        internal FirstMeetingWindow(CompanionService companion,Window owner=null,Action<string> launchPublicPage=null)
         {
             service=companion;
+            this.launchPublicPage=launchPublicPage;
             Title="与知乎娘的初识";
             var area=SystemParameters.WorkArea;
             Width=Math.Min(535,area.Width); Height=Math.Min(440,area.Height);
@@ -72,14 +73,13 @@ namespace ZhihuPet
                 else if (service.Zhihu.IsConnected) Paragraph("留空或重填同一把密钥可沿用已选的收藏夹和权限。换用其他密钥后，需要重新选择和授权。");
                 var next=Paper.Button("下一步",Next,true);
                 var skip=Paper.Button("稍后设置",delegate { Draw(step+1); });
-                var link=Paper.Button("获取密钥 ↗",delegate {
-                    string url=model ? "https://platform.deepseek.com/api_keys" : "https://developer.zhihu.com/profile";
-                    try { Process.Start(new ProcessStartInfo(url){UseShellExecute=true}); }
-                    catch (Exception error) {
-                        if (!(error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
-                        feedback.Text="可在浏览器打开 "+url;
-                    }
-                });
+                var link=Paper.Button("获取密钥 ↗",null);
+                string url=model ? "https://platform.deepseek.com/api_keys" : ZhihuOfficialClient.CredentialsPage;
+                ExternalWebLink.Bind(link,url,service.DataDirectory,launchPublicPage);
+                link.Click+=delegate {
+                    feedback.Foreground=Paper.Soft;
+                    feedback.Text="若没看到浏览器，30 秒内再点一次可在手记内打开。也可右键复制网址。";
+                };
                 var buttons=new WrapPanel {Margin=new Thickness(0,6,0,0)};
                 buttons.Children.Add(next); buttons.Children.Add(skip); buttons.Children.Add(link); page.Children.Add(buttons);
             }

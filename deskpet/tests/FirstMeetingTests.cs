@@ -30,9 +30,9 @@ namespace ZhihuPet
             Controls<Button>(window).Single(b=>Equals(b.Content,label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
 
-        private static void Visit(CompanionService service,Action<FirstMeetingWindow> actions,bool expected)
+        private static void Visit(CompanionService service,Action<FirstMeetingWindow> actions,bool expected,Action<string> launchPublicPage=null)
         {
-            var window=new FirstMeetingWindow(service);
+            var window=new FirstMeetingWindow(service,null,launchPublicPage);
             Exception failure=null;
             window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(delegate {
                 try { actions(window); }
@@ -59,17 +59,42 @@ namespace ZhihuPet
                 Visit(service,w=>{
                     Check(Controls<TextBlock>(w).Any(t=>t.Text.Contains("尚未填写密钥") && t.Text.Contains("api.deepseek.com")),
                         "An empty remote profile explains that chatting still requires a key.");
+                    Controls<PasswordBox>(w).Single().Password=modelKey;
+                    Press(w,"获取密钥 ↗");
+                    var browser=w.OwnedWindows.OfType<ExternalWebWindow>().Single();
+                    Check(browser.IsVisible && browser.Owner==w && browser.InitialAddress=="https://platform.deepseek.com/api_keys",
+                        "When Windows has no HTTPS handler the key page opens above the actual modal wizard.");
+                    browser.Close();
+                    Check(Controls<PasswordBox>(w).Single().Password==modelKey && !service.ActiveProfile.HasKey && service.NeedsFirstMeeting,
+                        "Closing the fallback browser returns to the same unsubmitted step.");
                     Press(w,"稍后设置"); w.Close();
-                },false);
+                },false,url=>{throw new System.ComponentModel.Win32Exception(1155);});
                 Check(new CompanionService("虚构的人设",dir).NeedsFirstMeeting,"Closing early preserves the gate.");
+                var opened=new List<string>();
                 Visit(service,w=>{
-                    Controls<PasswordBox>(w).Single().Password=modelKey; Press(w,"下一步");
-                    w.UpdateLayout(); Controls<PasswordBox>(w).Single().Password=zhihuKey; Press(w,"下一步");
+                    Controls<PasswordBox>(w).Single().Password=modelKey;
+                    Press(w,"获取密钥 ↗");
+                    Check(opened.SequenceEqual(new[]{"https://platform.deepseek.com/api_keys"}) &&
+                        Controls<PasswordBox>(w).Single().Password==modelKey && !service.ActiveProfile.HasKey,
+                        "The modal wizard opens only the official DeepSeek URL and keeps its unsubmitted field.");
+                    Check(Controls<TextBlock>(w).Any(t=>t.Text.Contains("30 秒内再点一次")),
+                        "The wizard explains how to recover when the shell accepts a link silently.");
+                    Press(w,"获取密钥 ↗");
+                    var browser=w.OwnedWindows.OfType<ExternalWebWindow>().Single();
+                    Check(browser.IsVisible && browser.InitialAddress==opened.Single(),"Repeating the same link opens it in the notebook.");
+                    browser.Close();
+                    Press(w,"下一步");
+                    w.UpdateLayout(); Controls<PasswordBox>(w).Single().Password=zhihuKey;
+                    Press(w,"获取密钥 ↗");
+                    Check(opened.SequenceEqual(new[]{"https://platform.deepseek.com/api_keys","https://developer.zhihu.com/profile"}) &&
+                        Controls<PasswordBox>(w).Single().Password==zhihuKey && !service.Zhihu.IsConnected,
+                        "The second page opens the Zhihu credential portal without submitting its draft.");
+                    Press(w,"下一步");
                     Press(w,"观看宣传片");
                     Check(service.NeedsFirstMeeting && service.Transcript.Count==0,"Viewing the tutorial choice does not finish early.");
                     Check(Controls<TextBlock>(w).Any(t=>t.Text.Contains("还在制作中")),"The unavailable film is clearly explained.");
                     Press(w,"先和她见面");
-                },true);
+                },true,opened.Add);
                 var restarted=new CompanionService("虚构的人设",dir);
                 var entry=restarted.Transcript.Single();
                 Check(!restarted.NeedsFirstMeeting && restarted.ActiveProfile.HasKey && restarted.Zhihu.IsConnected,"Settings and completion survive restart.");

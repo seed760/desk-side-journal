@@ -10,6 +10,7 @@ using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -92,6 +93,16 @@ namespace ZhihuPet
 
         private static void CheckTransport(ChatSource source, string filename)
         {
+            const string wiki = "https://en.wikipedia.org/wiki/Blue_(color)?a=1&b=2#History";
+            var savedText = "在这里[颜色说明](" + wiki + " \"维基百科\")，还有 <http://example.org/词条> 和 www.example.org/blue。";
+            var links = ChatMessageLink.Read(savedText).ToList();
+            Check(links.Select(l=>l.Url).SequenceEqual(new[]{wiki,"http://example.org/词条","https://www.example.org/blue"}) &&
+                links.First().Label=="颜色说明" && savedText.Substring(links.First().Start,links.First().Length)=="[颜色说明]("+wiki+" \"维基百科\")",
+                "Render Markdown and bare addresses without changing the saved text, brackets, query or fragment.");
+            Check(!ChatMessageLink.Read("file:///D:/here http://127.0.0.1/a https://user@example.org/").Any(),
+                "Body text must not make local or credential-bearing links actionable.");
+            Check(new ChatSource {Kind="web",Title="普通网页",Url="http://example.org/a"}.HasUsableLink &&
+                !ChatSource.IsThumbnail("http://example.org/a"),"A plain HTTP page can open without becoming a downloadable thumbnail.");
             foreach (string bad in new[]{"file:///C:/foo","https://localhost/a","https://127.0.0.1/foo","https://[::1]/foo",
                 "https://www.example.org@localhost/","https://user@www.example.org/item","https://www.example.org:4321/a",
                 "https://example.local/index.html","https://server.home/data","http://example.org/","https://example.org/  a"})
@@ -155,9 +166,10 @@ namespace ZhihuPet
                 Check(!new ChatSource {Kind="browser",Url="file:///D:/page.html"}.HasUsableLink, "A browser observation cannot launch a local file.");
                 local.SentAtUtc=now;person.Turns.Add(local);
                 person.Turns.Add(new ChatEntry{Role="user",Content="发一张天文图片",SentAtUtc=now.AddSeconds(1)});
-                var received=new ChatEntry{Role="assistant",SentAtUtc=now.AddSeconds(2),PictureId=pictureId,
+                var received=new ChatEntry{Role="assistant",DiaryMessageId="a-fixture",SentAtUtc=now.AddSeconds(2),PictureId=pictureId,
                     Sources=new List<ChatSource>{source}};
-                ChatReplyBubbles.Store(received,new[]{"我找到一张。","出处就在图片下方。"});
+                const string articleUrl="https://en.wikipedia.org/wiki/Blue_(color)?a=1&b=2#History";
+                ChatReplyBubbles.Store(received,new[]{"还能读[颜色说明]("+articleUrl+")。","出处在 "+source.Url+"。"});
                 person.Turns.Add(received); person.CompletedRounds=2;
                 File.WriteAllText(statePath,new JavaScriptSerializer().Serialize(state));
                 var official = new ZhihuOfficialClient((u,k,t) => Task.FromResult(u.AbsolutePath.EndsWith("/contents") ?
@@ -167,10 +179,18 @@ namespace ZhihuPet
                 service=new CompanionService("测试",dir,account);
                 Check(service.Transcript.Count(t=>t.PictureId==pictureId)==1 && service.Transcript.Last().PictureId==pictureId,
                     "A split reply attaches one stored picture to its last bubble after reload.");
-                panel=new DeskPanel(service){Opacity=0,ShowActivated=false,ShowInTaskbar=false};
+                string opened=null;
+                panel=new DeskPanel(service,null,launchPublicPage:value=>opened=value){Opacity=0,ShowActivated=false,ShowInTaskbar=false};
                 panel.Navigate("chat"); panel.Show(); panel.UpdateLayout();
                 Check(Find<Button>(panel).Count(b=>AutomationProperties.GetName(b)=="查看聊天图片")==2,"Journal shows two actual pictures.");
-                string opened=null; panel.LaunchPublicPage=value=>opened=value;
+                var box = Find<RichTextBox>(panel).Single(b => new TextRange(b.Document.ContentStart,b.Document.ContentEnd).Text.Contains("颜色说明"));
+                var inline=box.Document.Blocks.OfType<Paragraph>().SelectMany(p=>p.Inlines.OfType<Hyperlink>())
+                    .Single(l=>AutomationProperties.GetName(l)=="打开消息链接：颜色说明");
+                box.SelectAll();
+                Check(box.IsReadOnly && box.IsDocumentEnabled && inline.IsEnabled && box.Selection.Text.Contains("还能读颜色说明。"),
+                    "The journal keeps body text selectable and enables native hyperlinks in a read-only document.");
+                inline.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+                Check(opened==articleUrl,"Click a saved reply's inline Markdown link without an attached source.");
                 ButtonOn(panel,"打开网页来源：散步图鉴").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(opened==observed.Url && Find<TextBlock>(panel).Any(t=>t.Text==observed.ImageCredit),
                     "A saved HTTP browser observation opens its actual page and retains its caption.");
@@ -179,6 +199,10 @@ namespace ZhihuPet
                     "The displayed credit and click go to the provider's source page.");
                 panel.OpenMiniChat(SystemParameters.WorkArea,new Rect(100,100,140,270));
                 var mini=app.Windows.Cast<Window>().Single(w=>w!=panel);
+                opened=null;
+                ButtonOn(mini,"打开消息链接：颜色说明").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(opened==articleUrl && !Find<Button>(mini).Any(b=>AutomationProperties.GetName(b)=="打开消息链接："+source.Url),
+                    "Compact chat includes an earlier part of this reply and displays a repeated source only once.");
                 var preview=ButtonOn(mini,"查看聊天图片");
                 Check(preview.Content is Image && ((Image)preview.Content).MaxHeight<=80,"The compact window includes a small thumbnail.");
                 bool viewed=false;

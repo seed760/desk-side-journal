@@ -20,8 +20,7 @@ namespace ZhihuPet
         internal bool HasUsableLink
         {
             get {
-                if (Kind == "browser") return PublicWebsiteSession.AllowedAddress(Url);
-                if (Kind == "web") return IsPublicWebUrl(Url);
+                if (Kind == "browser" || Kind == "web") return PublicWebsiteAddress.Allowed(Url);
                 if (Kind == "local-html") return IsLocalHtmlAddress(Url);
                 return String.IsNullOrEmpty(Kind) && ZhihuOfficialClient.IsChatSourceUrl(Url);
             }

@@ -108,12 +108,16 @@ namespace ZhihuPet
                 owner.Turns.Add(new ChatEntry{Role="assistant",Content="这次没有拿到头像。",ZhihuRead=ZhihuReadOutcome.WebsiteOff,SentAtUtc=DateTime.UtcNow});
                 owner.CompletedRounds=1;
                 File.WriteAllText(statePath,new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(state));
-                panel = new DeskPanel(service);
+                string openedPortal=null;
+                panel = new DeskPanel(service,null,launchPublicPage:url=>openedPortal=url);
                 string api = service.ActiveProfile.Id;
                 panel.Navigate("chat");
                 var root = (FrameworkElement)panel.Content;
                 root.Measure(new Size(450, 480)); root.Arrange(new Rect(0, 0, 450, 480)); root.UpdateLayout();
                 Click(root,"本人网页未授权 · 打开知乎设置");
+                Click(root,"获取密钥 ↗");
+                Check(openedPortal=="https://developer.zhihu.com/profile" && requests.Count==0 && !gateway.IsConnected,
+                    "The settings button launches the official credential portal without reading the account.");
                 var mode=Find<ComboBox>(root).Single(c=>AutomationProperties.GetName(c)=="聊天时的知乎网页权限");
                 Check(mode.SelectedIndex==0 && Message(root,"要让她在聊天里看你的知乎头像") && (string)mode.Items[1]=="完整浏览已登录的知乎网站",
                     "Chat receipt opens the actual website permission control without granting access");

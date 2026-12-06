@@ -60,7 +60,7 @@ namespace ZhihuPet
             var form = new StackPanel();
             if (settingsPart == "api") {
                 var meeting=Paper.Button("回顾与她的初识",delegate {
-                    var window=new FirstMeetingWindow(service,this);
+                    var window=new FirstMeetingWindow(service,this,LaunchPublicPage);
                     if (window.ShowDialog()==true && window.Greeted && FirstMeetingFinished!=null) FirstMeetingFinished();
                     RefreshStage();
                 });

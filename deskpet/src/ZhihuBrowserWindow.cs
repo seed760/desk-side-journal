@@ -33,13 +33,15 @@ namespace ZhihuPet
         private double fittedZoom = 1, contentWidth;
         private int fitRevision;
         private readonly string profileFolder;
+        private readonly Action<string> openExternal;
 
         internal ZhihuBrowserWindow(string data, string address, Action<List<ZhihuKnowledgeCard>> accept,
-            Action<List<ZhihuKnowledgeCard>> recommend)
+            Action<List<ZhihuKnowledgeCard>> recommend, Action<string> openExternal = null)
         {
             acceptHot = accept;
             acceptHome = recommend;
             profileFolder = Path.Combine(data, "zhihu-web");
+            this.openExternal = openExternal ?? (url => ExternalWebLink.Open(this, url, data));
             destination = Allowed(address) ? address : HotUrl;
             Title = "知乎 · 看山的书桌";
             WindowStartupLocation = WindowStartupLocation.Manual;
@@ -163,6 +165,47 @@ namespace ZhihuPet
             if (view.CoreWebView2 != null) view.CoreWebView2.Navigate(address);
         }
 
+        private bool HandOffLink(string address, bool userInitiated)
+        {
+            string target = ZhihuOutboundLink.Destination(address);
+            if (target == address && Allowed(address)) return false;
+            if (userInitiated) {
+                if (!PublicWebsiteAddress.Allowed(target)) status.Text = "这条链接没有可打开的公开网页地址。";
+                else {
+                    // Dispatch after the WebView event returns. The system opener or its fallback
+                    // can activate a window, while this authenticated page remains at the original post.
+                    Dispatcher.BeginInvoke(new Action(delegate {
+                        if (closed) return;
+                        if (Allowed(target)) Navigate(target);
+                        else openExternal(target);
+                    }));
+                }
+            }
+            return true;
+        }
+
+        // Chromium can mark a page's own location.assign() as user-initiated. Put genuine
+        // outbound anchor clicks through the browser's popup path, where the native host
+        // can hand off the address without loading it in the signed-in profile.
+        private const string RouteOutboundClicks = @"(() => {
+            if (window !== window.top) return;
+            function route(e) {
+                if (!e.isTrusted || e.defaultPrevented || (e.button !== 0 && e.button !== 1)) return;
+                const a = e.composedPath().find(el => el instanceof HTMLAnchorElement && el.href);
+                if (!a) return;
+                const url = new URL(a.href, document.baseURI);
+                if (!['http:', 'https:'].includes(url.protocol)) return;
+                if (url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+                    url.hostname !== 'link.zhihu.com' &&
+                    (url.hostname === 'zhihu.com' || url.hostname.endsWith('.zhihu.com'))) return;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                window.open(url.href, '_blank', 'noopener');
+            }
+            window.addEventListener('click', route, true);
+            window.addEventListener('auxclick', route, true);
+        })();";
+
         // Raised before the first navigation so offline tests can supply the real renderer with a fixed response.
         internal event Action<CoreWebView2> BrowserReady;
         private async Task StartAsync()
@@ -177,11 +220,14 @@ namespace ZhihuPet
                 var core = view.CoreWebView2;
                 core.Settings.AreHostObjectsAllowed = false;
                 core.Settings.IsWebMessageEnabled = false;
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(RouteOutboundClicks);
+                if (closed) return;
                 core.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e) {
-                    e.Handled = true; if (Allowed(e.Uri)) Navigate(e.Uri);
+                    e.Handled = true;
+                    if (!HandOffLink(e.Uri, e.IsUserInitiated)) Navigate(e.Uri);
                 };
                 core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e) {
-                    if (!Allowed(e.Uri)) { e.Cancel = true; return; }
+                    if (HandOffLink(e.Uri, false)) { e.Cancel = true; return; }
                     navigationId = e.NavigationId; pageReady = false; QueuePageFit(); UpdateDiscussButton();
                     contentWidth = 0;
                     if (Math.Abs(view.ZoomFactor - fittedZoom) < .015) { fittedZoom = 1; view.ZoomFactor = 1; }

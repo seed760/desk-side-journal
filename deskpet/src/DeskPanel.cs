@@ -86,9 +86,11 @@ namespace ZhihuPet
 
         public DeskPanel(CompanionService service) : this(service, null) { }
 
-        internal DeskPanel(CompanionService service, DevicePermissions permissions, IDictation dictation = null)
+        internal DeskPanel(CompanionService service, DevicePermissions permissions, IDictation dictation = null,
+            Action<string> launchPublicPage = null)
         {
             this.service = service;
+            LaunchPublicPage = launchPublicPage;
             voiceInput = dictation ?? new VoiceInput();
             Permissions = permissions ?? new DevicePermissions(service.DataDirectory);
             DesktopPrefs = DesktopPreferences.Load(service.DataDirectory);
@@ -538,22 +540,9 @@ namespace ZhihuPet
                     panel.Children.Add(copy);
                     continue;
                 }
-                bool outside = (source.Kind == "browser" || source.Kind == "web") && !ZhihuWebsite.AllowedPage(url);
-                string kind = ZhihuOfficialClient.IsPostUrl(url) ? "原帖" : ZhihuProfileWeb.IsPerson(url) ? "用户主页" : "页面";
-                var link = Paper.Button("", delegate {
-                    if (outside) OpenPublicSource(source);
-                    else OpenZhihuBrowser(url);
-                });
-                var caption = Paper.Text("↗ " + (kind == "用户主页" ? "主页 · " : "") + title, 12, Paper.Blue);
-                caption.TextWrapping = TextWrapping.NoWrap;
-                caption.TextTrimming = TextTrimming.CharacterEllipsis;
-                link.Content = caption; link.MinHeight = 23;
-                link.HorizontalContentAlignment = HorizontalAlignment.Left;
-                link.Background = Brushes.Transparent; link.BorderThickness = new Thickness(0);
-                link.Padding = new Thickness(4, 2, 4, 2);
-                link.ToolTip = outside ? "在浏览器打开 " + new Uri(url).DnsSafeHost + "\n" + title : "打开知乎" + kind + " · " + title;
-                AutomationProperties.SetName(link, (outside ? "打开网页来源" : "打开知乎" + kind) + "：" + title);
-                panel.Children.Add(link);
+                url = ZhihuOutboundLink.Destination(url);
+                if (url == null) continue;
+                panel.Children.Add(ChatLinkButton(url, title, false));
                 if (!String.IsNullOrWhiteSpace(source.ImageCredit) &&
                     (source.Kind == "browser" || source.Kind == "web" && ChatSource.IsThumbnail(source.ThumbnailUrl))) {
                     var credit = Paper.Text(source.ImageCredit, 11, Paper.Soft);
@@ -564,20 +553,28 @@ namespace ZhihuPet
                 }
             }
         }
-        internal Action<string> LaunchPublicPage = url => System.Diagnostics.Process.Start(
-            new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-        internal Action<string> CopyLocalAddress = url => Clipboard.SetText(url);
-
-        private void OpenPublicSource(ChatSource source)
+        private Button ChatLinkButton(string url, string title, bool messageLink)
         {
-            if (quitting || (source.Kind != "browser" && source.Kind != "web") || !source.HasUsableLink) return;
-            try { LaunchPublicPage(source.Url); }
-            catch (Exception error) {
-                if (!(error is System.ComponentModel.Win32Exception || error is InvalidOperationException)) throw;
-                chatError = "系统浏览器未能打开这个网页。";
-                FillConversation();
+            bool outside = !ZhihuWebsite.AllowedPage(url);
+            string kind = ZhihuOfficialClient.IsPostUrl(url) ? "原帖" : ZhihuProfileWeb.IsPerson(url) ? "用户主页" : "页面";
+            var link = Paper.Button("", null);
+            var caption = Paper.Text("↗ " + (kind == "用户主页" ? "主页 · " : "") + title, 12, Paper.Blue);
+            caption.TextWrapping = TextWrapping.NoWrap; caption.TextTrimming = TextTrimming.CharacterEllipsis;
+            link.Content = caption; link.MinHeight = 23;
+            link.HorizontalContentAlignment = HorizontalAlignment.Left;
+            link.Background = Brushes.Transparent; link.BorderThickness = new Thickness(0);
+            link.Padding = new Thickness(4, 2, 4, 2);
+            if (outside) ExternalWebLink.Bind(link, url, service.DataDirectory, LaunchPublicPage);
+            else {
+                link.Click += delegate { OpenZhihuBrowser(url); };
+                link.ToolTip = "打开知乎" + kind + " · " + title;
             }
+            AutomationProperties.SetName(link, (messageLink ? "打开消息链接" : outside ? "打开网页来源" : "打开知乎" + kind) + "：" + title);
+            return link;
         }
+
+        private readonly Action<string> LaunchPublicPage;
+        internal Action<string> CopyLocalAddress = url => Clipboard.SetText(url);
         private async void SendMessage() { await SendChatAsync(null); }
 
         private async Task SendChatAsync(ChatDraft retry)

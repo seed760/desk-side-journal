@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -243,10 +244,7 @@ namespace ZhihuPet
             }
             if (!String.IsNullOrEmpty(text))
             {
-                var message = new TextBox { Text = text, IsReadOnly = true, IsTabStop = false,
-                    FontSize = 14, TextWrapping = TextWrapping.Wrap, Background = Brushes.Transparent, Foreground = Paper.Ink,
-                    BorderThickness = new Thickness(0), Padding = new Thickness(0),
-                    VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+                var message = MessageText(text);
                 Paper.FontRole(message, "Body");
                 var bubble = Paper.Card(message, new Thickness(10, 7, 10, 7),
                     mine ? Paper.ColorOf("#DDEDFC") : Paper.White, mine ? Paper.ColorOf("#BDDAED") : Paper.ColorOf("#CFDDE4"), 11);
@@ -259,6 +257,35 @@ namespace ZhihuPet
                 AddSourceLinks(stack, turn.Sources);
             }
             row.Children.Add(stack); list.Children.Add(row);
+        }
+
+        private Control MessageText(string text)
+        {
+            var links = ChatMessageLink.Read(text).ToList();
+            System.Windows.Controls.Primitives.TextBoxBase box;
+            if (links.Count == 0) box = new TextBox { Text = text, TextWrapping = TextWrapping.Wrap };
+            else {
+                var paragraph = new Paragraph { Margin = new Thickness(0) };
+                int at = 0;
+                foreach (var item in links) {
+                    if (item.Start > at) paragraph.Inlines.Add(new Run(text.Substring(at,item.Start-at)));
+                    var link = new Hyperlink(new Run(item.Label)) { Foreground = Paper.Blue, ToolTip = item.Url };
+                    AutomationProperties.SetName(link, "打开消息链接：" + item.Label);
+                    string url = item.Url;
+                    if (ZhihuWebsite.AllowedPage(url)) link.Click += delegate { OpenZhihuBrowser(url); };
+                    else ExternalWebLink.Bind(link, url, service.DataDirectory, LaunchPublicPage);
+                    paragraph.Inlines.Add(link);
+                    at = item.Start + item.Length;
+                }
+                if (at < text.Length) paragraph.Inlines.Add(new Run(text.Substring(at)));
+                var document = new FlowDocument(paragraph) { PagePadding = new Thickness(0) };
+                box = new RichTextBox(document) { IsDocumentEnabled = true };
+            }
+            box.FontSize = 14; box.IsReadOnly = true; box.IsTabStop = false;
+            box.Background = Brushes.Transparent; box.Foreground = Paper.Ink;
+            box.BorderThickness = new Thickness(0); box.Padding = new Thickness(0);
+            box.VerticalScrollBarVisibility = box.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            return box;
         }
 
         private void AddZhihuReadReceipt(Panel host, ChatEntry turn)

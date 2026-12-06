@@ -250,7 +250,8 @@ namespace ZhihuPet
         {
             if (miniSources == null) return;
             miniSources.Children.Clear();
-            var last = service.Transcript.LastOrDefault();
+            var transcript = service.Transcript;
+            var last = transcript.LastOrDefault();
             if (last == null) return;
             if (last.Role == "letter")
             {
@@ -262,12 +263,25 @@ namespace ZhihuPet
                 button.Content = label; button.ToolTip = last.Content;
                 button.MinHeight = 24; button.Padding = new Thickness(6, 2, 6, 2);
                 AutomationProperties.SetName(button, "查看知乎娘来信"); miniSources.Children.Add(button);
-                AddSourceLinks(miniSources, last.Sources);
             }
             else if (last.Role == "assistant" && sending == null && String.IsNullOrEmpty(chatError)) {
                 AddReceivedPicture(miniSources, last, true);
                 AddZhihuReadReceipt(miniSources, last);
-                AddSourceLinks(miniSources, last.Sources);
+            }
+            else return;
+            AddSourceLinks(miniSources,last.Sources);
+            var shown = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            foreach (var source in ChatSource.Displayed(last.Sources)) {
+                var target = ZhihuOutboundLink.Destination(source.Url);
+                if (target != null) shown.Add(new Uri(target).AbsoluteUri);
+            }
+            // A saved reply may have put the URL in an earlier bubble and its sources on the last one.
+            int first = transcript.Count - 1;
+            while (first > 0 && last.DiaryMessageId != null && transcript[first-1].DiaryMessageId == last.DiaryMessageId &&
+                transcript[first-1].Role == last.Role) first--;
+            foreach (var item in transcript.Skip(first).SelectMany(t => ChatMessageLink.Read(t.Content))) {
+                if (shown.Count >= 3) break;
+                if (shown.Add(new Uri(item.Url).AbsoluteUri)) miniSources.Children.Add(ChatLinkButton(item.Url, item.Label, true));
             }
         }
 
