@@ -31,7 +31,7 @@ if (!$version -or !($report -match ('(?m)^<!-- release: v' + [regex]::Escape($ve
     throw 'Review docs/model-usage.md for this release and update its version marker.'
 }
 $roadmap = [IO.File]::ReadAllText((Join-Path (Split-Path $doc) 'companion-roadmap.md'))
-foreach ($name in @('model-usage.md', 'companion-roadmap.md', 'memory-and-recall.md', 'memory-plugin-comparison.md', 'agreement-and-compaction.md')) {
+foreach ($name in @('model-usage.md', 'companion-roadmap.md', 'memory-and-recall.md', 'memory-plugin-comparison.md', 'agreement-and-compaction.md', 'asset-licenses.md')) {
     $path = Join-Path (Split-Path $doc) $name
     $markdown = [IO.File]::ReadAllText($path)
     foreach ($match in [regex]::Matches($markdown, '\]\((?![a-zA-Z][a-zA-Z0-9+.-]*:|#)([^)#]+)(?:#[^)]*)?\)')) {
